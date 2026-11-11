@@ -1,6 +1,7 @@
 # Collie Pack spec
 
-Draft, 2026-11-11. Collie Pack was previously called Collie Fetch.
+Draft, 2026-11-11. Collie Pack was previously called Collie Fetch. That name now
+means the Android distributor below, so older records using it refer to Pack.
 
 Collie Pack is one install that gives Collie self-hosted push notifications.
 It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
@@ -11,7 +12,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | --- | --- | --- | --- |
 | CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | In review, no endpoint updates yet |
 | Push provider | Crate in `collie-pack` | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
-| Distributor | ntfy app in v1 | Holds the phone's connection and hands pushes to apps | Exists. Pack for Android replaces it later |
+| Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | No encrypted receiver. Cannot enroll with the new CollieSocket |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Not started |
 
@@ -104,7 +105,8 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 4. Signal endpoint updates and the failure check.
 5. Rust provider.
 6. Pack desktop on Linux/KDE.
-7. Pack for Android: a distributor in a native Kotlin service, then spare-phone hosting.
+7. Collie Fetch: a separate native Kotlin Android distributor.
+8. Pack for Android: spare-phone hosting.
 
 The embeddable CollieSocket API is not needed for this order.
 
@@ -125,9 +127,10 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 - QR pairing, required before public release, as its own versioned and reviewed
   protocol built on an existing standard.
 - Remote pause, quiet hours and revoke, as control messages.
-- iroh between phone and home: opt-in experiment after a battery measurement.
-- Third-party failover in Pack's distributor: an ordered provider list switching
-  with `NEW_ENDPOINT`, with no app changes, if real apps re-register reliably.
+- Path switching in Collie Fetch: LAN at home, a tunnel or iroh when out, with no
+  endpoint change. iroh is an opt-in experiment after a battery measurement.
+- Third-party failover in Collie Fetch: an ordered provider list switching with
+  `NEW_ENDPOINT`, with no app changes, if real apps re-register reliably.
 - Windows and macOS.
 
 ## Not doing

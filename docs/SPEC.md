@@ -40,7 +40,7 @@ Rules:
 ## Provider
 
 Collie Whistle's protocol scope and conformance tests live in the
-[Collie Whistle spec](https://github.com/0cwa/collie-whistle/blob/docs/initial-spec/docs/SPEC.md).
+[Collie Whistle spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md).
 Pack pins the crate.
 
 ## Endpoint updates over Signal
@@ -124,7 +124,7 @@ A provider 2xx means the provider accepted the message, not that the phone got i
   protocol built on an existing standard.
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the
-  [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/docs/initial-spec/docs/SPEC.md).
+  [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).
 - Windows and macOS.
 
 ## Not doing

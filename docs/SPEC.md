@@ -127,10 +127,8 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 - QR pairing, required before public release, as its own versioned and reviewed
   protocol built on an existing standard.
 - Remote pause, quiet hours and revoke, as control messages.
-- Path switching in Collie Fetch: LAN at home, a tunnel or iroh when out, with no
-  endpoint change. iroh is an opt-in experiment after a battery measurement.
-- Third-party failover in Collie Fetch: an ordered provider list switching with
-  `NEW_ENDPOINT`, with no app changes, if real apps re-register reliably.
+- Path switching, iroh and third-party failover belong to Collie Fetch. See the
+  [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/docs/initial-spec/docs/SPEC.md).
 - Windows and macOS.
 
 ## Not doing

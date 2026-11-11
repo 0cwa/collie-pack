@@ -1,0 +1,6 @@
+# Test image for both desktop proofs. Base pinned by digest (the same one collie-whistle/conformance/record/setup-kup.sh uses).
+FROM ghcr.io/ublue-os/fedora-toolbox@sha256:152d578a893dc0d96239f92b50e46d3d238c0b4aebca89094ee118f3a407af77
+RUN dnf install -y kunifiedpush-26.08.2-1.fc44 flatpak bubblewrap xdg-desktop-portal xdg-dbus-proxy \
+      dbus-daemon dbus-tools python3-gobject-base python3-dbus openssh-clients openssl python3 procps-ng iproute \
+    && dnf clean all && rpm -q kunifiedpush flatpak xdg-desktop-portal bubblewrap
+RUN dnf install -y flatpak-builder && dnf clean all && rpm -q flatpak-builder

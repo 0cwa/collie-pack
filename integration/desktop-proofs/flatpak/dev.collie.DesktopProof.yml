@@ -1,0 +1,30 @@
+# Minimal stand-in for the future Pack app. The real app is a Tauri bundle; this one only has to prove
+# what the sandbox allows: two bundled sidecars, supervision that outlives the "window" process, and
+# reaching KUnifiedPush's Management D-Bus interface.
+app-id: dev.collie.DesktopProof
+runtime: org.freedesktop.Platform
+runtime-version: '25.08'
+# A real build uses org.freedesktop.Sdk (plus the rust extension or a prebuilt bundle). Platform is enough
+# here because the build step only copies prebuilt binaries, and it avoids a ~2 GB SDK download.
+sdk: org.freedesktop.Platform
+command: proof-app
+finish-args:
+  # Sidecars listen on 127.0.0.1 and the host's KUnifiedPush distributor connects to that address,
+  # so the sandbox shares the host network namespace. Needed for outgoing Signal and ntfy traffic anyway.
+  - --share=network
+  # The one D-Bus permission: talk to the KUnifiedPush distributor. No --filesystem, no --socket, no --device.
+  - --talk-name=org.unifiedpush.Distributor.kde
+modules:
+  - name: sidecars-and-app
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 collie-whistle /app/bin/collie-whistle
+      - install -Dm755 mollysocket /app/bin/mollysocket
+      - install -Dm755 proof-app.sh /app/bin/proof-app
+    sources:
+      - type: file
+        path: staging/collie-whistle
+      - type: file
+        path: staging/mollysocket
+      - type: file
+        path: proof-app.sh

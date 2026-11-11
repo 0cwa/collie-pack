@@ -101,7 +101,7 @@ Replay of the original body:
 ```
 
 State after both was identical to the state before them (same `lastReceivedTime`, `replaySeen=1`, same epochs,
-`statusCode=null`), so neither had a side effect. The run was repeated three times with the same result.
+`statusCode=null`), so neither had a side effect. The complete run was done twice with the same result.
 
 ## Findings
 

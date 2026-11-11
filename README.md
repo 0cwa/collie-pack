@@ -14,9 +14,8 @@ It does not yet contain a Tauri scaffold, frontend, native host, provider or
 distributor implementation. Android's initial framework floor is API 24;
 device, ABI and WebView acceptance remain unverified.
 
-Start with the [current product direction](handoff/product-direction-v3.json),
-[Tauri design](docs/architecture/tauri-host-v1.md), and
-[host architecture](docs/architecture/native-gui-host-v1.md).
+Start with [the spec](docs/SPEC.md). Earlier design records are in
+[provenance/architecture](provenance/architecture/README.md).
 
 ## Repository boundary
 

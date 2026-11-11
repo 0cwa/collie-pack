@@ -10,7 +10,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | In review, no endpoint updates yet |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Merged, no endpoint updates yet |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | No encrypted receiver. Cannot enroll with the new CollieSocket |
@@ -95,7 +95,7 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 
 ## Build order
 
-1. CollieSocket PRs: strip evidence, split #3, land on `integration/push-v1`.
+1. CollieSocket encrypted push: done, on `main`.
 2. Collie IM receiver and enrollment export.
 3. Demo: a wake through stock ntfy.
 4. Signal endpoint updates and the failure check.
@@ -109,7 +109,7 @@ The embeddable CollieSocket API is not needed for this order.
 ## Testing
 
 1. Existing CollieSocket tests against a fake provider.
-2. Inject a push into Collie IM on a real phone.
+2. Inject a push into Collie IM on an emulator or phone.
 3. Fake Signal websocket, compiled out of release builds.
 4. Real ntfy, then a second independent distributor. Check binary payloads survive,
    and measure latency and recovery against targets set beforehand.

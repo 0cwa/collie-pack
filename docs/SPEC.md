@@ -11,7 +11,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
 | CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | In review, no endpoint updates yet |
-| Push provider | Crate in `collie-pack` | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
+| Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | No encrypted receiver. Cannot enroll with the new CollieSocket |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Not started |
@@ -37,15 +37,11 @@ Rules:
 - Never silently switch between TLS ending at home and at a provider.
 - An optional Compose recipe (CollieSocket, ntfy, Caddy) covers headless servers.
 
-## Provider scope
+## Provider
 
-- `POST`/`PUT /{topic}`, 4096-byte limit, binary bodies preserved.
-- `GET /{topic}?up=1` discovery.
-- Subscribe over `/json` and `/ws` with `since=`, `poll=1`, multiple topics, keepalives.
-- SQLite cache of about 12 hours, optional bearer token, high-entropy topics, quotas.
-
-Capture what the ntfy app and KUnifiedPush actually call against real ntfy first,
-and use that capture as the conformance fixture.
+Collie Whistle's protocol scope and conformance tests live in the
+[Collie Whistle spec](https://github.com/0cwa/collie-whistle/blob/docs/initial-spec/docs/SPEC.md).
+Pack pins the crate.
 
 ## Endpoint updates over Signal
 
@@ -103,7 +99,7 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 2. Collie IM receiver and enrollment export.
 3. Demo: a wake through stock ntfy.
 4. Signal endpoint updates and the failure check.
-5. Rust provider.
+5. Collie Whistle, the Rust provider.
 6. Pack desktop on Linux/KDE.
 7. Collie Fetch: a separate native Kotlin Android distributor.
 8. Pack for Android: spare-phone hosting.
@@ -139,7 +135,6 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 
 ## To prove first
 
-- The exact calls made by the ntfy app and KUnifiedPush.
 - Getting a certificate at home through SNI passthrough, with DNS-01 as the fallback.
 - Sidecars and KUnifiedPush config access inside Flatpak.
 - Starting WebSocket mode from the background on current Android.

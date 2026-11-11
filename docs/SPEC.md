@@ -97,7 +97,7 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 
 1. CollieSocket encrypted push: done, on `main`.
 2. Collie IM receiver and enrollment export.
-3. Demo: a wake through stock ntfy.
+3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
 4. Signal endpoint updates and the failure check.
 5. Collie Whistle, the Rust provider.
 6. Pack desktop on Linux/KDE.

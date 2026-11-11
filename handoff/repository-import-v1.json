@@ -1,0 +1,83 @@
+{
+  "record_version": 1,
+  "disclosure": "ChatGPT recorded the explicit user-requested move from CollieSocket into Collie Pack.",
+  "source_repository": "0cwa/colliesocket",
+  "source_commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+  "destination_repository": "0cwa/collie-pack",
+  "destination_branch": "work/tauri-host-foundation",
+  "destination_base_commit": "2b855f7ca90ff45b64cd52710a0dadce75c4d30d",
+  "destination_commit": "Reported externally and in the subsequent CollieSocket split receipt; no self hash embedded",
+  "former_project_label": "collie-fetch",
+  "scope": "All four existing app/product records move; server source, library validation, canonical protocol and server packaging stay in CollieSocket.",
+  "entries": [
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "docs/architecture/native-gui-host-v1.md",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/docs/architecture/native-gui-host-v1.md"
+      },
+      "source_sha256": "d8e4cec8044b17f92a106ba751464d88ef58399b2e9e284ba482c9e040d436d8",
+      "destination_path": "docs/architecture/native-gui-host-v1.md",
+      "destination_sha256": "033cb793a510022c118c6504e735290379b63fecb98563a0838693e8a4411bb1",
+      "treatment": "adapted-current-document"
+    },
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "docs/architecture/tauri-host-v1.md",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/docs/architecture/tauri-host-v1.md"
+      },
+      "source_sha256": "c7b45730690ece146aa41c342d0d8dfad047e522e858caf373341bd83bf64d98",
+      "destination_path": "docs/architecture/tauri-host-v1.md",
+      "destination_sha256": "05ad7931e7a87d55fd3023dd13d01b21c9ed2b477985698df2f80f2f7c39ba56",
+      "treatment": "adapted-current-document"
+    },
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "handoff/product-direction-v1.json",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/handoff/product-direction-v1.json"
+      },
+      "source_sha256": "6f4dd9515e93c4d2c28f3f557cd177a72b2ddcda7b5da5ec04270def2d96314b",
+      "destination_path": "provenance/colliesocket/product-direction-v1.json",
+      "destination_sha256": "6f4dd9515e93c4d2c28f3f557cd177a72b2ddcda7b5da5ec04270def2d96314b",
+      "treatment": "byte-identical-historical-record"
+    },
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "handoff/product-direction-v2.json",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/handoff/product-direction-v2.json"
+      },
+      "source_sha256": "86be6ec57462c8c72bf4287aeb91960eaa57ec39bbd50b699dd18d72ccb68395",
+      "destination_path": "provenance/colliesocket/product-direction-v2.json",
+      "destination_sha256": "86be6ec57462c8c72bf4287aeb91960eaa57ec39bbd50b699dd18d72ccb68395",
+      "treatment": "byte-identical-historical-record"
+    }
+  ],
+  "source_history": "Published source commits remain reachable; removal is from the active server branch tree, with no history rewrite.",
+  "license": {
+    "source": {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "LICENSE.txt",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/LICENSE.txt"
+    },
+    "destination_path": "LICENSE.txt",
+    "sha256": "2a1a258914580c744b394fa729646487053209dfe959abbb7c3bbdd1b5fc78d0",
+    "treatment": "byte-identical; preserves source AGPL-3.0-or-later terms"
+  },
+  "checks": {
+    "all_four_source_paths_matched_published_source": "PASS",
+    "historical_json_bytes_preserved": "PASS",
+    "license_bytes_preserved": "PASS",
+    "current_json_and_local_markdown_links": "PASS",
+    "destination_hashes_rechecked": "PASS"
+  },
+  "runtime_validation": "NOT RUN for this document relocation; existing server evidence retains its original source pins.",
+  "old_repository_access": "The old collie-fetch name returned 404; no old Git history or verified GitHub repository rename is claimed."
+}

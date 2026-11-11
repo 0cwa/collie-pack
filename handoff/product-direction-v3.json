@@ -1,0 +1,132 @@
+{
+  "record_version": 3,
+  "disclosure": "ChatGPT recorded the user-requested Collie Pack repository split on 2026-11-11.",
+  "state": "APP_DIRECTION_RELOCATED_IMPLEMENTATION_PENDING",
+  "project": "Collie Pack",
+  "canonical_repository": "0cwa/collie-pack",
+  "former_project_label": "collie-fetch",
+  "work_branch": "work/tauri-host-foundation",
+  "pr_base": "main",
+  "documents": [
+    "docs/architecture/native-gui-host-v1.md",
+    "docs/architecture/tauri-host-v1.md",
+    "docs/REPOSITORY_BOUNDARIES.md"
+  ],
+  "gui_framework": {
+    "name": "Tauri",
+    "major": 2,
+    "choice": "explicit user instruction",
+    "scaffold_inputs_reviewed": {
+      "tauri": "2.12.5",
+      "tauri-build": "2.7.4",
+      "tauri-cli": "2.12.4",
+      "upstream_commit": "993038c49185307dfc895ab7657d77ca0d5ed7c7"
+    },
+    "dependency_graph_added": false
+  },
+  "android": {
+    "initial_min_sdk": 24,
+    "initial_min_os": "7.0",
+    "device_support_verified": false,
+    "webview_acceptance_required": true,
+    "old_device_and_abi_matrix": "To be verified; API floor is not a hardware acceptance claim"
+  },
+  "rust_unifiedpush_library": {
+    "project": "UnifiedPush/unifiedpush-rs",
+    "crate": "unifiedpush",
+    "reviewed_version": "0.1.0",
+    "role": "Linux D-Bus recipient connector",
+    "not_provided": [
+      "General push provider",
+      "Android distributor",
+      "Linux distributor daemon"
+    ],
+    "dependency_added": false,
+    "storage_and_lock_review_required": true
+  },
+  "modes": [
+    "same-device",
+    "LAN",
+    "optional user tunnel"
+  ],
+  "container_role": "Optional headless packaging, not the native product requirement",
+  "owns": [
+    "Tauri GUI/application",
+    "Native host lifecycle adapters",
+    "UnifiedPush provider/distributor integration",
+    "Native notifications",
+    "Local/LAN/tunnel linking",
+    "App packaging",
+    "Deployment and combined-test reporting"
+  ],
+  "server_inputs": "integration/colliesocket-source.json",
+  "server_prerequisite_delta": {
+    "repository": "0cwa/colliesocket",
+    "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+    "paths": [
+      "src/main.rs",
+      "src/lib.rs"
+    ],
+    "description": "Existing private modules moved into the mollysocket library; the binary retains runtime/umask and calls CLI-only run_cli.",
+    "validation": {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "evidence/library-boundary-v1/results.json",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/evidence/library-boundary-v1/results.json"
+    },
+    "native_host_api_available": false,
+    "copied_into_this_repository": false
+  },
+  "historical_decisions": [
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "handoff/product-direction-v1.json",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/handoff/product-direction-v1.json"
+      },
+      "imported_path": "provenance/colliesocket/product-direction-v1.json",
+      "byte_identical": true
+    },
+    {
+      "source": {
+        "repository": "0cwa/colliesocket",
+        "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+        "path": "handoff/product-direction-v2.json",
+        "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/handoff/product-direction-v2.json"
+      },
+      "imported_path": "provenance/colliesocket/product-direction-v2.json",
+      "byte_identical": true
+    }
+  ],
+  "implementation_status": {
+    "tauri_scaffold": false,
+    "gui": false,
+    "provider_distributor": false,
+    "native_android_host": false,
+    "tunnel_adapter": false
+  },
+  "next_work": {
+    "colliesocket": "Explicit host configuration, typed errors, cancellation and redacted status in the server API",
+    "collie_pack": "Tauri host/application and platform integration against the versioned server API"
+  },
+  "change_control": {
+    "contract_owner": "0cwa/colliesocket",
+    "frozen_contract_changed": false,
+    "consumer_pins_forced": false,
+    "database_migration": false,
+    "collie_im_android_or_engineering_code_changed": false
+  },
+  "remaining_gates": [
+    "Tauri native shell and capability boundaries",
+    "Android service lifecycle and selected old hardware",
+    "New provider and matching distributor",
+    "Linux connector storage/lock interoperability",
+    "KDE native notifications",
+    "Windows/macOS hosting",
+    "Authenticated pairing and optional tunnel"
+  ],
+  "remaining_gates_result": "NOT RUN",
+  "pr_opened": false,
+  "coderabbit_review": "NOT RUN"
+}

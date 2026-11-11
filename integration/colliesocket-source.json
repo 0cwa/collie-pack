@@ -1,0 +1,88 @@
+{
+  "record_version": 1,
+  "disclosure": "ChatGPT recorded immutable CollieSocket inputs for Collie Pack; these are references, not copied source or app acceptance.",
+  "server_repository": "0cwa/colliesocket",
+  "server_source_commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+  "server_library_state": "CLI-only entry point; explicit embeddable host lifecycle API not implemented",
+  "contract": {
+    "repository": "0cwa/colliesocket",
+    "commit": "0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f",
+    "path": "contracts/encrypted-push/v1/protocol.md",
+    "url": "https://github.com/0cwa/colliesocket/blob/0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f/contracts/encrypted-push/v1/protocol.md"
+  },
+  "runtime": {
+    "repository": "0cwa/colliesocket",
+    "commit": "0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f",
+    "path": "contracts/encrypted-push/v1/runtime.md",
+    "url": "https://github.com/0cwa/colliesocket/blob/0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f/contracts/encrypted-push/v1/runtime.md"
+  },
+  "fixture_manifest": {
+    "repository": "0cwa/colliesocket",
+    "commit": "0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f",
+    "path": "contracts/encrypted-push/v1/fixtures/manifest.json",
+    "url": "https://github.com/0cwa/colliesocket/blob/0bb7a6c1e1cc66c83b366117e0ceb9b9934aeb8f/contracts/encrypted-push/v1/fixtures/manifest.json",
+    "sha256": "226bff31ca34b23e411929812ab86105ee970d0aab84848b1b53b18edff21568"
+  },
+  "parallel_handoff": {
+    "repository": "0cwa/colliesocket",
+    "commit": "a58a46e278efdb89f9e6fd46d6b9556189a636eb",
+    "path": "handoff/parallel-start-v2.json",
+    "url": "https://github.com/0cwa/colliesocket/blob/a58a46e278efdb89f9e6fd46d6b9556189a636eb/handoff/parallel-start-v2.json"
+  },
+  "historical_server_candidate": {
+    "repository": "0cwa/colliesocket",
+    "commit": "84f43137358a93a8d973a594514443c54da3f76f",
+    "path": "handoff/server-candidate-v2.json",
+    "url": "https://github.com/0cwa/colliesocket/blob/84f43137358a93a8d973a594514443c54da3f76f/handoff/server-candidate-v2.json"
+  },
+  "library_evidence": {
+    "repository": "0cwa/colliesocket",
+    "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+    "path": "evidence/library-boundary-v1/results.json",
+    "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/evidence/library-boundary-v1/results.json"
+  },
+  "source_files": [
+    {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "src/lib.rs",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/src/lib.rs"
+    },
+    {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "src/main.rs",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/src/main.rs"
+    },
+    {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "Cargo.toml",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/Cargo.toml"
+    },
+    {
+      "repository": "0cwa/colliesocket",
+      "commit": "d75308e4669aedc62b5d4b9b855071cd5b918689",
+      "path": "Cargo.lock",
+      "url": "https://github.com/0cwa/colliesocket/blob/d75308e4669aedc62b5d4b9b855071cd5b918689/Cargo.lock"
+    }
+  ],
+  "headless_image": {
+    "recipe": {
+      "repository": "0cwa/colliesocket",
+      "commit": "172ab2f378c9bd5a6d2fa9df94c3506414320339",
+      "path": "Containerfile.colliesocket",
+      "url": "https://github.com/0cwa/colliesocket/blob/172ab2f378c9bd5a6d2fa9df94c3506414320339/Containerfile.colliesocket"
+    },
+    "build_guide": {
+      "repository": "0cwa/colliesocket",
+      "commit": "172ab2f378c9bd5a6d2fa9df94c3506414320339",
+      "path": "docs/IMAGE.md",
+      "url": "https://github.com/0cwa/colliesocket/blob/172ab2f378c9bd5a6d2fa9df94c3506414320339/docs/IMAGE.md"
+    },
+    "status": "NOT RUN",
+    "run_in": "Clean pinned CollieSocket checkout; helper archives its own HEAD",
+    "packaging_and_server_source_pins_must_be_separate": true
+  },
+  "change_policy": "Update by an explicit reviewed commit with fresh compatibility evidence; do not track a mutable branch as a dependency pin."
+}

@@ -135,8 +135,18 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 
 ## To prove first
 
-- Getting a certificate at home through SNI passthrough, with DNS-01 as the fallback.
-- Sidecars and KUnifiedPush config access inside Flatpak.
+Results and evidence for the first two are in [DESKTOP-PROOFS.md](DESKTOP-PROOFS.md).
+
+- Getting a certificate at home through SNI passthrough: **works**. TLS-ALPN-01, HTTP-01 and
+  DNS-01 all issued from a local CA through a self-hosted sish, and TLS ends at home. It needs
+  `sni-proxy=true` from the client and sish's `--force-requested-*` flags (and the client must
+  check the address it got), or sish hands out replacement names and may terminate TLS itself.
+  Whether tuns.sh offers the same is not checked.
+- Sidecars and KUnifiedPush config access inside Flatpak: **works** with `--share=network` and
+  `--talk-name=org.unifiedpush.Distributor.kde`. Change the provider with the distributor's D-Bus
+  `setPushProvider`; editing its config file does not reach a running daemon. Sidecars outlive the
+  window when a separate supervisor instance owns them. The Background portal gives autostart at login.
+  KUnifiedPush is not D-Bus-activatable, so the app can only prompt the user to start it.
 - Starting WebSocket mode from the background on current Android.
 - Where the connector stores its keys by default.
 

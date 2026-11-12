@@ -1,0 +1,56 @@
+# Collie Pack for Linux/KDE. Build: see desktop/README.md.
+app-id: dev.collie.Pack
+runtime: org.gnome.Platform   # the runtime that carries WebKitGTK, which Tauri's window needs
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: collie-pack
+finish-args:
+  # Collie Whistle listens on 127.0.0.1 and the host's KUnifiedPush connects to that address, so the
+  # sandbox shares the host network namespace. CollieSocket also needs the network for Signal.
+  - --share=network
+  # The only D-Bus permission beyond the portals: KUnifiedPush's Management interface (setPushProvider).
+  - --talk-name=org.unifiedpush.Distributor.kde
+  # The window (WebKitGTK).
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # No --filesystem: enrollment files come through the file chooser portal.
+modules:
+  # Prebuilt sidecars (desktop/test/build-sidecars.sh): Collie Whistle is in a private repository, so it cannot be
+  # fetched here. Installed as /app/bin/collie-whistle and /app/bin/colliesocket, next to the app.
+  - name: sidecars
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 collie-whistle /app/bin/collie-whistle
+      - install -Dm755 colliesocket /app/bin/colliesocket
+    sources:
+      - type: file
+        path: sidecars/collie-whistle
+      - type: file
+        path: sidecars/colliesocket
+
+  - name: collie-pack
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      # Crates are downloaded during the build. Flathub would need vendored sources instead.
+      build-args:
+        - --share=network
+      env:
+        CARGO_HOME: /run/build/collie-pack/cargo
+    build-commands:
+      - cargo build --release --locked -p collie-pack
+      - install -Dm755 target/release/collie-pack /app/bin/collie-pack
+      - install -Dm644 flatpak/dev.collie.Pack.desktop /app/share/applications/dev.collie.Pack.desktop
+      - install -Dm644 flatpak/dev.collie.Pack.metainfo.xml /app/share/metainfo/dev.collie.Pack.metainfo.xml
+      - install -Dm644 flatpak/dev.collie.Pack.svg /app/share/icons/hicolor/scalable/apps/dev.collie.Pack.svg
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - target
+          - test
+          - flatpak/sidecars

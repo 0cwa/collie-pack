@@ -1,0 +1,9 @@
+# Test image for the desktop app proof: the recipe of integration/desktop-proofs/container (same pinned base and
+# KUnifiedPush package) plus a virtual display, a screenshot tool and the GTK portal backend (the file chooser).
+FROM ghcr.io/ublue-os/fedora-toolbox@sha256:152d578a893dc0d96239f92b50e46d3d238c0b4aebca89094ee118f3a407af77
+RUN dnf install -y kunifiedpush-26.08.2-1.fc44 flatpak flatpak-builder bubblewrap xdg-desktop-portal xdg-dbus-proxy \
+      xdg-desktop-portal-gtk dbus-daemon dbus-tools python3-gobject-base python3-dbus python3 procps-ng iproute \
+      xorg-x11-server-Xvfb xdotool ImageMagick dejavu-sans-fonts \
+    && dnf clean all && rpm -q kunifiedpush flatpak flatpak-builder xdg-desktop-portal xdg-desktop-portal-gtk
+# A window manager, so closing the window and the file dialog behave as on a desktop; inotify to watch the staged copy.
+RUN dnf install -y openbox wmctrl inotify-tools && dnf clean all && rpm -q openbox wmctrl inotify-tools

@@ -54,3 +54,8 @@ The imported material retains the source repository's
 [AGPL-3.0-or-later license](LICENSE.txt). See [NOTICE.md](NOTICE.md) for origin
 and attribution. The server source itself is not copied into this repository.
 
+## Desktop app (Linux/KDE)
+
+[`desktop/`](desktop/README.md) has the Tauri app and its Flatpak. It runs Collie Whistle and CollieSocket as sidecars
+and points KUnifiedPush at them. This version covers the local path only: reaching a phone from outside the home network
+(the SSH tunnel driver, public ntfy, Cloudflare) is the next change.

@@ -1,6 +1,6 @@
 # Collie Pack spec
 
-Draft, 2026-11-11. Collie Pack was previously called Collie Fetch. That name now
+Draft, 2026-11-12. Collie Pack was previously called Collie Fetch. That name now
 means the Android distributor below, so older records using it refer to Pack.
 
 Collie Pack is one install that gives Collie self-hosted push notifications.
@@ -10,10 +10,10 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Merged; v2 enrollment and control-key import support |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push and endpoint-update v2 merged (#11); private-generation hardening pending (#17) |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
-| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | No encrypted receiver. Cannot enroll with the new CollieSocket |
+| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver, enrollment export, endpoint updates and health checks merged (#92/#93/#94/#96); client corrections and device validation pending |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved in [`desktop/`](../desktop/README.md). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
@@ -45,6 +45,12 @@ Pack pins the crate.
 
 ## Endpoint updates over Signal
 
+The wire contract is [CollieSocket encrypted-push v2](https://github.com/0cwa/colliesocket/tree/main/contracts/encrypted-push/v2),
+merged in #11. Collie IM #94 and #96 have merged on that contract. The contract
+owns framing, event negotiation and epoch rules; this section describes the intended flow. The
+alternative [#15](https://github.com/0cwa/colliesocket/pull/15) is closed and superseded.
+Its framing and schema layout are not part of the canonical contract.
+
 The phone updates CollieSocket's endpoint with a send to its own account. Only
 CollieSocket's per-device copy is a custom blob, and other linked devices get a
 normal harmless sync message. This reaches a server behind NAT with no open port.
@@ -60,10 +66,26 @@ normal harmless sync message. This reaches a server behind NAT with no open port
   update before acknowledging the frame.
 - An update may change the endpoint, `p256dh` and `auth`, and may revive a stale
   subscription. Password, control key, instance and account stay private-import only.
-- The phone stays at epoch N and resends the same blob until a `status` push arrives
-  at N+1 on the new endpoint. An identical replay at the current epoch is a no-op.
+- Each endpoint update uses an epoch above every epoch the phone has allocated. The
+  server accepts any strictly greater control epoch, so a newer endpoint can supersede
+  an unconfirmed one. Retries reuse the same blob. Only an authenticated
+  `status`/`subscription_updated` push at the pending epoch, through the new endpoint,
+  confirms it; a successful Signal send or provider 2xx does not.
+- An identical replay at the server's current epoch does not reapply the update; it
+  may resend its bounded confirmation. Private imports still require exactly the next
+  server epoch. If a private import changes state and keeps control enabled, it
+  must use a fresh control key.
 - A locked phone cannot send. The pending endpoint is stored outside the passphrase
   store and sent on unlock.
+
+Pending [CollieSocket #17](https://github.com/0cwa/colliesocket/pull/17) adds schema 4
+private-enrollment generations. A state-changing private import or delete/recreate
+invalidates callbacks from older Signal sockets, even if credentials and endpoint
+match again. Endpoint updates and idempotent private imports retain the generation.
+This server-local guard preserves #11's wire format and epoch rules. A canonical
+schema 3 → 4 migration preserves enrollments and queued pushes without requiring a
+new phone export; existing v1/keyless enrollments remain unchanged. It does not replace
+fresh control keys or the phone's receiver-identity and epoch-allocation safeguards.
 
 A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
@@ -78,14 +100,27 @@ is added only if testing shows the locked-phone gap matters.
 - Keep working with stock MollySocket, chosen per enrollment. An encrypted
   enrollment never accepts plaintext wakes.
 
-**Locked phones:** v1 follows the contract and drops locked wakes, catching up on
-unlock. Enrollment v2 brings back "may have messages" only for pushes that really
-decrypted. The push key stays readable while locked, since wakes carry no content.
+**Client follow-ups:** #94 and #96 are merged. The prepared corrections for unambiguous
+control-key confirmation, fresh receiver identity on reset, control retries and
+health-job snapshot/reset races still need validation and merge. Live delivery on a
+phone and background WebSocket recovery still need the acceptance below.
 
-**CollieSocket failure:** the phone counts a miss when an urgent message is over
-about 2 minutes old with no wake, and it can send a control ping expecting a `test`
-push within 60 seconds. After two failures it switches to WebSocket mode and shows
-a warning. The same ping powers a "test my push" button that names the failing hop.
+**Locked phones:** the current v1 receiver and endpoint-update v2 keep the contract's
+locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint changes
+are sealed outside the passphrase store and resumed on unlock. Restoring "may have
+messages" only for pushes that really decrypted remains an unfinished requirement.
+Making the push key readable while locked needs a separate reviewed key-storage and
+contract change; endpoint-update v2 does not implement it.
+
+**CollieSocket failure:** Collie IM #96 implements the two-minute urgent-message miss
+rule and a 60-second path check, switching to automatic WebSocket mode after two
+failures and showing a warning. Its "test my push" button uses an endpoint update at
+a fresh epoch and waits for `subscription_updated`; the current contract has no
+control-ping message that returns a `test` push. That dedicated ping remains an
+unfinished protocol requirement. Report only the hop the phone can establish: no
+confirmation cannot distinguish CollieSocket from the provider. Stock/unkeyed servers
+show the check as unavailable, not failed. Background WebSocket recovery still needs
+the acceptance below.
 
 ## Desktop integration
 
@@ -101,9 +136,11 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 ## Build order
 
 1. CollieSocket encrypted push: done, on `main`.
-2. Collie IM receiver and enrollment export.
+2. Collie IM receiver and enrollment export: merged (#92/#93).
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
-4. Signal endpoint updates and the failure check.
+4. Signal endpoint updates and the failure check: CollieSocket #11 and Collie IM
+   #94/#96 merged. Server #17, the prepared client corrections including health-job
+   fixes, and device/live-delivery validation remain pending.
 5. Collie Whistle, the Rust provider: merged.
 6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.
@@ -124,6 +161,11 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 
 ## Later
 
+- Linked-phone receivers: one CollieSocket account bridge should notify multiple
+  independently authorized phones, as requested in [Collie IM discussion #55](https://github.com/0cwa/collieim-android/discussions/55).
+  Current v1/v2 support one subscription per account. A reviewed versioned receiver
+  model must define independent keys, endpoint epochs and revocation before this ships;
+  avoid a separate bridge device per phone and a later forced re-link migration.
 - Parallel wake senders: a second CollieSocket as its own linked device.
 - QR pairing, required before public release, as its own versioned and reviewed
   protocol built on an existing standard.

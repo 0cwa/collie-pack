@@ -1,6 +1,11 @@
-# Review preparation
+# Historical review preparation
 
-ChatGPT prepared these review scopes. The drafts remain unposted.
+This records the initial repository-import review scopes and branch names. It
+does not describe current PR or review status; use `docs/SPEC.md` and repository
+PR metadata for current work.
+
+At the time of this record, these review drafts were unposted. The branches and
+scopes below describe the initial repository import only.
 
 ## Collie Pack
 

@@ -42,8 +42,9 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4) and CollieSocket `f1a729d2`
-(v3 runtime candidate, PR #20; canonical v3 contract #18). Collie Whistle is a private repository, so the Flatpak takes
+Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4, unchanged) and CollieSocket
+`f1a729d2e6e93df70f1985354106fce2b18bbb37` (merged PR #20; canonical v3 contract #18). Pack’s bundled integration
+proof is merged as PR #12. Collie Whistle is a private repository, so the Flatpak takes
 prebuilt binaries instead of building them.
 
 ```

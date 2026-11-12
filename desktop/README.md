@@ -42,16 +42,21 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4) and CollieSocket `476c3fd5`
-(merged PR #11, encrypted-push v2 enrollment). Collie Whistle is a private repository, so the Flatpak takes prebuilt
-binaries instead of building them.
+Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4) and CollieSocket `f1a729d2`
+(v3 runtime candidate, PR #20; canonical v3 contract #18). Collie Whistle is a private repository, so the Flatpak takes
+prebuilt binaries instead of building them.
 
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <scratch dir>
 agent-heavy -- podman build -t localhost/collie-pack-app-test:1 test/container
 agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a container -> <scratch>/work/dev.collie.Pack.flatpak
-agent-heavy -- test/proof.sh <scratch dir>                # installs the bundle fresh and runs the desktop user flows
+agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  # also checks exact provider byte delivery
 ```
+
+The final candidate's headless proof passed the install, lifecycle, KUnifiedPush, legacy v2 import and keyed v3 import
+flows. With the captured body argument, it also sent the exact 4,096-byte v3 wake from Socket's synthetic fake-Signal
+run through Whistle to the isolated KDE test app and matched its SHA-256. This is loopback synthetic evidence; it does
+not establish delivery from a real Signal account to a phone.
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.

@@ -10,7 +10,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push and endpoint-update v2 merged (#11) |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push and endpoint-update v2 merged (#11); private-generation hardening pending (#17) |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver and enrollment export merged (#92/#93); endpoint updates and health checks pending (#94/#96) |
@@ -47,7 +47,9 @@ Pack pins the crate.
 
 The wire contract is [CollieSocket encrypted-push v2](https://github.com/0cwa/colliesocket/tree/main/contracts/encrypted-push/v2),
 merged in #11. Collie IM #94 and #96 target that contract. The contract owns framing,
-event negotiation and epoch rules; this section describes the intended flow.
+event negotiation and epoch rules; this section describes the intended flow. The
+alternative [#15](https://github.com/0cwa/colliesocket/pull/15) is closed and superseded.
+Its framing and schema layout are not part of the canonical contract.
 
 The phone updates CollieSocket's endpoint with a send to its own account. Only
 CollieSocket's per-device copy is a custom blob, and other linked devices get a
@@ -75,6 +77,15 @@ normal harmless sync message. This reaches a server behind NAT with no open port
   must use a fresh control key.
 - A locked phone cannot send. The pending endpoint is stored outside the passphrase
   store and sent on unlock.
+
+Pending [CollieSocket #17](https://github.com/0cwa/colliesocket/pull/17) adds schema 4
+private-enrollment generations. A state-changing private import or delete/recreate
+invalidates callbacks from older Signal sockets, even if credentials and endpoint
+match again. Endpoint updates and idempotent private imports retain the generation.
+This server-local guard preserves #11's wire format and epoch rules. A canonical
+schema 3 → 4 migration preserves enrollments and queued pushes without requiring a
+new phone export; existing v1/keyless enrollments remain unchanged. It does not replace
+fresh control keys or the phone's receiver-identity and epoch-allocation safeguards.
 
 A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
@@ -117,8 +128,9 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 1. CollieSocket encrypted push: done, on `main`.
 2. Collie IM receiver and enrollment export: merged (#92/#93).
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
-4. Signal endpoint updates and the failure check: CollieSocket #11 merged; Collie IM
-   #94 then #96 await their remaining fixes and validation.
+4. Signal endpoint updates and the failure check: CollieSocket #11 merged; #17's
+   private-generation hardening is pending. Collie IM #94 then #96 await their
+   remaining fixes and validation.
 5. Collie Whistle, the Rust provider.
 6. Pack desktop on Linux/KDE.
 7. Collie Fetch: a separate native Kotlin Android distributor.

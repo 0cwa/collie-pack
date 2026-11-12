@@ -1,0 +1,131 @@
+//! The supervisor end to end with fake sidecars: lock, socket, restart, enrollment import, stop.
+use pack_core::{
+    client, enrollment,
+    paths::{Bins, Dirs, Settings},
+    proto::Request,
+    supervisor,
+};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+fn script(path: &Path, body: &str) {
+    fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(10) {
+        if f() {
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn supervises_restarts_imports_and_stops() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    script(&bin.join("collie-whistle"), "exec sleep 600");
+    // Fake CollieSocket: `-c cfg enrollment import --file F` requires a 0600 file; `-c cfg server` runs.
+    script(&bin.join("colliesocket"), "if [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
+    let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    let bins = Bins {
+        whistle: bin.join("collie-whistle"),
+        colliesocket: bin.join("colliesocket"),
+    };
+
+    let d = dirs.clone();
+    let b = bins.clone();
+    let sup = thread::spawn(move || supervisor::run(d, b, Settings::default()));
+    wait_for("the socket", || client::status(&dirs).is_ok());
+
+    // Only one supervisor per user.
+    assert!(matches!(
+        supervisor::run(dirs.clone(), bins.clone(), Settings::default()),
+        Err(supervisor::Error::AlreadyRunning)
+    ));
+
+    let st = client::status(&dirs).unwrap();
+    assert_eq!(st.whistle.state, "running");
+    assert_eq!(st.colliesocket.state, "not-enrolled");
+    assert!(!st.enrolled);
+    assert_eq!(st.whistle_url, "http://127.0.0.1:18080");
+    let cfg = fs::read_to_string(dirs.colliesocket_config()).unwrap();
+    assert!(cfg.contains("webserver = false") && cfg.contains("push_only = false"));
+    assert_eq!(
+        fs::metadata(dirs.colliesocket_dir())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // Kill Whistle: it comes back with a new pid.
+    let old = st.whistle.pid.unwrap();
+    unsafe { libc::kill(old as i32, libc::SIGKILL) };
+    wait_for("whistle restart", || {
+        client::status(&dirs)
+            .map(|s| s.whistle.pid.is_some_and(|p| p != old) && s.whistle.restarts == 1)
+            .unwrap_or(false)
+    });
+
+    // A file outside incoming/ is refused (and left alone).
+    let stray = tmp.path().join("stray.json");
+    fs::write(&stray, b"{}").unwrap();
+    let r = client::request(
+        &dirs,
+        &Request::ImportEnrollment {
+            path: stray.display().to_string(),
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!r.ok);
+    assert!(stray.exists());
+
+    // Import: the copy is deleted and CollieSocket starts.
+    let src = tmp.path().join("enrollment.json");
+    fs::write(&src, b"{}").unwrap();
+    let copy = enrollment::stage_copy(&src, &dirs.incoming()).unwrap();
+    let r = client::request(
+        &dirs,
+        &Request::ImportEnrollment {
+            path: copy.display().to_string(),
+        },
+        Duration::from_secs(20),
+    )
+    .unwrap();
+    assert!(r.ok, "{:?}", r.error);
+    assert!(!copy.exists());
+    wait_for("colliesocket", || {
+        client::status(&dirs)
+            .map(|s| s.colliesocket.state == "running" && s.enrolled)
+            .unwrap_or(false)
+    });
+    let cs_pid = client::status(&dirs).unwrap().colliesocket.pid.unwrap();
+
+    // Stop: both sidecars end and the socket goes away; a new supervisor starts with CollieSocket already wanted.
+    client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
+    sup.join().unwrap().unwrap();
+    assert!(unsafe { libc::kill(cs_pid as i32, 0) } != 0);
+    assert!(client::status(&dirs).is_err());
+    let d = dirs.clone();
+    let sup2 = thread::spawn(move || supervisor::run(d, bins, Settings::default()));
+    wait_for("colliesocket after restart of the supervisor", || {
+        client::status(&dirs)
+            .map(|s| s.colliesocket.state == "running")
+            .unwrap_or(false)
+    });
+    client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
+    sup2.join().unwrap().unwrap();
+}

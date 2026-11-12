@@ -1,0 +1,116 @@
+//! Where things live. Everything is derived from two directories so tests can use temporary ones.
+use std::path::{Path, PathBuf};
+
+/// Flatpak app id. `0cwa` cannot start a D-Bus name element, so this is not under the GitHub account.
+pub const APP_ID: &str = "dev.collie.Pack";
+/// Collie Whistle listens here. KUnifiedPush runs on the same machine, so plain HTTP on loopback is enough.
+pub const WHISTLE_PORT: u16 = 18080;
+/// CollieSocket's webserver is off; these two are its configured (unused) web port and its `/readyz` port.
+pub const COLLIESOCKET_PORT: u16 = 18020;
+pub const COLLIESOCKET_READY_PORT: u16 = 18021;
+
+pub fn whistle_url(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    /// Persistent files: logs, CollieSocket's database and config, flags.
+    pub data: PathBuf,
+    /// Lock and socket. In a Flatpak this is `$XDG_RUNTIME_DIR/app/<id>`, shared by every instance of the app.
+    pub runtime: PathBuf,
+}
+
+impl Dirs {
+    pub fn new(data: impl Into<PathBuf>, runtime: impl Into<PathBuf>) -> Self {
+        Dirs {
+            data: data.into(),
+            runtime: runtime.into(),
+        }
+    }
+
+    pub fn from_env() -> Result<Self, String> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let data_home = match std::env::var_os("XDG_DATA_HOME") {
+            Some(d) if !d.is_empty() => PathBuf::from(d),
+            _ => home.ok_or("HOME is not set")?.join(".local/share"),
+        };
+        let runtime_home =
+            std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+        Ok(Dirs::new(
+            data_home.join("collie-pack"),
+            Path::new(&runtime_home).join("app").join(APP_ID),
+        ))
+    }
+
+    pub fn lock_file(&self) -> PathBuf {
+        self.runtime.join("supervisor.lock")
+    }
+    pub fn socket(&self) -> PathBuf {
+        self.runtime.join("supervisor.sock")
+    }
+    pub fn logs(&self) -> PathBuf {
+        self.data.join("logs")
+    }
+    /// Private copies of enrollment files wait here until CollieSocket has read them.
+    pub fn incoming(&self) -> PathBuf {
+        self.data.join("incoming")
+    }
+    pub fn colliesocket_dir(&self) -> PathBuf {
+        self.data.join("colliesocket")
+    }
+    pub fn colliesocket_config(&self) -> PathBuf {
+        self.colliesocket_dir().join("config.toml")
+    }
+    /// Present once an enrollment has been imported: CollieSocket then runs as a sidecar.
+    pub fn enrolled_flag(&self) -> PathBuf {
+        self.data.join("enrolled")
+    }
+    /// Present once the Background portal has been asked, so the window asks only on first run.
+    pub fn background_flag(&self) -> PathBuf {
+        self.data.join("background-requested")
+    }
+}
+
+/// The two sidecar programs.
+#[derive(Clone, Debug)]
+pub struct Bins {
+    pub whistle: PathBuf,
+    pub colliesocket: PathBuf,
+}
+
+impl Bins {
+    /// `COLLIE_PACK_BIN_DIR`, else the directory of this executable (`/app/bin` in the Flatpak).
+    pub fn locate() -> Self {
+        let dir = std::env::var_os("COLLIE_PACK_BIN_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| "/app/bin".into())
+            });
+        Bins {
+            whistle: dir.join("collie-whistle"),
+            colliesocket: dir.join("colliesocket"),
+        }
+    }
+}
+
+/// Ports the supervisor uses. Tests pick free ones.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub whistle_port: u16,
+    pub colliesocket_port: u16,
+    pub ready_port: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            whistle_port: WHISTLE_PORT,
+            colliesocket_port: COLLIESOCKET_PORT,
+            ready_port: COLLIESOCKET_READY_PORT,
+        }
+    }
+}

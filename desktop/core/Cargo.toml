@@ -1,0 +1,16 @@
+[package]
+name = "pack-core"
+description = "Collie Pack desktop: sidecar supervisor, KUnifiedPush setup and portal calls, without any GUI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zbus = "5"
+
+[dev-dependencies]
+tempfile = "3"

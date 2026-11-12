@@ -10,10 +10,10 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), and canonical v3 contract (#18) merged; runtime candidate `f1a729d2` passed Pack's synthetic bundled integration |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), canonical v3 contract (#18), and ordered-import runtime (#20) merged; Pack’s synthetic bundled proof uses `f1a729d2e6e93df70f1985354106fce2b18bbb37` |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
-| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver, enrollment export, endpoint updates and health checks merged (#92/#93/#94/#96); client corrections and device validation pending |
+| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); receiver-level observer admission is implemented and reviewed, while ordinary downstream account isolation and real phone delivery remain unproven |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved in [`desktop/`](../desktop/README.md). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
@@ -91,24 +91,19 @@ A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
 
 **Encrypted-push v3:** The canonical contract is merged in [CollieSocket #18](https://github.com/0cwa/colliesocket/pull/18).
-Runtime candidate `f1a729d2` passed Pack's bundled proof for keyed v3 import and separate-account legacy v2 compatibility.
-The proof also carried the exact encrypted v3 wake body from Socket's synthetic fake-Signal run through Whistle to the
-isolated KDE test app. This is loopback integration evidence, not real-account or phone delivery acceptance.
+Socket runtime PR #20 and Pack integration PR #12 are merged. Pack’s current sidecar bundle pins Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and the unchanged Whistle pin. The bundled proof covers keyed v3 import and separate-account legacy v2 compatibility, and carries the exact 4,096-byte encrypted v3 wake from Socket’s synthetic fake-Signal run through Whistle to the isolated KDE test app. This is loopback synthetic evidence, not real-account or phone delivery acceptance.
 
 ## Collie IM receiver
 
 - Keep the full endpoint keys. Reject anything that did not decrypt.
 - Validate against the schema instead of the `urgent`/`test` substring checks.
 - Check instance, version, epoch, expiry and replay before any side effect.
-- Add an enrollment export for CollieSocket's protected import.
+- Ordered v3 import intents, exact import/replay handling, durable transition recovery, and receiver-level observer admission are implemented and reviewed in Collie IM #108.
 - Store new endpoints that arrive while locked.
 - Keep working with stock MollySocket, chosen per enrollment. An encrypted
   enrollment never accepts plaintext wakes.
 
-**Client follow-ups:** #94 and #96 are merged. The prepared corrections for unambiguous
-control-key confirmation, fresh receiver identity on reset, control retries and
-health-job snapshot/reset races still need validation and merge. Live delivery on a
-phone and background WebSocket recovery still need the acceptance below.
+**Client status:** Collie IM #94, #96 and #108 are merged. PR #108 merged at `75192c5b92c50af23b0c5f8fd92891c4a8e5398e`, from source `52099dee39bb16a928a0917afd94915d013ca14d`. It implements ordered v3 import identity, replay and persistence/lifecycle handling, plus receiver-level admission checks. Receiver admission does not establish isolation for ordinary account-bound work after enqueue. No live Signal-account, phone, backup/SQLCipher process-kill, or background WebSocket acceptance has been established.
 
 **Locked phones:** the current v1 receiver and endpoint-update v2 keep the contract's
 locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint changes
@@ -141,11 +136,11 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 ## Build order
 
 1. CollieSocket encrypted push: done, on `main`.
-2. Collie IM receiver and enrollment export: merged (#92/#93).
+2. Collie IM receiver and enrollment export: merged (#92/#93/#108).
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
-4. Signal endpoint updates and the failure check: CollieSocket #11 and Collie IM
-   #94/#96 merged. Server #17 is merged; the prepared client corrections including
-   health-job fixes and device/live-delivery validation remain pending.
+4. Signal endpoint updates and the failure check: CollieSocket #11/#17/#20 and Collie IM
+   #94/#96/#108 are merged. Receiver-level admission is covered; ordinary downstream
+   account isolation and live phone delivery remain separate, unproven acceptance.
 5. Collie Whistle, the Rust provider: merged.
 6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.
@@ -155,12 +150,11 @@ The embeddable CollieSocket API is not needed for this order.
 
 ## Current priorities
 
-1. Finish correctness: the Socket v3 contract is merged and its runtime candidate has
-   synthetic Pack integration evidence; Android key-state repair and device/live-delivery
-   validation remain pending in their owning repositories.
-2. Establish minimum release safety.
+1. V3 import/replay/persistence/lifecycle handling and Android receiver admission are implemented and reviewed. Separately validate ordinary downstream account isolation and live phone/background delivery; current synthetic proofs do not cover them.
+2. Establish minimum release safety and a safe native upstream-upgrade path.
 3. Build Pack phone reachability.
-4. Start the separate Collie Fetch distributor.
+4. Prove the standalone provider binary and hour-scale delivery/recovery.
+5. Start the separate Collie Fetch distributor.
 
 ## Testing
 

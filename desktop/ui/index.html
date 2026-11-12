@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collie Pack</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>Collie Pack</h1>
+  <p class="lede">Push notifications for Collie on this computer. You can close this window: hosting keeps running.</p>
+
+  <section id="hosting">
+    <h2>Hosting</h2>
+    <dl>
+      <dt>Push provider (Collie Whistle)</dt>
+      <dd id="whistle">...</dd>
+      <dt>Signal sender (CollieSocket)</dt>
+      <dd id="colliesocket">...</dd>
+    </dl>
+    <p class="row"><button id="start-stop" type="button" hidden></button></p>
+  </section>
+
+  <section id="kup">
+    <h2>KDE push notifications</h2>
+    <p id="kup-text">...</p>
+    <div id="kup-confirm" hidden>
+      <p><strong>Replace this setting?</strong> Apps already registered with KUnifiedPush will be moved to Collie Whistle and get new endpoints, and may miss pushes for a moment.</p>
+      <p class="row"><button id="kup-replace" type="button">Replace</button> <button id="kup-keep" type="button" class="secondary">Keep the current one</button></p>
+    </div>
+    <p class="row"><button id="kup-set" type="button">Set up KUnifiedPush</button></p>
+  </section>
+
+  <section id="enroll">
+    <h2>Enrollment</h2>
+    <p>Import the enrollment file exported by Collie IM. CollieSocket runs once one has been imported.</p>
+    <p class="row"><button id="enroll-import" type="button">Import enrollment file...</button></p>
+    <p id="enroll-msg" class="note" role="status"></p>
+  </section>
+
+  <section id="background">
+    <h2>Start at login</h2>
+    <p id="bg-text">...</p>
+    <p class="row"><button id="bg-ask" type="button" class="secondary">Ask again</button></p>
+  </section>
+
+  <p class="note">Not included yet: reaching your phone from outside your network (SSH tunnel, public ntfy, Cloudflare). This version delivers pushes to apps on this computer.</p>
+</main>
+<script src="app.js"></script>
+</body>
+</html>

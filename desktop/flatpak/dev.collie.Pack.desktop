@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Collie Pack
+Comment=Push notifications for Collie on this computer
+Exec=collie-pack
+Icon=dev.collie.Pack
+Terminal=false
+Categories=Network;

@@ -10,11 +10,11 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Merged, no endpoint updates yet |
-| Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Not started |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Merged; v2 enrollment and control-key import support |
+| Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | No encrypted receiver. Cannot enroll with the new CollieSocket |
-| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Not started |
+| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved in [`desktop/`](../desktop/README.md). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
 The provider only ever sees ciphertext.
@@ -90,8 +90,13 @@ a warning. The same ping powers a "test my push" button that names the failing h
 ## Desktop integration
 
 Pack points KUnifiedPush at its provider without manual setup and asks before
-replacing an existing config. It ships no D-Bus distributor of its own. A contentless
+replacing an existing config (KDE's default server counts). It ships no D-Bus distributor of its own. A contentless
 "new Signal activity" notice is optional and off by default. Flatpak comes first.
+
+Built so far ([`desktop/`](../desktop/README.md)): a window plus a separate supervisor that keeps Collie Whistle
+(and, after an enrollment import, CollieSocket) running when the window is closed, at login through the Background
+portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Not built yet: the tunnel driver, public ntfy
+and Cloudflare, so only apps on the same computer can receive pushes.
 
 ## Build order
 
@@ -99,8 +104,8 @@ replacing an existing config. It ships no D-Bus distributor of its own. A conten
 2. Collie IM receiver and enrollment export.
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
 4. Signal endpoint updates and the failure check.
-5. Collie Whistle, the Rust provider.
-6. Pack desktop on Linux/KDE.
+5. Collie Whistle, the Rust provider: merged.
+6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.
 8. Pack for Android: spare-phone hosting.
 

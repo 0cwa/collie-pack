@@ -90,6 +90,10 @@ fresh control keys or the phone's receiver-identity and epoch-allocation safegua
 A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
 
+**Contract follow-up:** CollieSocket is specifying a negotiated v3 event identity
+for the Android key-state repair. This work is not shipped; wire details belong in
+CollieSocket's canonical contract.
+
 ## Collie IM receiver
 
 - Keep the full endpoint keys. Reject anything that did not decrypt.
@@ -147,6 +151,14 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 8. Pack for Android: spare-phone hosting.
 
 The embeddable CollieSocket API is not needed for this order.
+
+## Current priorities
+
+1. Finish correctness: complete the Socket v3 contract work and Android key-state
+   repair in their owning repositories. Neither is shipped yet.
+2. Establish minimum release safety.
+3. Build Pack phone reachability.
+4. Start the separate Collie Fetch distributor.
 
 ## Testing
 

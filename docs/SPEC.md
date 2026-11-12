@@ -13,7 +13,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push and endpoint-update v2 merged (#11); private-generation hardening pending (#17) |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
-| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver, enrollment export and endpoint updates merged (#92/#93/#94); client corrections and health checks pending (#96) |
+| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver, enrollment export, endpoint updates and health checks merged (#92/#93/#94/#96); client corrections and device validation pending |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved in [`desktop/`](../desktop/README.md). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
@@ -46,7 +46,7 @@ Pack pins the crate.
 ## Endpoint updates over Signal
 
 The wire contract is [CollieSocket encrypted-push v2](https://github.com/0cwa/colliesocket/tree/main/contracts/encrypted-push/v2),
-merged in #11. Collie IM #94 is merged; pending #96 uses that contract. The contract
+merged in #11. Collie IM #94 and #96 have merged on that contract. The contract
 owns framing, event negotiation and epoch rules; this section describes the intended flow. The
 alternative [#15](https://github.com/0cwa/colliesocket/pull/15) is closed and superseded.
 Its framing and schema layout are not part of the canonical contract.
@@ -100,10 +100,10 @@ is added only if testing shows the locked-phone gap matters.
 - Keep working with stock MollySocket, chosen per enrollment. An encrypted
   enrollment never accepts plaintext wakes.
 
-**Client follow-ups:** merged #94 still needs the prepared corrections for unambiguous
-control-key confirmation, fresh receiver identity on reset, and control retries.
-Health checks in #96 and their job snapshot/reset fixes remain pending. Live delivery
-on a phone and background WebSocket recovery still need the acceptance below.
+**Client follow-ups:** #94 and #96 are merged. The prepared corrections for unambiguous
+control-key confirmation, fresh receiver identity on reset, control retries and
+health-job snapshot/reset races still need validation and merge. Live delivery on a
+phone and background WebSocket recovery still need the acceptance below.
 
 **Locked phones:** the current v1 receiver and endpoint-update v2 keep the contract's
 locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint changes
@@ -138,9 +138,9 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 1. CollieSocket encrypted push: done, on `main`.
 2. Collie IM receiver and enrollment export: merged (#92/#93).
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
-4. Signal endpoint updates and the failure check: CollieSocket #11 and Collie IM #94
-   merged. Server #17, the prepared client corrections, #96 and its health-job fixes,
-   and live-delivery validation remain pending.
+4. Signal endpoint updates and the failure check: CollieSocket #11 and Collie IM
+   #94/#96 merged. Server #17, the prepared client corrections including health-job
+   fixes, and device/live-delivery validation remain pending.
 5. Collie Whistle, the Rust provider: merged.
 6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.

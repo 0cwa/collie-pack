@@ -10,7 +10,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push and endpoint-update v2 merged (#11); private-generation hardening pending (#17) |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), and canonical v3 contract (#18) merged; runtime candidate `f1a729d2` passed Pack's synthetic bundled integration |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Encrypted receiver, enrollment export, endpoint updates and health checks merged (#92/#93/#94/#96); client corrections and device validation pending |
@@ -78,7 +78,7 @@ normal harmless sync message. This reaches a server behind NAT with no open port
 - A locked phone cannot send. The pending endpoint is stored outside the passphrase
   store and sent on unlock.
 
-Pending [CollieSocket #17](https://github.com/0cwa/colliesocket/pull/17) adds schema 4
+[CollieSocket #17](https://github.com/0cwa/colliesocket/pull/17) adds schema 4
 private-enrollment generations. A state-changing private import or delete/recreate
 invalidates callbacks from older Signal sockets, even if credentials and endpoint
 match again. Endpoint updates and idempotent private imports retain the generation.
@@ -90,9 +90,10 @@ fresh control keys or the phone's receiver-identity and epoch-allocation safegua
 A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
 
-**Contract follow-up:** CollieSocket is specifying a negotiated v3 event identity
-for the Android key-state repair. This work is not shipped; wire details belong in
-CollieSocket's canonical contract.
+**Encrypted-push v3:** The canonical contract is merged in [CollieSocket #18](https://github.com/0cwa/colliesocket/pull/18).
+Runtime candidate `f1a729d2` passed Pack's bundled proof for keyed v3 import and separate-account legacy v2 compatibility.
+The proof also carried the exact encrypted v3 wake body from Socket's synthetic fake-Signal run through Whistle to the
+isolated KDE test app. This is loopback integration evidence, not real-account or phone delivery acceptance.
 
 ## Collie IM receiver
 
@@ -143,8 +144,8 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 2. Collie IM receiver and enrollment export: merged (#92/#93).
 3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
 4. Signal endpoint updates and the failure check: CollieSocket #11 and Collie IM
-   #94/#96 merged. Server #17, the prepared client corrections including health-job
-   fixes, and device/live-delivery validation remain pending.
+   #94/#96 merged. Server #17 is merged; the prepared client corrections including
+   health-job fixes and device/live-delivery validation remain pending.
 5. Collie Whistle, the Rust provider: merged.
 6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.
@@ -154,8 +155,9 @@ The embeddable CollieSocket API is not needed for this order.
 
 ## Current priorities
 
-1. Finish correctness: complete the Socket v3 contract work and Android key-state
-   repair in their owning repositories. Neither is shipped yet.
+1. Finish correctness: the Socket v3 contract is merged and its runtime candidate has
+   synthetic Pack integration evidence; Android key-state repair and device/live-delivery
+   validation remain pending in their owning repositories.
 2. Establish minimum release safety.
 3. Build Pack phone reachability.
 4. Start the separate Collie Fetch distributor.

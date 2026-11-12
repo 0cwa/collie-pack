@@ -8,7 +8,8 @@ APP=dev.collie.Pack
 W=/work
 EV=$W/evidence.txt
 DATA=$HOME/.var/app/$APP/data/collie-pack
-FIX=/repo/desktop/test/fixtures/enrollment-keyed.json
+FIX_V2=/repo/desktop/test/fixtures/enrollment-keyed-v2-legacy.json
+FIX_V3=/repo/desktop/test/fixtures/enrollment-keyed-v3.json
 OUR_URL=http://127.0.0.1:18080
 : > "$EV"
 [[ "$HOME" == /fphome && "$XDG_RUNTIME_DIR" == /run/user/0 ]] || { echo "not running in the isolated proof container" >&2; exit 2; }
@@ -25,18 +26,24 @@ winpid() { pgrep -f '^collie-pack$' | head -1 || true; }  # window process; supe
 provider_is() { mgmt pushProviderConfiguration Ntfy 2>/dev/null | grep -Fq "$1"; }
 connector_ready() { gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.example.kupapp1 | grep -Fq '(true,)'; }
 assert_provider() { provider_is "$1" || fail "expected KUnifiedPush Ntfy URL to contain $1; got $(mgmt pushProviderConfiguration Ntfy)"; }
-push() { # push <label> [delivery timeout]: publish a random binary payload and compare its digest at the KDE test app.
-  local label=$1 timeout=${2:-15} want status started
-  head -c 777 /dev/urandom > "$W/payload-$label.bin"
-  want=$(sha256sum < "$W/payload-$label.bin" | cut -d' ' -f1)
-  status=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST --data-binary "@$W/payload-$label.bin" "$EP")
+push_file() { # push_file <label> <payload file> [delivery timeout]: preserve the exact file bytes through Whistle and compare at the KDE app.
+  local label=$1 payload=$2 timeout=${3:-15} want size status started
+  [ -f "$payload" ] || fail "payload file for push $label does not exist: $payload"
+  want=$(sha256sum < "$payload" | cut -d' ' -f1)
+  size=$(wc -c < "$payload" | tr -d ' ')
+  status=$(curl -sS -m 5 -o /dev/null -w '%{http_code}' -X POST --data-binary "@$payload" "$EP")
   note "publish HTTP $status"
   [[ "$status" =~ ^2 ]] || fail "Whistle did not accept push $label (HTTP $status)"
   started=$SECONDS
   waitfor "$timeout" grep -Fq "$want" /run/kup/connector.log || fail "the KDE test app did not receive push $label"
   note "KDE app delivery latency for push $label: $((SECONDS - started))s"
-  grep -Fq "Message tok-1 $want 777" /run/kup/connector.log || fail "push $label digest or payload size did not match"
-  note "PUSH $label: KDE app received 777 bytes with matching SHA-256 $want"
+  grep -Fq "Message tok-1 $want $size" /run/kup/connector.log || fail "push $label digest or payload size did not match"
+  note "PUSH $label: KDE app received $size bytes with matching SHA-256 $want"
+}
+push() { # push <label> [delivery timeout]: publish the existing random binary provider-control payload.
+  local label=$1 timeout=${2:-15}
+  head -c 777 /dev/urandom > "$W/payload-$label.bin"
+  push_file "$label" "$W/payload-$label.bin" "$timeout"
 }
 
 say "versions"
@@ -115,6 +122,10 @@ EP=$(grep NewEndpoint /run/kup/connector.log | tail -1 | awk '{print $3}')
 [[ -n "$EP" ]] || fail "KUnifiedPush returned an empty endpoint"
 note "endpoint: $EP"
 push 1
+if [[ -n "${SOCKET_CIPHERTEXT_FILE:-}" ]]; then
+  say "P2b. publish the exact captured CollieSocket ciphertext through Whistle to the KDE test app"
+  push_file socket-ciphertext "$SOCKET_CIPHERTEXT_FILE"
+fi
 
 say "P3. close the window; hosting continues; the supervisor restarts a killed Whistle"
 note "window process before: $(winpid)"; wmctrl -c "Collie Pack"; waitfor 15 bash -c '[ -z "$(pgrep -f "^collie-pack$")" ]' || fail "closing the window did not stop the window process"
@@ -152,19 +163,33 @@ click 100 475; click 80 555
 waitfor 15 provider_is 18080 || fail "confirmed replacement did not restore Collie Whistle"
 note "confirmed replacement: $(mgmt pushProviderConfiguration Ntfy)"
 
-say "P5. import the current Android encrypted-push v2 fixture through the GTK portal; CollieSocket accepts it and deletes the staged copy"
-python3 - "$FIX" <<'PY'
+say "P5. import separate-account legacy v2 and canonical v3 enrollments through the GTK portal"
+python3 - "$FIX_V2" "$FIX_V3" <<'PY'
+import hashlib
 import json
 import sys
 
 with open(sys.argv[1], encoding="utf-8") as f:
-    enrollment = json.load(f)
-assert enrollment["enrollment_version"] == 2
-assert enrollment.get("control_key")
-assert enrollment["subscription"]["supported_event_versions"] == [1, 2]
-print("Android exporter test fixture: enrollment v2, control key present, event versions [1, 2]")
+    legacy = json.load(f)
+with open(sys.argv[2], encoding="utf-8") as f:
+    v3 = json.load(f)
+assert legacy["enrollment_version"] == 2
+assert legacy.get("control_key")
+assert legacy["subscription"]["supported_event_versions"] == [1, 2]
+assert v3["enrollment_version"] == 3
+assert type(v3.get("import_seq")) is int and v3["import_seq"] > 0
+assert v3.get("control_key")
+assert v3["subscription"]["supported_event_versions"] == [1, 2, 3]
+assert legacy["account_id"] != v3["account_id"]
+assert legacy["request_id"] != v3["request_id"]
+assert legacy["subscription"]["subscription_epoch"] == v3["subscription"]["subscription_epoch"] == 1
+assert legacy["control_key"] != v3["control_key"]
+with open(sys.argv[2], "rb") as f:
+    digest = hashlib.sha256(f.read()).hexdigest()
+assert digest == "c17de4ce8f9e6830bd3ca5f129da57a2d06a87707e55e30536ef1b5264282363", digest
+print("Legacy v2 fixture: keyed enrollment, event versions [1, 2], separate account and request")
+print(f"Canonical keyed v3 fixture: import_seq={v3['import_seq']}, event versions [1, 2, 3], SHA-256 {digest}")
 PY
-cp "$FIX" "$W/enrollment.json"; chmod 644 "$W/enrollment.json"
 INC=$DATA/incoming
 inotifywait -m -e create -e close_write -e delete "$INC" > "$W/inotify.log" 2>&1 &
 sleep 1
@@ -181,19 +206,51 @@ if old not in text:
 config.write_text(text.replace(old, new, 1), encoding="utf-8")
 PY
 note "the isolated test config allows only the fixture's synthetic HTTPS endpoint host"
-note "--- clicking 'Import enrollment file...' and choosing /work/enrollment.json in the portal's file chooser"
-click 110 645
-waitfor 20 xdotool search --name "Choose the enrollment file" || fail "the GTK file chooser did not open"
-shot 6-file-chooser
-xdotool key ctrl+l; sleep 1; xdotool type --delay 30 "$W/enrollment.json"; sleep 1; xdotool key Return
-waitfor 30 test -f "$DATA/enrolled" || fail "the enrollment was not imported"
-waitfor 20 test -f "$DATA/logs/colliesocket.log" || fail "CollieSocket was not started after enrollment"
-waitfor 15 bash -c "[ -z \"\$(find '$INC' -maxdepth 1 -type f -print -quit)\" ]" || fail "the staged enrollment copy was not deleted"
-ACCOUNT_ID=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["account_id"])' "$FIX")
-ENROLLMENT_STATUS=$(flatpak run --command=colliesocket "$APP" -c "$DATA/colliesocket/config.toml" enrollment status "$ACCOUNT_ID") || fail "CollieSocket could not report the imported enrollment"
-python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["event_version"] == 2 and d["state"] == "active"; print("CollieSocket imported enrollment: event_version=2, state=active")' "$ENROLLMENT_STATUS" | tee -a "$EV"
-note "enrollment marker present; incoming directory is empty; CollieSocket was launched"
-shot 7-imported
+import_fixture() {
+  local version=$1 fixture=$2 expected=$3 account_id input status ready
+  input="$W/enrollment-v$version.json"
+  cp "$fixture" "$input"; chmod 644 "$input"
+  account_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["account_id"])' "$fixture")
+  note "--- importing the isolated v$version fixture through the GTK portal"
+  click 110 645
+  waitfor 20 xdotool search --name "Choose the enrollment file" || fail "the GTK file chooser did not open for v$version"
+  shot "6-v$version-file-chooser"
+  xdotool key ctrl+l; sleep 1; xdotool type --delay 30 "$input"; sleep 1; xdotool key Return
+  waitfor 30 test -f "$DATA/enrolled" || fail "the v$version enrollment was not imported"
+  waitfor 20 test -f "$DATA/logs/colliesocket.log" || fail "CollieSocket was not started after v$version enrollment"
+  waitfor 15 bash -c "[ -z \"\$(find '$INC' -maxdepth 1 -type f -print -quit)\" ]" || fail "the v$version staged enrollment copy was not deleted"
+  ready=0
+  for _ in $(seq 1 30); do
+    if status=$(flatpak run --command=colliesocket "$APP" -c "$DATA/colliesocket/config.toml" enrollment status "$account_id" 2>/dev/null) && \
+       python3 -c 'import json,sys; d=json.loads(sys.argv[1]); assert d["event_version"] == int(sys.argv[2]) and d["state"] == "active"' "$status" "$expected" >/dev/null 2>&1; then
+      ready=1
+      break
+    fi
+    sleep 1
+  done
+  [[ "$ready" == 1 ]] || fail "CollieSocket did not report the v$version enrollment active at event version $expected"
+  python3 - "$status" "$expected" <<'PY' | tee -a "$EV"
+import json
+import sys
+
+status = json.loads(sys.argv[1])
+expected = int(sys.argv[2])
+def has_key(value, key):
+    if isinstance(value, dict):
+        return key in value or any(has_key(child, key) for child in value.values())
+    if isinstance(value, list):
+        return any(has_key(child, key) for child in value)
+    return False
+assert status["event_version"] == expected and status["state"] == "active", status
+assert not has_key(status, "key_id") and not has_key(status, "import_seq"), status
+print(f"CollieSocket imported enrollment: event_version={expected}, state=active; key_id/import_seq absent")
+PY
+  note "v$version enrollment marker present; incoming directory is empty"
+  shot "7-v$version-imported"
+}
+import_fixture 2 "$FIX_V2" 2
+import_fixture 3 "$FIX_V3" 3
+note "Both imports used distinct account IDs and request IDs; each began at subscription epoch 1"
 sh_ "ps -eo pid,ppid,etime,args | grep -E 'colliesocket|mollysocket' | grep -v grep || true"
 sh_ "cat $W/inotify.log"
 sh_ "ls -la $INC"

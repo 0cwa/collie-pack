@@ -42,7 +42,8 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4, unchanged) and CollieSocket
+Sidecars are pinned in `test/build-sidecars.sh`: Collie Whistle `e6890310` (merged PR #4, unchanged; this predates
+merged PR #6 at `a6a57257`, which adds 35 passing conformance tests and a negative-control regression) and CollieSocket
 `f1a729d2e6e93df70f1985354106fce2b18bbb37` (merged PR #20; canonical v3 contract #18). Pack’s bundled integration
 proof is merged as PR #12. Collie Whistle is a private repository, so the Flatpak takes
 prebuilt binaries instead of building them.
@@ -56,8 +57,12 @@ agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  
 
 The final candidate's headless proof passed the install, lifecycle, KUnifiedPush, legacy v2 import and keyed v3 import
 flows. With the captured body argument, it also sent the exact 4,096-byte v3 wake from Socket's synthetic fake-Signal
-run through Whistle to the isolated KDE test app and matched its SHA-256. This is loopback synthetic evidence; it does
-not establish delivery from a real Signal account to a phone.
+run through Whistle to the isolated KDE test app and matched its SHA-256. Separately, Collie IM PR #132 passed three
+one-test Sony XQ-DC72 Android 17 user 10 runs through stock ntfy: status confirmation, accepted wake, bit-flipped
+ciphertext rejection and exact replay rejection. The phone used host loopback `127.0.0.1:13587` over USB reverse.
+These synthetic results do not establish live Signal-account delivery or public phone reachability. No battery
+policy was changed. Doze, battery behavior, locked-state, background/hour-scale recovery and ordinary downstream
+account isolation were not tested. The Pack product still has no remote phone-reachability setup.
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.

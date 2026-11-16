@@ -49,4 +49,3 @@ say "sish command line and environment (no certificate or ACME options)"
 rec podman inspect ${P}-sish --format '{{.Path}} {{join .Args " "}}'
 say "sish log excerpt"; podman logs ${P}-sish 2>&1 | grep -E "level=(INFO|ERROR)" | grep -v "server state" | tail -40 | tee -a "$EV"
 cp "$EV" "$WORK/evidence.final.txt"
-sed -e "s/\x1b\[[0-9;]*m//g" "$EV" > "$HERE/../results/sni-evidence.txt" 2>/dev/null || true

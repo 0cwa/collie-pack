@@ -1,7 +1,7 @@
 #!/bin/bash
 # Proof 1 driver (needs podman). usage: run.sh <scratch dir> <dir with the two sidecar binaries>
 # Creates the container (private network, own caps), runs flatpak/test.sh inside it, copies the evidence out, removes the container.
-# The Flatpak runtime is installed once into <scratch>/fphome (a throwaway HOME) and reused: see README in docs/DESKTOP-PROOFS.md.
+# The Flatpak runtime is installed once into <scratch>/fphome (a throwaway HOME) and reused; the original experiment is recorded in Pack PR #8.
 set -eu
 S=${1:?scratch dir}; BINS=${2:?sidecar binary dir}; HERE=$(cd "$(dirname "$0")" && pwd)
 IMG=localhost/collie-desktop-proofs:2
@@ -18,4 +18,3 @@ if ! podman exec -e HOME=/fphome dpfp flatpak list --user --runtime 2>/dev/null 
     flatpak install --user -y --no-related flathub org.freedesktop.Platform//25.08'
 fi
 podman exec dpfp bash /proofs/flatpak/test.sh
-cp "$S/work/evidence.final.txt" "$HERE/../results/flatpak-evidence.txt" 2>/dev/null || cp "$S/work/evidence.final.txt" ./flatpak-evidence.txt

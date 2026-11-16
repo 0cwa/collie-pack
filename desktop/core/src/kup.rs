@@ -1,5 +1,5 @@
 //! KUnifiedPush's provider setting, over D-Bus only. Editing its config file does not reach a running
-//! distributor (shown in docs/DESKTOP-PROOFS.md), and the Flatpak has no access to that file anyway.
+//! distributor (first demonstrated in Pack PR #8), and the Flatpak has no access to that file anyway.
 use std::collections::{BTreeMap, HashMap};
 use zbus::{
     blocking::{Connection, Proxy},

@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wake demo through stock ntfy: CollieSocket -> ntfy 2.37.2 -> ntfy Android -> Collie IM on an emulator.
-# Read docs/DEMO-NTFY.md first. Needs the emulator booted with ntfy Android and the Collie IM apk plus its
-# instrumentation apk installed (see the doc), and the ntfy server running on 127.0.0.1:$NTFY_PORT.
+# Pack PR #7 records the demo result and scope. Needs the emulator booted with ntfy Android and the Collie IM apk plus its
+# instrumentation apk installed (see NtfyRealChainTest.kt), and the ntfy server running on 127.0.0.1:$NTFY_PORT.
 # Run it with: agent-heavy -- ./run.sh   (it touches only the emulator $SERIAL and the ports below)
 set -euo pipefail
 : "${W:?scratch work dir, e.g. ~/agent-scratch/collie-pack/issue-5}"

@@ -5,7 +5,7 @@ provider) and CollieSocket as sidecars, and points KUnifiedPush at the provider 
 
 **This version is the local path only.** It delivers pushes to apps on the same computer. Reaching a phone from outside
 the home network (the SSH tunnel driver, public ntfy, Cloudflare) is the next change and is not here yet.
-See [the spec](../docs/SPEC.md) and [the proofs behind this design](../docs/DESKTOP-PROOFS.md).
+See [the spec](../docs/SPEC.md) and the original headless experiment in [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8).
 
 ## How it works
 
@@ -54,10 +54,7 @@ agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a
 agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  # also checks exact provider byte delivery
 ```
 
-The final candidate's headless proof passed the install, lifecycle, KUnifiedPush, legacy v2 import and keyed v3 import
-flows. With the captured body argument, it also sent the exact 4,096-byte v3 wake from Socket's synthetic fake-Signal
-run through Whistle to the isolated KDE test app and matched its SHA-256. This is loopback synthetic evidence; it does
-not establish delivery from a real Signal account to a phone.
+The integrated headless proof and its synthetic-scope limits are recorded in [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12).
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.

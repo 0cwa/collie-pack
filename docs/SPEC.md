@@ -14,7 +14,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); receiver-level observer admission is implemented and reviewed, while ordinary downstream account isolation and real phone delivery remain unproven |
-| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved in [`desktop/`](../desktop/README.md). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
+| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
 The provider only ever sees ciphertext.
@@ -137,7 +137,7 @@ and Cloudflare, so only apps on the same computer can receive pushes.
 
 1. CollieSocket encrypted push: done, on `main`.
 2. Collie IM receiver and enrollment export: merged (#92/#93/#108).
-3. Demo: a wake through stock ntfy: done, see [DEMO-NTFY](DEMO-NTFY.md).
+3. Demo: a wake through stock ntfy: recorded in [Pack PR #7](https://github.com/0cwa/collie-pack/pull/7).
 4. Signal endpoint updates and the failure check: CollieSocket #11/#17/#20 and Collie IM
    #94/#96/#108 are merged. Receiver-level admission is covered; ordinary downstream
    account isolation and live phone delivery remain separate, unproven acceptance.
@@ -188,20 +188,10 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 - A distributor inside Collie IM.
 - CollieSocket sending messages back over Signal.
 
-## To prove first
+## Remaining acceptance
 
-Results and evidence for the first two are in [DESKTOP-PROOFS.md](DESKTOP-PROOFS.md).
+The initial Flatpak and SNI experiments are recorded in [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8). Compatibility of tuns.sh with the required SNI passthrough behavior remains unchecked.
 
-- Getting a certificate at home through SNI passthrough: **works**. TLS-ALPN-01, HTTP-01 and
-  DNS-01 all issued from a local CA through a self-hosted sish, and TLS ends at home. It needs
-  `sni-proxy=true` from the client and sish's `--force-requested-*` flags (and the client must
-  check the address it got), or sish hands out replacement names and may terminate TLS itself.
-  Whether tuns.sh offers the same is not checked.
-- Sidecars and KUnifiedPush config access inside Flatpak: **works** with `--share=network` and
-  `--talk-name=org.unifiedpush.Distributor.kde`. Change the provider with the distributor's D-Bus
-  `setPushProvider`; editing its config file does not reach a running daemon. Sidecars outlive the
-  window when a separate supervisor instance owns them. The Background portal gives autostart at login.
-  KUnifiedPush is not D-Bus-activatable, so the app can only prompt the user to start it.
 - Starting WebSocket mode from the background on current Android.
 - Where the connector stores its keys by default.
 

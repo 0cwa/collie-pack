@@ -183,3 +183,47 @@ unchanged. A preexisting missing-flag import replays its old receipt after
 policy activation, but a later send is blocked before the proxy. These checks
 do not establish the behavior of other proxies, providers, authenticated
 Signal updates or actual phone delivery.
+
+### Fake-Signal endpoint-update proof
+
+The separate `hosted/signal-control-proof.py` reuses the pinned Socket source's
+loopback TLS fake-Signal fixture and independent RFC 8291 decryptor. It needs
+Python 3 with `cryptography`, the pinned provider binary, and a **test-only**
+Socket debug binary built from the exact hosted Socket pin. The test-only binary
+is not suitable for installation: never use it with a real Signal account.
+
+From a capped scratch filesystem, archive the pinned Socket revision and build
+the test binary (set paths for your local repositories and scratch directory):
+
+```sh
+git -C /path/to/colliesocket archive b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5 \
+  -o /private/scratch/socket.tar
+mkdir /private/scratch/socket-source
+tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source
+(cd /private/scratch/socket-source && \
+  RUSTFLAGS='--cfg colliesocket_test_signal' CARGO_PROFILE_DEV_DEBUG=0 \
+  CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/private/scratch/target \
+  cargo build --locked --features test-signal)
+PACK_TEST_SCRATCH=/private/scratch \
+PACK_PROVIDER=/private/output/collie-whistle \
+PACK_SOCKET=/private/scratch/target/debug/mollysocket \
+PACK_SOCKET_ARCHIVE=/private/scratch/socket.tar \
+  python3 hosted/signal-control-proof.py
+```
+
+The build and source directory must share the scratch filesystem's capacity
+limit; the local proof was built in a 4 GiB-capped temporary filesystem. Use
+`--offline` with Cargo when dependencies are cached. The archive must come from
+`git archive` at the stated pin. The test checks that the binary implements
+the loopback-only test Signal override before starting the sender, but cannot
+attest the binary's provenance: build it from that archive. It needs unused
+loopback ports 18080 and 18021.
+
+The proof uses synthetic credentials and a local TLS fake Signal server. It
+checks authenticated rejection of a missing `up=1`, rejection of a tampered
+control frame, acceptance of a compatible update, and independently decrypts
+the confirmation and subsequent wake fetched from the real provider through
+the local TLS proxy. The Python polling client relaxes strict X.509 extension
+checks for the fixture's disposable CA while still checking its chain and
+hostname. This does not test a real Signal account, Android, a production
+proxy, or phone delivery. Temporary test state is removed on exit.

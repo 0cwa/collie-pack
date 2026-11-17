@@ -29,13 +29,18 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert 'allowed_endpoints = ["https://push.example.org"]' in config
     assert 'webserver = false' in config
     enrollment = root / 'enrollment.json'
-    enrollment.write_text(json.dumps({'subscription': {'endpoint': 'https://push.example.org/private-topic'}, 'password': 'test-secret'}))
+    enrollment.write_text(json.dumps({'subscription': {'endpoint': 'https://push.example.org/private-topic?up=1'}, 'password': 'test-secret'}))
     result = run('import', str(enrollment))
     assert result.returncode == 0, result.stderr
     assert 'test-secret' not in result.stdout + result.stderr
     assert not list((data / 'incoming').iterdir())
     enrollment.write_text(json.dumps({'subscription': {'endpoint': 'https://push.example.org.evil/private-topic'}}))
     assert run('import', str(enrollment)).returncode != 0
+    for endpoint in ('https://push.example.org/private-topic', 'https://push.example.org/private-topic?up=0', 'https://push.example.org/private-topic?up=1&up=0', 'https://push.example.org/a/b?up=1'):
+        enrollment.write_text(json.dumps({'subscription': {'endpoint': endpoint}}))
+        assert run('import', str(enrollment)).returncode != 0
+    unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
+    assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
     enrollment.write_bytes(b'x' * 8193)
     assert run('import', str(enrollment)).returncode != 0
     for bad in ('https://user@push.example.org', 'https://push.example.org/path', 'http://push.example.org', 'https://push.example.org?'):

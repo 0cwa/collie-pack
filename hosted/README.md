@@ -69,22 +69,34 @@ chmod 600 /private/path/enrollment.json
 ./hosted/pack-host import /private/path/enrollment.json
 ```
 
-The import checks the endpoint origin, makes a mode-0600 temporary copy, invokes
-the sender's local import and removes the copy. Securely remove the transferred
-original using your normal private-data disposal practice. After an interrupted
+The import accepts the configured origin and the ntfy Android endpoint form
+`/<topic>?up=1` only. The flag is required for encrypted binary payloads; do not
+remove it or rewrite the exported enrollment. The import makes a mode-0600
+temporary copy, invokes the sender's local import and removes the copy. Securely
+remove the transferred original using your normal private-data disposal practice. After an interrupted
 import inspect and remove any leftover files in `~/.local/share/collie-pack-host/incoming/`.
 Only a real phone confirmation can establish end-to-end delivery; the import and
 provider health check do not establish it. Endpoint changes on the same origin
-can use the existing authenticated Signal update mechanism. A new origin needs
-a coordinated configuration and phone enrollment update; do not broaden the
+can use the existing authenticated Signal update mechanism. The pinned sender
+checks the origin of those updates but cannot enforce the topic or `up=1` query;
+use the ntfy distributor, and recheck compatibility if the distributor changes.
+An incompatible later update can prevent encrypted delivery even after a valid
+import; this installation cannot detect or repair that case automatically. A new
+origin needs a coordinated configuration and phone enrollment update; do not broaden the
 allowlist to `*`.
 
 ## Recovery, upgrade and uninstall
 
 Check both user services and `curl --fail https://push.example.org/v1/health`.
 Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket` without
-sharing private data. Confirm proxy streaming and TLS, DNS, outbound Signal and
-user-service persistence after logout. If the provider restarts, its pending
+sharing private data. The sender unit enables application warnings and the
+connection module's information messages, including rejected Signal credentials.
+The pinned sender does not log every unsuccessful provider response, so quiet
+logs do not prove delivery. For an existing installation created before this
+setting, add `Environment=RUST_LOG=warn,mollysocket::server::connections=info`
+to the sender unit's `[Service]` section, then run `systemctl --user daemon-reload`
+and `systemctl --user restart collie-pack-socket.service`. Confirm proxy streaming,
+TLS, DNS, outbound Signal and user-service persistence after logout. If the provider restarts, its pending
 messages are gone; the phone must reconnect and catch up through Signal. If
 Signal credentials or enrollment are rejected, export and privately import a
 fresh enrollment using the contract's epoch/key rules. Back up the stopped
@@ -122,9 +134,11 @@ PACK_FIXTURE="$PWD/desktop/test/fixtures/enrollment-keyed-v3.json" \
 
 The test needs unused loopback ports 18080 and 18021. It installs into a
 disposable home, imports a synthetic enrollment into the real sender, checks
-sender readiness and sends a synthetic message through a disposable HTTPS
-proxy to the real provider. It checks the cache is empty after a provider
-restart. The test proxy handles these short requests only; it does not verify a
+sender readiness and sends a real encrypted synthetic wake from the pinned
+sender through a disposable HTTPS proxy to the real provider. The test checks
+the 4,096 bytes received from the provider match the sender’s ciphertext and
+that binary without `?up=1` is rejected. It checks the cache is empty after a
+provider restart. The test proxy handles these short requests only; it does not verify a
 production proxy's streaming configuration, systemd persistence, Signal
 transport, or phone delivery. The temporary certificate and test state are
 removed when the test exits. `hosted/test.py` additionally checks installer

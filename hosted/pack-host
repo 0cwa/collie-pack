@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import stat
@@ -72,7 +73,7 @@ def install(args):
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
     common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
     write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
-    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'ExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 
 
@@ -87,10 +88,11 @@ def import_enrollment(args):
         enrollment = json.loads(payload)
         endpoint = urlsplit(enrollment['subscription']['endpoint'])
         actual = origin(endpoint.scheme + '://' + endpoint.netloc)
-        if endpoint.username is not None or endpoint.password is not None or endpoint.fragment or actual != expected:
+        if (endpoint.username is not None or endpoint.password is not None or endpoint.fragment or actual != expected
+                or not re.fullmatch(r'/[A-Za-z0-9_-]{1,64}', endpoint.path) or endpoint.query != 'up=1'):
             raise ValueError()
     except (ValueError, KeyError, TypeError, UnicodeDecodeError):
-        raise ValueError('Enrollment endpoint does not match the configured HTTPS origin') from None
+        raise ValueError('Enrollment must use the configured HTTPS origin and an ntfy topic ending in ?up=1') from None
     private_dir(DATA / 'incoming')
     fd, name = tempfile.mkstemp(prefix='import-', dir=DATA / 'incoming')
     try:

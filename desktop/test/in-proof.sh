@@ -206,13 +206,27 @@ if old not in text:
 config.write_text(text.replace(old, new, 1), encoding="utf-8")
 PY
 note "the isolated test config allows only the fixture's synthetic HTTPS endpoint host"
+# After KUnifiedPush is configured, Tab visits Stop hosting, the consent checkbox,
+# then Import. The chooser returns focus to Import, so the second import reuses it.
+enrollment_consent_set=0
+open_enrollment_chooser() {
+  xdotool windowfocus "$WID"
+  if [[ "$enrollment_consent_set" == 0 ]]; then
+    xdotool key --clearmodifiers ctrl+Home
+    click 300 100
+    xdotool key --clearmodifiers Tab Tab space Tab
+    enrollment_consent_set=1
+  fi
+  xdotool key --clearmodifiers Return
+}
+
 import_fixture() {
   local version=$1 fixture=$2 expected=$3 account_id input status ready
   input="$W/enrollment-v$version.json"
   cp "$fixture" "$input"; chmod 644 "$input"
   account_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["account_id"])' "$fixture")
   note "--- importing the isolated v$version fixture through the GTK portal"
-  click 110 645
+  open_enrollment_chooser
   waitfor 20 xdotool search --name "Choose the enrollment file" || fail "the GTK file chooser did not open for v$version"
   shot "6-v$version-file-chooser"
   xdotool key ctrl+l; sleep 1; xdotool type --delay 30 "$input"; sleep 1; xdotool key Return

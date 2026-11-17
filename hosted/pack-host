@@ -83,7 +83,7 @@ def read_enrollment(path):
     with os.fdopen(fd, 'rb') as source:
         meta = os.fstat(source.fileno())
         if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
-                or stat.S_IMODE(meta.st_mode) & 0o777 != 0o600 or meta.st_nlink != 1):
+                or stat.S_IMODE(meta.st_mode) != 0o600 or meta.st_nlink != 1):
             raise ValueError('Enrollment must be a regular file owned by you, mode 0600, with one link')
         return source.read(8193)
 
@@ -97,14 +97,15 @@ def import_enrollment(args):
     try:
         enrollment = json.loads(payload)
         endpoint_value = enrollment['subscription']['endpoint']
-        if not isinstance(endpoint_value, str):
+        if (not isinstance(endpoint_value, str) or '#' in endpoint_value
+                or any(ord(c) <= 32 or ord(c) == 127 for c in endpoint_value)):
             raise ValueError()
         endpoint = urlsplit(endpoint_value)
         actual = origin(endpoint.scheme + '://' + endpoint.netloc)
         if (endpoint.username is not None or endpoint.password is not None or endpoint.fragment or actual != expected
                 or not re.fullmatch(r'/[A-Za-z0-9_-]{1,64}', endpoint.path) or endpoint.query != 'up=1'):
             raise ValueError()
-    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError, RecursionError):
         raise ValueError('Enrollment must use the configured HTTPS origin and an ntfy topic ending in ?up=1') from None
     private_dir(DATA / 'incoming')
     fd, name = tempfile.mkstemp(prefix='import-', dir=DATA / 'incoming')

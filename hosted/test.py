@@ -83,6 +83,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     loader = importlib.machinery.SourceFileLoader('pack_host', str(SCRIPT))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
+    assert module.required_query_config('https://push.example.org') == 'required_endpoint_queries = [\"https://push.example.org/?up=1\"]\n'
+    assert module.required_query_config('https://push.example.org') in config
     # Exercise parsers that reject bounded deeply nested JSON with RecursionError.
     enrollment.write_text('[' * 1500 + '0' + ']' * 1500)
     with patch.object(module, 'DATA', data), patch.object(module.json, 'loads', side_effect=RecursionError):

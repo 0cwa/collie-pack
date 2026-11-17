@@ -205,3 +205,7 @@ This route needs persistent user services, DNS, TLS and proxy administration;
 it does not require a phone VPN, Docker, root for the application install or
 an always-on local computer. The provider is unauthenticated and its bounded
 message cache is lost on restart. Actual phone delivery remains unproven.
+Hosted installs pin Socket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5` and
+require the provider origin’s `up=1` query for state-changing imports, updates
+and sends. Exact import receipt replay retains its existing semantics. The
+desktop sidecar pin is separate and unchanged.

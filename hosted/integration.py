@@ -95,6 +95,12 @@ def main():
         try:
             cli('install', '--origin', origin, '--provider', PROVIDER, '--socket', SENDER)
             data = home / '.local/share/collie-pack-host'
+            config_path = data / 'config.toml'
+            installed_config = config_path.read_text()
+            expected_rule = 'required_endpoint_queries = [' + json.dumps(origin + '/?up=1') + ']'
+            assert expected_rule in installed_config.splitlines()
+            # Keep this proof entirely local, including while the server is running.
+            config_path.write_text(installed_config.replace('push_only = false', 'push_only = true'))
             fixture = json.loads(FIXTURE.read_text())
             fixture['subscription']['endpoint'] = origin + '/synthetic-topic?up=1'
             enrollment = root / 'enrollment.json'
@@ -119,6 +125,85 @@ def main():
             provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080'), stdout=subprocess.DEVNULL)
             wait_port(18080)
             assert json.loads(request('/v1/health'))['healthy'] is True
+            # Exercise the pinned sender's policy against the real provider using
+            # independent databases and synthetic credentials only. The proxy
+            # forwards the request target unchanged, including its query.
+            cases = [
+                ('plain', '?up=1', True),
+                ('encoded', '?%75p=1', True),
+                ('semicolon', '?up=1&x=0;up=0', True),
+                ('missing', '', False),
+                ('wrong', '?up=0', False),
+                ('duplicate', '?up=1&up=1', False),
+                ('encoded-duplicate', '?%75p=1&up=0', False),
+            ]
+            for index, (label, query, allowed) in enumerate(cases):
+                case_dir = root / ('case-' + str(index))
+                case_dir.mkdir(mode=0o700)
+                # The provider receives binary directly through the same HTTPS proxy.
+                try:
+                    request('/probe-' + str(index) + query, b'\xff\xfe')
+                    provider_status = 200
+                except urllib.error.HTTPError as error:
+                    provider_status = error.code
+                assert (provider_status == 200) == allowed, (label, provider_status)
+                assert Proxy.posts[-1][0] == '/probe-' + str(index) + query
+                base_config = (data / 'config.toml').read_text().splitlines()
+                case_config = case_dir / 'config.toml'
+                case_config.write_text('\n'.join(
+                    'db = ' + json.dumps(str(case_dir / 'state.sqlite')) if line.startswith('db = ') else line
+                    for line in base_config) + '\n')
+                case_config.chmod(0o600)
+                cmd = [str(data / 'bin/colliesocket'), '-c', str(case_config)]
+                subprocess.run(cmd + ['migrate'], env=env, check=True, capture_output=True)
+                case_fixture = json.loads(FIXTURE.read_text())
+                case_fixture['subscription']['endpoint'] = origin + '/policy-' + str(index) + query
+                case_file = case_dir / 'enrollment.json'
+                case_file.write_text(json.dumps(case_fixture))
+                case_file.chmod(0o600)
+                imported = subprocess.run(cmd + ['enrollment', 'import', '--file', str(case_file)], env=env, capture_output=True)
+                assert (imported.returncode == 0) == allowed, label
+                if not allowed:
+                    assert b'endpoint_not_allowed' in imported.stderr, label
+                    continue
+                sender_env = dict(env, SSL_CERT_FILE=str(cert))
+                subprocess.run(cmd + ['push', 'wake', case_fixture['account_id']], env=sender_env, check=True, capture_output=True)
+                subprocess.run(cmd + ['push', 'drain', '--once'], env=sender_env, check=True, capture_output=True)
+                post = Proxy.posts[-1]
+                assert post[0] == '/policy-' + str(index) + query and post[2] == 200, label
+                assert len(post[1]) == 4096, label
+            # Simulate an existing installation whose endpoint predates the rule.
+            # An identical import may replay its earlier receipt, but a new send
+            # must be checked against the currently enabled policy.
+            old_dir = root / 'preexisting'
+            old_dir.mkdir(mode=0o700)
+            old_config = old_dir / 'config.toml'
+            old_lines = (data / 'config.toml').read_text().splitlines()
+            old_config.write_text('\n'.join(
+                'db = ' + json.dumps(str(old_dir / 'state.sqlite')) if line.startswith('db = ') else line
+                for line in old_lines if not line.startswith('required_endpoint_queries = ')) + '\n')
+            old_config.chmod(0o600)
+            old_cmd = [str(data / 'bin/colliesocket'), '-c', str(old_config)]
+            subprocess.run(old_cmd + ['migrate'], env=env, check=True, capture_output=True)
+            old_fixture = json.loads(FIXTURE.read_text())
+            old_fixture['subscription']['endpoint'] = origin + '/preexisting-topic'
+            old_file = old_dir / 'enrollment.json'
+            old_file.write_text(json.dumps(old_fixture))
+            old_file.chmod(0o600)
+            subprocess.run(old_cmd + ['enrollment', 'import', '--file', str(old_file)], env=env, check=True, capture_output=True)
+            with old_config.open('a') as config:
+                config.write(expected_rule + '\n')
+            # Identical receipt replay does not change enrollment state.
+            subprocess.run(old_cmd + ['enrollment', 'import', '--file', str(old_file)], env=env, check=True, capture_output=True)
+            sender_env = dict(env, SSL_CERT_FILE=str(cert), RUST_LOG='warn')
+            subprocess.run(old_cmd + ['push', 'wake', old_fixture['account_id']], env=sender_env, check=True, capture_output=True)
+            before = len(Proxy.posts)
+            blocked = subprocess.run(old_cmd + ['push', 'drain', '--once'], env=sender_env, check=True, capture_output=True)
+            assert json.loads(blocked.stdout)['processed'] is True
+            assert len(Proxy.posts) == before and b'endpoint_not_allowed' in blocked.stderr
+            assert old_fixture['password'].encode() not in blocked.stderr
+            print('Preexisting missing-query receipt replayed; current-policy send was blocked before the proxy.')
+            print('Socket query policy and pinned-provider parser cases passed through the local query-preserving TLS proxy.')
             # The provider must reject arbitrary non-UTF-8 without its UP flag.
             try:
                 request('/synthetic-topic', b'\xff\xfe')
@@ -148,7 +233,7 @@ def main():
             wait_port(18080)
             assert not request('/synthetic-topic/json?poll=1').strip()
             assert sender.poll() is None
-            print('Real pinned sender encrypted wake through TLS and provider, byte-for-byte polling, sender readiness and restart loss passed; synthetic data only, no phone delivery.')
+            print('Supplied sender encrypted wake through TLS and provider, byte-for-byte polling, sender readiness and restart loss passed; synthetic data only, no phone delivery.')
         finally:
             for proc in (sender, provider):
                 if proc is not None and proc.poll() is None:

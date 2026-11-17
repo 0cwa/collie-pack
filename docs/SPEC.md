@@ -195,3 +195,13 @@ The initial Flatpak and SNI experiments are recorded in [Pack PR #8](https://git
 
 Earlier design records are in [provenance/architecture](../provenance/architecture/README.md).
 Where they differ, this spec wins.
+
+## Hosted server route
+
+Pack also supplies a user-operated hosted Linux server installation in
+[`hosted/`](../hosted/README.md). It runs the pinned sender and provider as
+unprivileged user services behind the operator's existing HTTPS reverse proxy.
+This route needs persistent user services, DNS, TLS and proxy administration;
+it does not require a phone VPN, Docker, root for the application install or
+an always-on local computer. The provider is unauthenticated and its bounded
+message cache is lost on restart. Actual phone delivery remains unproven.

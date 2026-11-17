@@ -33,3 +33,23 @@ jobs:
         run: cargo build --locked --workspace
       - name: Test
         run: cargo test --locked --workspace
+
+  screenshot:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture desktop UI with synthetic status
+        run: |
+          mkdir -p "$RUNNER_TEMP/pack-ui" "$RUNNER_TEMP/pack-shot"
+          cp desktop/ui/* "$RUNNER_TEMP/pack-ui/"
+          node <<'JS'
+          const fs = require('fs');
+          const file = process.env.RUNNER_TEMP + '/pack-ui/index.html';
+          const mock = `<script>window.__TAURI__={core:{invoke:async (cmd)=>{if(cmd==='supervisor_status')return {whistle_url:'http://127.0.0.1:18080',whistle:{state:'running',pid:123,responding:true},colliesocket:{state:'not-enrolled'},enrolled:false};if(cmd==='kup_status')return {state:'unset'};if(cmd==='background_status')return {asked:true,result:{autostart:true}};return null;}}};</script>`;
+          fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('<script src="app.js"></script>', mock + '<script src="app.js"></script>'));
+          JS
+          google-chrome --headless --no-sandbox --disable-gpu --hide-scrollbars \
+            --user-data-dir="$RUNNER_TEMP/pack-chrome" --window-size=900,1500 \
+            --virtual-time-budget=2000 --screenshot="$RUNNER_TEMP/pack-shot/pack-ui.png" \
+            "file://$RUNNER_TEMP/pack-ui/index.html"
+          test -s "$RUNNER_TEMP/pack-shot/pack-ui.png"

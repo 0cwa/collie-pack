@@ -1,0 +1,131 @@
+# Hosted server
+
+This route runs Pack's two existing sidecars as your own unprivileged user on an
+always-online hosted Linux server. It does not use Docker, a phone VPN, root for
+application installation, or an always-on local computer. It needs Python 3,
+user systemd services that remain running after logout (usually configured by
+hosting administrators via lingering), outbound Signal and HTTPS access, a
+public DNS name, and an existing HTTPS reverse proxy with a valid certificate.
+The proxy must forward HTTP and long-lived streaming/WebSocket connections to
+`127.0.0.1:18080` and disable access logs for this site, including request
+paths and query strings. Configure TLS, firewall and proxy rate limits using
+your host's existing administration process; those platform tasks can require
+administrator assistance. Never expose ports 18080 or 18021 publicly.
+
+The provider has **no authentication**: anyone who knows a topic can read or
+publish to it. Use distributor-generated high-entropy topics, protect enrollment
+files and disable proxy request logging. The provider retains messages only in
+memory, subject to limits and expiry; restarts lose undelivered messages. A
+provider 2xx does not prove delivery to a phone. An internet-facing provider
+can also be abused or exhausted; use proxy per-client rate limits and monitor it.
+
+## Prepare and install
+
+Build the sidecars on the server or a compatible Linux build machine from the
+exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
+The current pins are CollieSocket `f1a729d2e6e93df70f1985354106fce2b18bbb37`
+and the provider `e6890310308d17bda77d420580a35f098c781f56`. With both source repositories available locally, a Rust toolchain compatible
+with their pinned sources, Git, a C compiler, OpenSSL development files and
+`pkg-config`, build with:
+
+```sh
+./hosted/build-sidecars.sh /path/to/provider-repo /path/to/colliesocket-repo \
+  /private/build-cache /private/output
+```
+
+The script extracts the pinned commits from the local repositories and builds
+with `cargo build --release --locked`; Cargo may download missing dependencies.
+Copy the resulting binaries to the server over a trusted channel. The binary paths supplied below
+must be those builds; `pack-host` cannot attest their provenance.
+
+Choose a dedicated HTTPS origin, for example `https://push.example.org`, and
+configure its existing proxy to forward to the loopback provider. The origin
+has no topic, path, credentials, query or fragment. Run from a trusted copy of
+this repository on the server:
+
+```sh
+./hosted/pack-host install --origin https://push.example.org \
+  --provider /private/build/collie-whistle --socket /private/build/colliesocket
+systemctl --user daemon-reload
+systemctl --user enable --now collie-pack-provider.service collie-pack-socket.service
+systemctl --user status collie-pack-provider.service collie-pack-socket.service
+```
+
+The installer creates private state under `~/.local/share/collie-pack-host` and
+two user units. It will not overwrite an existing install. The sender has no
+HTTP registration server and only permits the configured HTTPS **origin**;
+all topic paths on that origin are allowed by CollieSocket. Its readiness port
+is loopback-only. The provider is loopback-only. Port conflicts must be resolved
+before starting; change the provider port in its unit and your proxy together,
+and change `ready_port` in the sender config if 18021 is in use.
+
+Point the phone's ntfy distributor at that HTTPS origin and export a Collie IM
+enrollment. Transfer the file privately to the server (for example with `scp`
+over authenticated SSH), with mode 0600. Never paste its contents into commands,
+URLs, tickets or logs. On the server run:
+
+```sh
+chmod 600 /private/path/enrollment.json
+./hosted/pack-host import /private/path/enrollment.json
+```
+
+The import checks the endpoint origin, makes a mode-0600 temporary copy, invokes
+the sender's local import and removes the copy. Securely remove the transferred
+original using your normal private-data disposal practice. After an interrupted
+import inspect and remove any leftover files in `~/.local/share/collie-pack-host/incoming/`.
+Only a real phone confirmation can establish end-to-end delivery; the import and
+provider health check do not establish it. Endpoint changes on the same origin
+can use the existing authenticated Signal update mechanism. A new origin needs
+a coordinated configuration and phone enrollment update; do not broaden the
+allowlist to `*`.
+
+## Recovery, upgrade and uninstall
+
+Check both user services and `curl --fail https://push.example.org/v1/health`.
+Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket` without
+sharing private data. Confirm proxy streaming and TLS, DNS, outbound Signal and
+user-service persistence after logout. If the provider restarts, its pending
+messages are gone; the phone must reconnect and catch up through Signal. If
+Signal credentials or enrollment are rejected, export and privately import a
+fresh enrollment using the contract's epoch/key rules. Back up the stopped
+sender's entire private state directory securely, including SQLite files; it
+contains credentials and keys. Keep backups private and test restoration.
+
+For an upgrade, stop both services, make a private backup, build and verify the
+new pinned binaries, and follow their migration and rollback notes. Replace the
+binaries while stopped, run `~/.local/share/collie-pack-host/bin/colliesocket -c
+~/.local/share/collie-pack-host/config.toml migrate`, then start the services and
+check them. A database migration may prevent rollback; restoring the prior
+binary requires the matching pre-upgrade backup. Do not overwrite a live SQLite
+database. For an incomplete first install, stop/disable any units and remove
+only the newly created install and unit files before retrying.
+
+To uninstall, disable and stop both services with `systemctl --user disable --now
+collie-pack-provider.service collie-pack-socket.service`, remove the two named
+unit files in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`.
+The private state and binaries remain in `~/.local/share/collie-pack-host` until
+you explicitly remove them; deleting state also removes credentials and may
+require re-enrollment. Remove the proxy site and DNS separately if no longer
+needed.
+
+## Local integration check
+
+With the two exact-pin binaries built, Python 3 and OpenSSL available, run:
+
+```sh
+PACK_TEST_SCRATCH=/private/scratch \
+PACK_PROVIDER=/private/output/collie-whistle \
+PACK_SOCKET=/private/output/colliesocket \
+PACK_FIXTURE="$PWD/desktop/test/fixtures/enrollment-keyed-v3.json" \
+  python3 hosted/integration.py
+```
+
+The test needs unused loopback ports 18080 and 18021. It installs into a
+disposable home, imports a synthetic enrollment into the real sender, checks
+sender readiness and sends a synthetic message through a disposable HTTPS
+proxy to the real provider. It checks the cache is empty after a provider
+restart. The test proxy handles these short requests only; it does not verify a
+production proxy's streaming configuration, systemd persistence, Signal
+transport, or phone delivery. The temporary certificate and test state are
+removed when the test exits. `hosted/test.py` additionally checks installer
+failures with fake sidecars; set `PACK_TEST_SCRATCH` for that test too.

@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Install and manage Pack's unprivileged hosted sidecars."""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import urlsplit
+
+HOME = Path.home()
+DATA = HOME / '.local/share/collie-pack-host'
+UNITS = HOME / '.config/systemd/user'
+
+
+def origin(value):
+    try:
+        u = urlsplit(value)
+        port = u.port
+        if (u.scheme != 'https' or not u.hostname or u.username is not None or
+            u.password is not None or u.query or u.fragment or u.path not in ('', '/') or
+            (port is not None and not 1 <= port <= 65535) or
+            not value.isascii() or any(ord(c) <= 32 or ord(c) == 127 for c in value) or
+            '\\' in value or '%' in value or '?' in value or '#' in value):
+            raise ValueError()
+        host = u.hostname.lower()
+        if ':' in host:
+            host = '[' + host + ']'
+        return 'https://' + host + ((':' + str(port)) if port and port != 443 else '')
+    except ValueError:
+        raise ValueError('Expected an HTTPS origin without credentials, path, query or fragment') from None
+
+
+def private_dir(path):
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.chmod(0o700)
+
+
+def write_new(path, text, mode=0o600):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(fd, 'w') as f:
+        f.write(text)
+
+
+def install(args):
+    url = origin(args.origin)
+    # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
+    if any(c.isspace() or c in '%"\\' or ord(c) < 32 for c in str(HOME)):
+        raise ValueError('Home directory contains characters unsupported by these unit files')
+    if DATA.exists() or any((UNITS / n).exists() for n in ('collie-pack-provider.service', 'collie-pack-socket.service')):
+        raise ValueError('Installation already exists; see upgrade instructions')
+    for source in (args.provider, args.socket):
+        if not Path(source).is_file() or not os.access(source, os.X_OK):
+            raise ValueError('Both sidecar paths must be executable files')
+    private_dir(DATA)
+    private_dir(DATA / 'bin')
+    private_dir(DATA / 'state')
+    UNITS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for source, name in ((args.provider, 'provider'), (args.socket, 'colliesocket')):
+        shutil.copyfile(source, DATA / 'bin' / name)
+        (DATA / 'bin' / name).chmod(0o700)
+    config = ('db = ' + json.dumps(str(DATA / 'state/db.sqlite')) + '\n' +
+              'allowed_endpoints = [' + json.dumps(url) + ']\n' +
+              'allowed_uuids = ["*"]\nwebserver = false\npush_only = false\nready_port = 18021\nlegacy_wake_until = 0\n')
+    write_new(DATA / 'config.toml', config)
+    write_new(DATA / 'origin', url + '\n')
+    result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'migrate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
+    common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'ExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
+    print('Installed. Enable the user services as described in hosted/README.md.')
+
+
+def import_enrollment(args):
+    expected = (DATA / 'origin').read_text().strip()
+    # A bounded private copy is passed to the sender and always removed.
+    with open(args.file, 'rb') as f:
+        payload = f.read(8193)
+    if len(payload) > 8192:
+        raise ValueError('Enrollment exceeds 8192 bytes')
+    try:
+        enrollment = json.loads(payload)
+        endpoint = urlsplit(enrollment['subscription']['endpoint'])
+        actual = origin(endpoint.scheme + '://' + endpoint.netloc)
+        if endpoint.username is not None or endpoint.password is not None or endpoint.fragment or actual != expected:
+            raise ValueError()
+    except (ValueError, KeyError, TypeError, UnicodeDecodeError):
+        raise ValueError('Enrollment endpoint does not match the configured HTTPS origin') from None
+    private_dir(DATA / 'incoming')
+    fd, name = tempfile.mkstemp(prefix='import-', dir=DATA / 'incoming')
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(payload)
+        result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'enrollment', 'import', '--file', name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if result.returncode:
+            raise ValueError('Import rejected by CollieSocket; check the enrollment and its epoch')
+    finally:
+        os.unlink(name)
+    print('Enrollment imported.')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    p = sub.add_parser('install')
+    p.add_argument('--origin', required=True, help='HTTPS provider origin, without a topic')
+    p.add_argument('--provider', required=True, help='path to the pinned provider binary')
+    p.add_argument('--socket', required=True, help='path to the pinned CollieSocket binary')
+    p.set_defaults(run=install)
+    p = sub.add_parser('import')
+    p.add_argument('file', help='private enrollment file copied to this server')
+    p.set_defaults(run=import_enrollment)
+    args = parser.parse_args()
+    os.umask(0o077)
+    try:
+        args.run(args)
+    except (OSError, ValueError) as e:
+        print('pack-host: ' + str(e), file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == '__main__':
+    sys.exit(main())

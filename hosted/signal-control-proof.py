@@ -201,6 +201,7 @@ def main():
                 assert sender.poll() is None
 
         finally:
+            signals.signal(signals.SIGTERM, signals.SIG_IGN)
             for process in (sender, provider):
                 if process is not None and process.poll() is None:
                     process.terminate()

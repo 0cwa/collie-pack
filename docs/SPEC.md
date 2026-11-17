@@ -14,17 +14,16 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); receiver-level observer admission is implemented and reviewed, while ordinary downstream account isolation and real phone delivery remain unproven |
-| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). Phone reachability (tunnel, public ntfy, Cloudflare) not built |
+| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). The UI guides phone setup for public ntfy or an independently reachable HTTPS provider; the phone controls the endpoint. Tunnel and Cloudflare setup are not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
-The provider only ever sees ciphertext.
+With an encrypted enrollment, the provider sees ciphertext rather than push contents.
 
 ## Reaching the provider
 
-CollieSocket and the phone accept any HTTPS provider URL. Pack automates two setups:
+CollieSocket and the phone accept any HTTPS provider URL. The planned setups are:
 
-- **Public ntfy:** zero setup, nothing exposed at home. Opt-in, with a clear note
-  that the operator sees timing and IP addresses.
+- **Public ntfy:** guided phone setup with a disclosure of operator-visible metadata; nothing exposed at home. The phone supplies the endpoint. Pack does not enforce the phone’s selection or consent to later endpoint updates.
 - **SSH reverse tunnel:** one driver for tuns.sh and self-hosted sish, using SNI
   passthrough so TLS ends at home.
 
@@ -130,8 +129,7 @@ replacing an existing config (KDE's default server counts). It ships no D-Bus di
 
 Built so far ([`desktop/`](../desktop/README.md)): a window plus a separate supervisor that keeps Collie Whistle
 (and, after an enrollment import, CollieSocket) running when the window is closed, at login through the Background
-portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Not built yet: the tunnel driver, public ntfy
-and Cloudflare, so only apps on the same computer can receive pushes.
+portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Phone enrollment can use public ntfy or an independently reachable HTTPS provider. The tunnel driver and Cloudflare setup are not built.
 
 ## Build order
 
@@ -152,7 +150,7 @@ The embeddable CollieSocket API is not needed for this order.
 
 1. V3 import/replay/persistence/lifecycle handling and Android receiver admission are implemented and reviewed. Separately validate ordinary downstream account isolation and live phone/background delivery; current synthetic proofs do not cover them.
 2. Establish minimum release safety and a safe native upstream-upgrade path.
-3. Build Pack phone reachability.
+3. Build the SSH tunnel driver and prove phone reachability.
 4. Prove the standalone provider binary and hour-scale delivery/recovery.
 5. Start the separate Collie Fetch distributor.
 

@@ -3,9 +3,21 @@
 A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.collie.Pack`). It runs Collie Whistle (the push
 provider) and CollieSocket as sidecars, and points KUnifiedPush at the provider so KDE apps get UnifiedPush with no manual setup.
 
-**This version is the local path only.** It delivers pushes to apps on the same computer. Reaching a phone from outside
-the home network (the SSH tunnel driver, public ntfy, Cloudflare) is the next change and is not here yet.
-See [the spec](../docs/SPEC.md) and the original headless experiment in [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8).
+The local provider reaches this computer only. A phone can opt into public ntfy or use an independently hosted HTTPS ntfy-compatible provider; the phone's distributor supplies the endpoint in its enrollment. Pack does not configure the phone or run an SSH tunnel. See [the spec](../docs/SPEC.md).
+
+## Connect a phone
+
+1. Install ntfy on the phone and select it as the UnifiedPush distributor. To use public ntfy, select its default server, `https://ntfy.sh`. Alternatively configure a reachable HTTPS provider you trust.
+2. Register push in Collie IM and export its enrollment file. Transfer it privately to the computer. It contains credentials and endpoint keys; do not paste it into chats, URLs or logs.
+3. Read and accept the provider disclosure in Pack, then import the file. Delete the original and transferred copies when no longer needed. Pack deletes its temporary import copy. Leave the computer and its internet connection running for CollieSocket to receive Signal events; closing the window is fine. The local provider is not used for this phone route.
+
+Public ntfy is optional. Its operator can see the phone's and sender's IP addresses, connection and notification timing, and topic; encrypted Collie enrollments protect push contents. Use an encrypted enrollment. Choosing another provider changes who can observe that metadata. Pack does not verify the provider selected on the phone, and later endpoint changes are controlled by the phone.
+
+If delivery stops, check that hosting is running, the phone has connectivity and ntfy remains the selected distributor, then use Collie IM's push test. A missing confirmation cannot identify which hop failed. Re-register or export and import a fresh enrollment as needed; follow the phone's enrollment instructions to avoid losing its current keys. Provider acceptance alone does not prove phone delivery. Phone background delivery and public service availability are not established by Pack's local tests.
+
+Do not publish Pack's loopback provider directly. The provider's current standalone implementation is HTTP-only, has no built-in authentication, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. These observations are from provider main `a6a57257cfa442947eebb456f07970c475f2fc9b`; Pack pins an older version and does not automate or validate that deployment. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
+
+On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. To uninstall, stop hosting and disable its desktop background/autostart permission, switch affected KDE and phone apps to another distributor/provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 
 ## How it works
 
@@ -58,3 +70,7 @@ The integrated headless proof and its synthetic-scope limits are recorded in [Pa
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.
+
+### Local HTTPS protocol proof
+
+`agent-heavy -- test/reachable/proof.sh <pinned-provider-binary> <provider-conformance-dir> <new-scratch-dir>` starts the pinned provider and a test-only TLS proxy on loopback. It requires Python 3, OpenSSL, curl and socat. It checks certificate validation, the provider's recorded JSON, SSE and WebSocket conformance scenarios, and cache loss on provider restart. The directory must not exist; remove it after the test. This does not test Pack's sender, a phone, a real certificate, public ntfy, or an internet-facing deployment. The proxy has no authentication or rate limiting and is not deployment guidance.

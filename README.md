@@ -11,8 +11,7 @@ tunnel access, packaging, deployment and combined tests.
 ## Current state
 
 The Tauri desktop app runs CollieSocket and Collie Whistle as independent
-sidecars. The local desktop path has been built and headlessly proved. Phone
-reachability is not built; Collie Fetch has not started. See [the current
+sidecars. The local desktop path has been built and headlessly proved. Phone enrollment can use public ntfy or another independently reachable HTTPS provider; the SSH tunnel driver is not built. Collie Fetch has not started. See [the current
 suite plan](docs/SPEC.md) for remaining work and status.
 
 Start with [the spec](docs/SPEC.md). Earlier design records are in
@@ -41,4 +40,4 @@ and attribution. The server source itself is not copied into this repository.
 
 [`desktop/`](desktop/README.md) documents the Tauri app and its Flatpak. It runs
 Collie Whistle and CollieSocket as sidecars and points KUnifiedPush at the local
-provider. Public ntfy, a tunnel driver and Cloudflare reachability are not built.
+provider. Phone setup can use public ntfy with explicit disclosure, or another HTTPS provider. Tunnel and Cloudflare setup are not built.

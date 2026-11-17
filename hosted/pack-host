@@ -49,7 +49,7 @@ def write_new(path, text, mode=0o600):
 def install(args):
     url = origin(args.origin)
     # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
-    if any(c.isspace() or c in '%"\\' or ord(c) < 32 for c in str(HOME)):
+    if any(c.isspace() or c in '%$"\\' or ord(c) < 32 for c in str(HOME)):
         raise ValueError('Home directory contains characters unsupported by these unit files')
     if DATA.exists() or any((UNITS / n).exists() for n in ('collie-pack-provider.service', 'collie-pack-socket.service')):
         raise ValueError('Installation already exists; see upgrade instructions')
@@ -77,16 +77,29 @@ def install(args):
     print('Installed. Enable the user services as described in hosted/README.md.')
 
 
+def read_enrollment(path):
+    # Check the opened object, not the path, before reading any secret bytes.
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        meta = os.fstat(source.fileno())
+        if (not stat.S_ISREG(meta.st_mode) or meta.st_uid != os.geteuid()
+                or stat.S_IMODE(meta.st_mode) & 0o777 != 0o600 or meta.st_nlink != 1):
+            raise ValueError('Enrollment must be a regular file owned by you, mode 0600, with one link')
+        return source.read(8193)
+
+
 def import_enrollment(args):
     expected = (DATA / 'origin').read_text().strip()
     # A bounded private copy is passed to the sender and always removed.
-    with open(args.file, 'rb') as f:
-        payload = f.read(8193)
+    payload = read_enrollment(args.file)
     if len(payload) > 8192:
         raise ValueError('Enrollment exceeds 8192 bytes')
     try:
         enrollment = json.loads(payload)
-        endpoint = urlsplit(enrollment['subscription']['endpoint'])
+        endpoint_value = enrollment['subscription']['endpoint']
+        if not isinstance(endpoint_value, str):
+            raise ValueError()
+        endpoint = urlsplit(endpoint_value)
         actual = origin(endpoint.scheme + '://' + endpoint.netloc)
         if (endpoint.username is not None or endpoint.password is not None or endpoint.fragment or actual != expected
                 or not re.fullmatch(r'/[A-Za-z0-9_-]{1,64}', endpoint.path) or endpoint.query != 'up=1'):

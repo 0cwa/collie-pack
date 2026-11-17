@@ -51,6 +51,12 @@ systemctl --user enable --now collie-pack-provider.service collie-pack-socket.se
 systemctl --user status collie-pack-provider.service collie-pack-socket.service
 ```
 
+Home paths containing `$`, `%`, whitespace, quotes or backslashes are not
+supported by the generated systemd units. Existing installs with `$` in their
+home path need their unit `ExecStart` paths corrected (use `$$` for each literal
+`$` in a systemd unit), followed by `systemctl --user daemon-reload` and a
+restart.
+
 The installer creates private state under `~/.local/share/collie-pack-host` and
 two user units. It will not overwrite an existing install. The sender has no
 HTTP registration server and only permits the configured HTTPS **origin**;
@@ -61,8 +67,9 @@ and change `ready_port` in the sender config if 18021 is in use.
 
 Point the phone's ntfy distributor at that HTTPS origin and export a Collie IM
 enrollment. Transfer the file privately to the server (for example with `scp`
-over authenticated SSH), with mode 0600. Never paste its contents into commands,
-URLs, tickets or logs. On the server run:
+over authenticated SSH), as a regular file owned by your server user, with
+mode 0600 and one hard link. Symbolic links and FIFOs are rejected. Never paste
+its contents into commands, URLs, tickets or logs. On the server run:
 
 ```sh
 chmod 600 /private/path/enrollment.json
@@ -73,17 +80,24 @@ The import accepts the configured origin and the ntfy Android endpoint form
 `/<topic>?up=1` only. The flag is required for encrypted binary payloads; do not
 remove it or rewrite the exported enrollment. The import makes a mode-0600
 temporary copy, invokes the sender's local import and removes the copy. Securely
-remove the transferred original using your normal private-data disposal practice. After an interrupted
-import inspect and remove any leftover files in `~/.local/share/collie-pack-host/incoming/`.
+remove the transferred original using your normal private-data disposal practice.
+After an interrupted import inspect and remove any leftover files in `~/.local/share/collie-pack-host/incoming/`.
 Only a real phone confirmation can establish end-to-end delivery; the import and
 provider health check do not establish it. Endpoint changes on the same origin
 can use the existing authenticated Signal update mechanism. The pinned sender
 checks the origin of those updates but cannot enforce the topic or `up=1` query;
 use the ntfy distributor, and recheck compatibility if the distributor changes.
 An incompatible later update can prevent encrypted delivery even after a valid
-import; this installation cannot detect or repair that case automatically. A new
-origin needs a coordinated configuration and phone enrollment update; do not broaden the
-allowlist to `*`.
+import; this installation cannot detect or repair that case automatically. The
+[pinned sender's control path](https://github.com/0cwa/colliesocket/blob/f1a729d2e6e93df70f1985354106fce2b18bbb37/src/ws/signalwebsocket.rs)
+validates the updated endpoint and its allowed origin, but does not require the
+ntfy query flag. The [v2 contract](https://github.com/0cwa/colliesocket/blob/f1a729d2e6e93df70f1985354106fce2b18bbb37/contracts/encrypted-push/v2/README.md)
+requires a confirmation through the new endpoint; a provider 2xx alone is not
+phone confirmation. If the provider returns 400 for binary without the flag,
+[pinned sender handling](https://github.com/0cwa/colliesocket/blob/f1a729d2e6e93df70f1985354106fce2b18bbb37/src/push.rs)
+classifies that attempt as permanent failure, removes the queued event, and may
+emit no failure warning. A new origin needs a coordinated configuration and phone
+enrollment update; do not broaden the allowlist to `*`.
 
 ## Recovery, upgrade and uninstall
 

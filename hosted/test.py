@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
 """Exercise installation and private import with a fake sender, without systemd."""
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import patch
 
+sys.dont_write_bytecode = True
 SCRIPT = Path(__file__).with_name('pack-host')
 scratch = Path(os.environ['PACK_TEST_SCRATCH'])
 scratch.mkdir(parents=True, exist_ok=True)
@@ -30,6 +36,7 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert 'webserver = false' in config
     enrollment = root / 'enrollment.json'
     enrollment.write_text(json.dumps({'subscription': {'endpoint': 'https://push.example.org/private-topic?up=1'}, 'password': 'test-secret'}))
+    enrollment.chmod(0o600)
     result = run('import', str(enrollment))
     assert result.returncode == 0, result.stderr
     assert 'test-secret' not in result.stdout + result.stderr
@@ -39,6 +46,41 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     for endpoint in ('https://push.example.org/private-topic', 'https://push.example.org/private-topic?up=0', 'https://push.example.org/private-topic?up=1&up=0', 'https://push.example.org/a/b?up=1'):
         enrollment.write_text(json.dumps({'subscription': {'endpoint': endpoint}}))
         assert run('import', str(enrollment)).returncode != 0
+    for endpoint in (None, 7, False, [], {}):
+        enrollment.write_text(json.dumps({'subscription': {'endpoint': endpoint}}))
+        malformed = run('import', str(enrollment))
+        assert malformed.returncode != 0 and 'Traceback' not in malformed.stderr
+    enrollment.write_text(json.dumps({'subscription': {'endpoint': 'https://push.example.org/private-topic?up=1'}}))
+    enrollment.chmod(0o644)
+    assert run('import', str(enrollment)).returncode != 0
+    enrollment.chmod(0o600)
+    link = root / 'symlink'
+    link.symlink_to(enrollment)
+    assert run('import', str(link)).returncode != 0
+    hardlink = root / 'hardlink'
+    os.link(enrollment, hardlink)
+    assert run('import', str(enrollment)).returncode != 0
+    hardlink.unlink()
+    fifo = root / 'fifo'
+    os.mkfifo(fifo, 0o600)
+    assert subprocess.run([str(SCRIPT), 'import', str(fifo)], env=env, capture_output=True, timeout=2).returncode != 0
+    assert run('import', str(root)).returncode != 0
+    # The current test user cannot create a file owned by another user.
+    loader = importlib.machinery.SourceFileLoader('pack_host', str(SCRIPT))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    fake_stat = SimpleNamespace(st_mode=0o100600, st_uid=os.geteuid() + 1, st_nlink=1)
+    with patch.object(module.os, 'fstat', return_value=fake_stat):
+        try:
+            module.read_enrollment(enrollment)
+            raise AssertionError('accepted a different file owner')
+        except ValueError:
+            pass
+    dollar_home = root / 'home$EXPAND'
+    dollar_home.mkdir()
+    dollar_env = dict(env, HOME=str(dollar_home))
+    assert subprocess.run([str(SCRIPT), *install], env=dollar_env, capture_output=True).returncode != 0
+    assert not (dollar_home / '.local/share/collie-pack-host').exists()
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
     enrollment.write_bytes(b'x' * 8193)

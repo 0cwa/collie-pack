@@ -83,6 +83,16 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     loader = importlib.machinery.SourceFileLoader('pack_host', str(SCRIPT))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
+    assert module.QUERY_POLICY_REVIEWED is False
+    assert module.required_query_config('https://push.example.org') == 'required_endpoint_queries = [\"https://push.example.org/?up=1\"]\n'
+    assert 'required_endpoint_queries' not in config
+    # Exercise the prepared installer path while the shipped switch stays off.
+    future_data = root / 'future-data'
+    future_units = root / 'future-units'
+    future_args = SimpleNamespace(origin='https://push.example.org', provider=str(fake), socket=str(fake))
+    with patch.object(module, 'DATA', future_data), patch.object(module, 'UNITS', future_units), patch.object(module, 'QUERY_POLICY_REVIEWED', True):
+        module.install(future_args)
+    assert module.required_query_config('https://push.example.org') in (future_data / 'config.toml').read_text()
     # Exercise parsers that reject bounded deeply nested JSON with RecursionError.
     enrollment.write_text('[' * 1500 + '0' + ']' * 1500)
     with patch.object(module, 'DATA', data), patch.object(module.json, 'loads', side_effect=RecursionError):

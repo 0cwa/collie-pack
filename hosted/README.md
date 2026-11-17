@@ -99,6 +99,33 @@ classifies that attempt as permanent failure, removes the queued event, and may
 emit no failure warning. A new origin needs a coordinated configuration and phone
 enrollment update; do not broaden the allowlist to `*`.
 
+### Proposed endpoint query policy
+
+Socket [draft PR #23](https://github.com/0cwa/colliesocket/pull/23) proposes
+an opt-in origin-specific rule checked on state-changing imports, authenticated
+updates and sends. An exact replay of an earlier import can return its saved
+receipt without revalidating the endpoint; send-time checks still apply. For this
+hosted origin, the proposed sender configuration is:
+
+```toml
+required_endpoint_queries = ["https://push.example.org/?up=1"]
+```
+
+The rule requires exactly one decoded `up` parameter with value `1` on
+matching origins; it permits unrelated query parameters. It does not allow a
+new origin: `allowed_endpoints` still controls that. Pack's private importer
+continues to accept only its documented `?up=1` endpoint form. The proposed
+sender also logs provider failures by HTTP status without logging endpoint or
+response contents.
+
+**Provisional:** PR #23 is under security review, and the hosted build remains
+pinned to the older sender. The prepared installer switch stays disabled. The
+older sender does not enforce this setting. Do not rely on adding it to an existing configuration; it is only safe to enable after
+an appropriately reviewed and merged sender has been pinned and verified.
+Until then the endpoint-update limitation above still applies. After a reviewed
+upgrade, back up state, replace the sender, add the rule with your actual
+origin, restart the service, and verify an incompatible update is rejected.
+
 ## Recovery, upgrade and uninstall
 
 Check both user services and `curl --fail https://push.example.org/v1/health`.
@@ -157,3 +184,14 @@ production proxy's streaming configuration, systemd persistence, Signal
 transport, or phone delivery. The temporary certificate and test state are
 removed when the test exits. `hosted/test.py` additionally checks installer
 failures with fake sidecars; set `PACK_TEST_SCRATCH` for that test too.
+
+For local evaluation of the **unreviewed** policy only, pass
+`PACK_PROVISIONAL_QUERY_POLICY=1` to the same integration command and set
+`PACK_SOCKET` to a locally built Socket PR #23 candidate. This adds the rule
+only to disposable test configuration; it does not change a hosted install or
+the Pack pin. The TLS test proxy passes the raw query to the pinned provider.
+The parity checks cover `%75p=1`, `up=1&x=0;up=0`, duplicate `up` names, and
+missing and valid flags. A preexisting missing-flag import replays its old
+receipt after policy activation, but a later send is blocked before the proxy.
+The checks do not establish the behavior of other proxies, providers,
+authenticated Signal updates or actual phone delivery.

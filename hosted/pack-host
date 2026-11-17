@@ -16,6 +16,9 @@ HOME = Path.home()
 DATA = HOME / '.local/share/collie-pack-host'
 UNITS = HOME / '.config/systemd/user'
 
+# Enable only with a reviewed, merged and pinned sender that enforces this rule.
+QUERY_POLICY_REVIEWED = False
+
 
 def origin(value):
     try:
@@ -33,6 +36,10 @@ def origin(value):
         return 'https://' + host + ((':' + str(port)) if port and port != 443 else '')
     except ValueError:
         raise ValueError('Expected an HTTPS origin without credentials, path, query or fragment') from None
+
+
+def required_query_config(url):
+    return 'required_endpoint_queries = [' + json.dumps(url + '/?up=1') + ']\n'
 
 
 def private_dir(path):
@@ -66,6 +73,8 @@ def install(args):
     config = ('db = ' + json.dumps(str(DATA / 'state/db.sqlite')) + '\n' +
               'allowed_endpoints = [' + json.dumps(url) + ']\n' +
               'allowed_uuids = ["*"]\nwebserver = false\npush_only = false\nready_port = 18021\nlegacy_wake_until = 0\n')
+    if QUERY_POLICY_REVIEWED:
+        config += required_query_config(url)
     write_new(DATA / 'config.toml', config)
     write_new(DATA / 'origin', url + '\n')
     result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'migrate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

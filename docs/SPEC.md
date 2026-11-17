@@ -205,3 +205,6 @@ This route needs persistent user services, DNS, TLS and proxy administration;
 it does not require a phone VPN, Docker, root for the application install or
 an always-on local computer. The provider is unauthenticated and its bounded
 message cache is lost on restart. Actual phone delivery remains unproven.
+Socket #23 proposes origin-scoped required query parameters for imports,
+updates and sends; Pack prepares this disabled until a reviewed revision is
+merged and pinned. Exact import receipt replay retains its existing semantics.

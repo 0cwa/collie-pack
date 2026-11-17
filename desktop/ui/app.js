@@ -92,7 +92,7 @@ $('enroll-import').addEventListener('click', async (ev) => {
   importingEnrollment = true; ev.target.disabled = true; say($('enroll-msg'), 'Choose the file in the dialog...');
   try {
     const r = await invoke('import_enrollment');
-    say($('enroll-msg'), r === null ? 'Nothing chosen.' : 'Imported. CollieSocket is starting. The copy of the file was deleted.', r === null ? '' : 'ok');
+    say($('enroll-msg'), r === null ? 'Nothing chosen.' : 'Imported. CollieSocket is starting.', r === null ? '' : 'ok');
   } catch (e) { say($('enroll-msg'), `Not imported: ${e}`, 'bad'); }
   importingEnrollment = false; ev.target.disabled = !$('enroll-consent').checked; refreshHosting();
 });

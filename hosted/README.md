@@ -117,6 +117,42 @@ lacks the required flag, re-export and privately import a compatible enrollment
 using the contract's epoch and control-key rules. Verify phone confirmation;
 a provider 2xx is not phone delivery.
 
+## Phone and sender protocol reference
+
+The authoritative wire formats for the hosted sender pin
+`b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5` are the pinned
+[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5/contracts/encrypted-push/v2/README.md)
+and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5/contracts/encrypted-push/v3/README.md),
+including their linked schemas, fixtures, status codes, fixed errors and replay
+rules. The v3 introduction is stale: the hosted pin implements and advertises
+v3; the contract text alone does not prove a particular deployment or phone.
+The classic web-host request is a separate flow, not the private keyed import.
+
+A keyed v2 import negotiates `[1,2]`; v3 requires `[1,2,3]`, a UUIDv4 request
+ID and a positive, strictly ordered import sequence. Account UUIDs use canonical
+lowercase UUID form and are not required to be v4. The private file contains
+the linked-device credential, subscription endpoint and Web Push keys, instance,
+epoch and control key; transfer and protect the entire file as a credential.
+A current receipt, historical replay and an encrypted phone confirmation have
+different meanings: match v3 events to the saved import ID, key ID, epoch and
+account/device/instance context as specified in the v3 contract.
+
+The v2 authenticated Signal control frame carries only the new endpoint,
+`p256dh`, `auth` and epoch; the exact bytes, AES-GCM authenticated context,
+linked-device routing, retry and `subscription_updated` confirmation rules are
+in the pinned v2 contract. The hosted origin policy requires exactly one decoded
+`up=1` on every accepted update and send. A rejected or forged control frame
+is not an enrollment confirmation. Do not infer phone receipt from a server
+receipt, Signal acknowledgement or provider 2xx.
+
+The connector's absent-instance fallback in Android dependency 3.0.10 is
+`default`, which may historically be shared across accounts; it is not account
+identity. V3 key identity binds the exact instance as well as account and device.
+Changing the instance can require a compatible migration or fresh enrollment;
+follow the pinned epoch, fresh-key and retained-sequence rules rather than
+silently resetting them. Coordinate any phone changes with its owner. These
+contracts do not establish that cancellation retracts bytes already sent.
+
 ## Recovery, upgrade and uninstall
 
 Check both user services and `curl --fail https://push.example.org/v1/health`.

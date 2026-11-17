@@ -215,8 +215,10 @@ The build and source directory must share the scratch filesystem's capacity
 limit; the local proof was built in a 4 GiB-capped temporary filesystem. Use
 `--offline` with Cargo when dependencies are cached. The archive must come from
 `git archive` at the stated pin. The test checks that the binary implements
-the loopback-only test Signal override before starting the sender, but cannot
-attest the binary's provenance: build it from that archive. It needs unused
+the test Signal override before starting the sender, but cannot
+attest the binary's provenance: build it from that archive. A test build without
+override settings can connect to production Signal; this proof supplies a loopback
+override and synthetic credentials. It needs unused
 loopback ports 18080 and 18021.
 
 The proof uses synthetic credentials and a local TLS fake Signal server. It

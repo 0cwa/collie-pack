@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import signal as signals
 from pathlib import Path
 import sqlite3
 import ssl
@@ -20,6 +21,9 @@ import time
 import urllib.request
 import uuid
 from http.server import ThreadingHTTPServer
+
+if not __debug__:
+    raise RuntimeError('Run without Python optimization; proof checks require assertions')
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
@@ -47,6 +51,9 @@ def frame(account, device, epoch, key, endpoint, p256dh, auth):
 
 
 def main():
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+    signals.signal(signals.SIGTERM, terminate)
     os.umask(0o077)
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:

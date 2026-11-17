@@ -8,7 +8,7 @@ work=$(cd "$work" && pwd)
 provider=$(realpath "$provider")
 suite=$(realpath "$suite")
 umask 077
-# The ports are bound only on loopback. A race for an allocated port makes the proof fail.
+# Ports are allocated on loopback. A bind collision must fail rather than test another process.
 read -r provider_port tls_port < <(python3 - <<'PY'
 import socket
 sockets = [socket.socket(), socket.socket()]
@@ -26,10 +26,13 @@ trap cleanup EXIT
 openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
   -addext subjectAltName=DNS:localhost -keyout "$work/key.pem" -out "$work/cert.pem" > /dev/null 2>&1
 start_provider() {
-  WHISTLE_LISTEN="127.0.0.1:$provider_port" "$provider" & provider_pid=$!
+  : > "$work/provider.log"
+  WHISTLE_LISTEN="127.0.0.1:$provider_port" "$provider" > "$work/provider.log" 2>&1 & provider_pid=$!
   for _ in {1..100}; do
-    if curl --silent --fail "http://127.0.0.1:$provider_port/v1/health" >/dev/null; then return; fi
-    kill -0 "$provider_pid" 2>/dev/null || { echo 'provider exited' >&2; return 1; }
+    kill -0 "$provider_pid" 2>/dev/null || { cat "$work/provider.log" >&2; echo 'provider exited' >&2; return 1; }
+    if grep -Fxq "collie-whistle: listening on 127.0.0.1:$provider_port" "$work/provider.log" && \
+       curl --silent --fail "http://127.0.0.1:$provider_port/v1/health" >/dev/null && \
+       kill -0 "$provider_pid" 2>/dev/null; then return; fi
     sleep 0.1
   done
   echo 'provider did not start' >&2; return 1

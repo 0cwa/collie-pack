@@ -35,7 +35,7 @@
   <section id="enroll">
     <h2>Enrollment</h2>
     <p>On your phone, install the ntfy app and choose it as the UnifiedPush distributor. For the public service, select its default server, ntfy.sh. In Collie IM, register for push and export the enrollment file. Transfer that file privately to this computer, then import it below.</p>
-    <p>The public ntfy operator can see your phone and sender IP addresses, connection and notification timing, and the topic. Encrypted Collie enrollments protect push contents; use an encrypted enrollment. The public service is optional; you can instead use your own reachable HTTPS ntfy-compatible provider. The local provider above only reaches this computer; do not expose it directly to the internet.</p>
+    <p>The public ntfy operator can see your phone and sender IP addresses, connection and notification timing, and the topic. With an encrypted Collie enrollment, the push payload is encrypted; the provider still sees the metadata above. The public service is optional; you can instead use your own reachable HTTPS ntfy-compatible provider. The local provider above only reaches this computer; do not expose it directly to the internet.</p>
     <p>Keep the enrollment file private: it contains credentials. Delete transferred copies after import.</p>
     <label><input id="enroll-consent" type="checkbox"> I understand the provider chosen on my phone receives this traffic and, if I chose public ntfy, its operator sees the metadata described above.</label>
     <p>CollieSocket runs once an enrollment has been imported. Pack does not check the phone’s selected provider. The phone controls its endpoint; changing its distributor may send an endpoint update without another Pack prompt.</p>

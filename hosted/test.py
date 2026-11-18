@@ -109,7 +109,11 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         assert 'unsupported by these unit files' in rejected.stderr
         assert not (invalid_home / '.local/share/collie-pack-host').exists()
         assert not (invalid_home / '.config/systemd/user').exists()
+    provider_unit = (home / '.config/systemd/user/collie-pack-provider.service').read_text()
+    assert f'EnvironmentFile=-{data / "provider.env"}' in provider_unit.splitlines()
+    assert not (data / 'provider.env').exists()
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
+    assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
     enrollment.write_bytes(b'x' * 8193)
     assert run('import', str(enrollment)).returncode != 0

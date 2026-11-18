@@ -6,7 +6,7 @@ if [ "$#" -ne 4 ]; then
     exit 2
 fi
 provider=$1 socket=$2 build=$3 out=$4
-provider_pin=f8c3e4cc564a2e06e628e7b93ddc791843f50534
+provider_pin=27936cc6075ce5142165bff73c6f419af457c3bb
 socket_pin=b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5
 for name in collie-whistle colliesocket; do
     if [ -e "$out/$name" ]; then

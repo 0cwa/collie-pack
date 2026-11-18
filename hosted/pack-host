@@ -77,7 +77,7 @@ def install(args):
     if result.returncode:
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
     common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
-    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nEnvironmentFile=-' + str(DATA / 'provider.env') + '\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
     write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 

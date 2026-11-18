@@ -221,8 +221,9 @@ Pack also supplies a user-operated hosted Linux server installation in
 unprivileged user services behind the operator's existing HTTPS reverse proxy.
 This route needs persistent user services, DNS, TLS and proxy administration;
 it does not require a phone VPN, Docker, root for the application install or
-an always-on local computer. The provider is unauthenticated and its bounded
-message cache is lost on restart. Phone delivery through the hosted route remains unproven.
+an always-on local computer. The hosted provider optionally requires a token for
+subscriptions. Publishing and discovery remain open, and its bounded message
+cache is lost on restart. Phone delivery through the hosted route remains unproven.
 Hosted installs require the provider origin’s `up=1` query for state-changing imports,
 updates and sends. Exact import receipt replay retains its existing semantics.
 The original local test used a test-only Socket build at

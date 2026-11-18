@@ -100,12 +100,20 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
             raise AssertionError('accepted a different file owner')
         except ValueError:
             pass
-    dollar_home = root / 'home$EXPAND'
-    dollar_home.mkdir()
-    dollar_env = dict(env, HOME=str(dollar_home))
-    assert subprocess.run([str(SCRIPT), *install], env=dollar_env, capture_output=True).returncode != 0
-    assert not (dollar_home / '.local/share/collie-pack-host').exists()
+    for name in ('home$EXPAND', "home'quote", 'home"quote'):
+        invalid_home = root / name
+        invalid_home.mkdir()
+        invalid_env = dict(env, HOME=str(invalid_home))
+        rejected = subprocess.run([str(SCRIPT), *install], env=invalid_env, capture_output=True, text=True)
+        assert rejected.returncode != 0
+        assert 'unsupported by these unit files' in rejected.stderr
+        assert not (invalid_home / '.local/share/collie-pack-host').exists()
+        assert not (invalid_home / '.config/systemd/user').exists()
+    provider_unit = (home / '.config/systemd/user/collie-pack-provider.service').read_text()
+    assert f'EnvironmentFile=-{data / "provider.env"}' in provider_unit.splitlines()
+    assert not (data / 'provider.env').exists()
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
+    assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
     enrollment.write_bytes(b'x' * 8193)
     assert run('import', str(enrollment)).returncode != 0

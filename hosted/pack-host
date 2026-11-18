@@ -53,7 +53,7 @@ def write_new(path, text, mode=0o600):
 def install(args):
     url = origin(args.origin)
     # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
-    if any(c.isspace() or c in '%$"\\' or ord(c) < 32 for c in str(HOME)):
+    if any(c.isspace() or c in "%$\"\\'" or ord(c) < 32 for c in str(HOME)):
         raise ValueError('Home directory contains characters unsupported by these unit files')
     if DATA.exists() or any((UNITS / n).exists() for n in ('collie-pack-provider.service', 'collie-pack-socket.service')):
         raise ValueError('Installation already exists; see upgrade instructions')
@@ -77,7 +77,7 @@ def install(args):
     if result.returncode:
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
     common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
-    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nEnvironmentFile=-' + str(DATA / 'provider.env') + '\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
     write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 

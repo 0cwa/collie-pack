@@ -5,15 +5,22 @@ always-online hosted Linux server. It does not use Docker, a phone VPN, root for
 application installation, or an always-on local computer. It needs Python 3,
 user systemd services that remain running after logout (usually configured by
 hosting administrators via lingering), outbound Signal and HTTPS access, a
-public DNS name, and an existing HTTPS reverse proxy with a valid certificate.
+public DNS name, and an existing HTTPS reverse proxy with a valid certificate. In your normal server login,
+check that `systemctl --user list-units` can reach the user manager and
+`loginctl show-user "$USER" -p Linger` reports `Linger=yes` when the host uses
+lingering. Ask the hosting administrator how services are kept alive if
+lingering is unavailable. Pack writes units to `~/.config/systemd/user`.
+Check `systemd-analyze --user unit-paths` if the user manager uses a custom
+`XDG_CONFIG_HOME`. Use a login whose unit search path includes that directory.
 The proxy must forward HTTP and long-lived streaming/WebSocket connections to
 `127.0.0.1:18080` and disable access logs for this site, including request
 paths and query strings. Configure TLS, firewall and proxy rate limits using
 your host's existing administration process; those platform tasks can require
 administrator assistance. Never expose ports 18080 or 18021 publicly.
 
-The provider has **no authentication**: anyone who knows a topic can read or
-publish to it. Use distributor-generated high-entropy topics, protect enrollment
+The provider supports an optional token for subscribers. Publishing stays open
+so CollieSocket and other UnifiedPush senders can deliver using the endpoint URL.
+Use distributor-generated high-entropy topics, protect enrollment
 files and disable proxy request logging. The provider retains messages only in
 memory, subject to limits and expiry; restarts lose undelivered messages. A
 provider 2xx does not prove delivery to a phone. An internet-facing provider
@@ -24,7 +31,7 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
 The current hosted pins are CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`
-and the provider `f8c3e4cc564a2e06e628e7b93ddc791843f50534`. With both source
+and the provider `27936cc6075ce5142165bff73c6f419af457c3bb`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
 `pkg-config`, build with:
@@ -36,7 +43,9 @@ sources, Git, a C compiler, OpenSSL development files and
 
 Ensure the local repositories contain those commits (fetch the merged Socket
 revision if needed). The script extracts the pinned commits and builds
-with `cargo build --release --locked`; Cargo may download missing dependencies.
+with `cargo build --release --locked`. Set `CARGO_NET_OFFLINE=true` when the
+dependencies are cached. If you build elsewhere, check that the target server
+can load both binaries and their shared libraries.
 Copy the resulting binaries to the server over a trusted channel. The binary
 paths supplied below must be those builds; `pack-host` cannot attest their provenance.
 
@@ -53,8 +62,9 @@ systemctl --user enable --now collie-pack-provider.service collie-pack-socket.se
 systemctl --user status collie-pack-provider.service collie-pack-socket.service
 ```
 
-Home paths containing `$`, `%`, whitespace, quotes or backslashes are not
-supported by the generated systemd units. Existing installs with `$` in their
+Home paths containing `$`, `%`, whitespace, single or double quotes, or backslashes are not
+supported by the generated systemd units. Check the home path before install.
+Existing installs with `$` in their
 home path need their unit `ExecStart` paths corrected (use `$$` for each literal
 `$` in a systemd unit), followed by `systemctl --user daemon-reload` and a
 restart.
@@ -66,6 +76,72 @@ all topic paths on that origin are allowed by CollieSocket. Its readiness port
 is loopback-only. The provider is loopback-only. Port conflicts must be resolved
 before starting; change the provider port in its unit and your proxy together,
 and change `ready_port` in the sender config if 18021 is in use.
+
+### Optional subscriber authentication
+
+If you installed before Pack added token support, first upgrade to the pinned
+provider. Create the named drop-in and reload the user manager before creating
+the token file:
+
+```sh
+(
+  umask 077
+  set -C
+  drop_in="$HOME/.config/systemd/user/collie-pack-provider.service.d"
+  mkdir -p "$drop_in" &&
+    cat > "$drop_in/90-provider-token.conf" <<'EOF'
+[Service]
+EnvironmentFile=-%h/.local/share/collie-pack-host/provider.env
+EOF
+) && systemctl --user daemon-reload
+```
+
+If you already added an override for this file, keep that override and reload
+the user manager. Fresh installs already load the file and need no drop-in.
+
+Create the provider's private environment file once. This command generates a
+new token without printing it or replacing an existing file:
+
+```sh
+(
+  umask 077
+  set -C
+  provider_token=$(openssl rand -hex 32) || exit
+  printf 'WHISTLE_TOKEN=%s\n' "$provider_token" > "$HOME/.local/share/collie-pack-host/provider.env"
+) && systemctl --user restart collie-pack-provider.service
+```
+
+If the token file already exists, restart the provider after reloading the user
+manager. Creating, changing or removing the file only requires a provider
+restart once its unit loads the file. Restarts discard cached messages. File
+absence leaves subscriptions open. An invalid configured token causes provider
+startup to fail. Store the token privately and share it with authorized
+subscribers only.
+
+In ntfy Android, add a user for the exact server URL with any user name and the
+token as the password. A custom `Authorization: Bearer <token>` header also
+works. For an independent KUnifiedPush ntfy provider configuration, set
+`AuthMethod=Bearer` and use the token as its secret. The HTTPS proxy must forward
+the Authorization header and keep it out of logs. Keep the token out of the URL
+and Collie enrollment. CollieSocket needs only the endpoint and retains its own
+Authorization header for publishing.
+
+Only JSON, SSE and WebSocket subscriptions, including polling, require the
+token. Missing credentials return HTTP 403, and a wrong token returns HTTP 401.
+Publishing, UnifiedPush discovery and health remain open. Keep proxy rate
+limits in place. The provider does not rate-limit wrong token guesses.
+
+Verify the public HTTPS origin with a throwaway topic name and no credentials:
+
+```sh
+curl -sS -w '\nHTTP %{http_code}\n' 'https://push.example.org/pack-auth-check/json?poll=1'
+```
+
+Expect HTTP 403 and error code `40301`. HTTP 200 means the provider is still
+accepting anonymous subscriptions. Check the unit, file and restart before
+relying on the token.
+
+### Import an enrollment
 
 Point the phone's ntfy distributor at that HTTPS origin and export a Collie IM
 enrollment. Transfer the file privately to the server (for example with `scp`
@@ -155,9 +231,17 @@ contracts do not establish that cancellation retracts bytes already sent.
 
 ## Recovery, upgrade and uninstall
 
-Check both user services and `curl --fail https://push.example.org/v1/health`.
-Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket` without
-sharing private data. The sender unit enables application warnings and the
+Check both user services and both readiness responses:
+
+```sh
+systemctl --user is-active collie-pack-provider.service collie-pack-socket.service
+curl --fail https://push.example.org/v1/health
+curl --fail http://127.0.0.1:18021/readyz  # use ready_port if changed
+```
+
+Expect `"healthy":true` from the TLS provider and `"ready":true` from the local
+sender. Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket`
+without sharing private data. The sender unit enables application warnings and the
 connection module's information messages, including rejected Signal credentials.
 The pinned sender logs provider HTTP failures by status without logging the
 endpoint or response content. Quiet logs do not prove delivery. For an existing
@@ -171,18 +255,44 @@ fresh enrollment using the contract's epoch/key rules. Back up the stopped
 sender's entire private state directory securely, including SQLite files; it
 contains credentials and keys. Keep backups private and test restoration.
 
-For an upgrade, stop both services, make a private backup, build and verify the
-new pinned binaries, and follow their migration and rollback notes. Replace the
-binaries while stopped, run `~/.local/share/collie-pack-host/bin/colliesocket -c
-~/.local/share/collie-pack-host/config.toml migrate`, then start the services and
-check them. A database migration may prevent rollback; restoring the prior
-binary requires the matching pre-upgrade backup. Do not overwrite a live SQLite
-database. For an incomplete first install, stop/disable any units and remove
-only the newly created install and unit files before retrying.
+For an upgrade, build and verify the new pinned binaries and follow their
+migration and rollback notes. Stop both services and make a private backup of
+the entire install. Set `new_build` to the absolute directory containing the
+new binaries. Replace the binaries while stopped, preserving their private
+permissions, then migrate and start both services:
 
-To uninstall, disable and stop both services with `systemctl --user disable --now
-collie-pack-provider.service collie-pack-socket.service`, remove the two named
-unit files in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`.
+```sh
+data="$HOME/.local/share/collie-pack-host"
+install -m 700 "$new_build/collie-whistle" "$data/bin/provider" &&
+  install -m 700 "$new_build/colliesocket" "$data/bin/colliesocket" &&
+  "$data/bin/colliesocket" -c "$data/config.toml" migrate &&
+  systemctl --user start collie-pack-provider.service collie-pack-socket.service
+```
+
+Check both readiness responses after the upgrade. A database migration may
+prevent rollback; restoring the prior binary requires the matching pre-upgrade
+backup. Do not overwrite a live SQLite database. For an incomplete first
+install, stop and disable any units the installer created. Remove only the
+newly created install and those unit files, run `systemctl --user daemon-reload`
+if you removed units, then retry. A migration failure can leave private state
+before creating any units.
+
+To uninstall, disable and stop both services, remove the two unit files and
+reload the user manager. The command removes the dedicated
+`90-provider-token.conf` from the instructions above. If you put the token
+setting in a custom override, remove its token directive before reloading and
+preserve unrelated settings.
+
+```sh
+systemctl --user disable --now collie-pack-provider.service collie-pack-socket.service
+rm -- "$HOME/.config/systemd/user/collie-pack-provider.service" \
+  "$HOME/.config/systemd/user/collie-pack-socket.service"
+drop_in="$HOME/.config/systemd/user/collie-pack-provider.service.d/90-provider-token.conf"
+if [ -f "$drop_in" ]; then
+  rm -- "$drop_in"
+fi
+systemctl --user daemon-reload
+```
 The private state and binaries remain in `~/.local/share/collie-pack-host` until
 you explicitly remove them; deleting state also removes credentials and may
 require re-enrollment. Remove the proxy site and DNS separately if no longer
@@ -255,7 +365,10 @@ the test Signal override before starting the sender, but cannot
 attest the binary's provenance: build it from that archive. A test build without
 override settings can connect to production Signal; this proof supplies a loopback
 override and synthetic credentials. It needs unused
-loopback ports 18080 and 18021.
+loopback ports 18080 and 18021. Run it inside a network namespace or sandbox
+with loopback and no external network. The proof launches both sidecars as
+subprocesses and exercises the control path. Check systemd lifecycle separately
+with the release binaries and generated user units.
 
 The proof uses synthetic credentials and a local TLS fake Signal server. It
 checks authenticated rejection of a missing `up=1`, rejection of a tampered

@@ -53,7 +53,7 @@ def write_new(path, text, mode=0o600):
 def install(args):
     url = origin(args.origin)
     # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
-    if any(c.isspace() or c in '%$"\\' or ord(c) < 32 for c in str(HOME)):
+    if any(c.isspace() or c in "%$\"\\'" or ord(c) < 32 for c in str(HOME)):
         raise ValueError('Home directory contains characters unsupported by these unit files')
     if DATA.exists() or any((UNITS / n).exists() for n in ('collie-pack-provider.service', 'collie-pack-socket.service')):
         raise ValueError('Installation already exists; see upgrade instructions')

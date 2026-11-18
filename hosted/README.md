@@ -5,7 +5,13 @@ always-online hosted Linux server. It does not use Docker, a phone VPN, root for
 application installation, or an always-on local computer. It needs Python 3,
 user systemd services that remain running after logout (usually configured by
 hosting administrators via lingering), outbound Signal and HTTPS access, a
-public DNS name, and an existing HTTPS reverse proxy with a valid certificate.
+public DNS name, and an existing HTTPS reverse proxy with a valid certificate. In your normal server login,
+check that `systemctl --user list-units` can reach the user manager and
+`loginctl show-user "$USER" -p Linger` reports `Linger=yes` when the host uses
+lingering. Ask the hosting administrator how services are kept alive if
+lingering is unavailable. Pack writes units to `~/.config/systemd/user`.
+Check `systemd-analyze --user unit-paths` if the user manager uses a custom
+`XDG_CONFIG_HOME`. Use a login whose unit search path includes that directory.
 The proxy must forward HTTP and long-lived streaming/WebSocket connections to
 `127.0.0.1:18080` and disable access logs for this site, including request
 paths and query strings. Configure TLS, firewall and proxy rate limits using
@@ -36,7 +42,9 @@ sources, Git, a C compiler, OpenSSL development files and
 
 Ensure the local repositories contain those commits (fetch the merged Socket
 revision if needed). The script extracts the pinned commits and builds
-with `cargo build --release --locked`; Cargo may download missing dependencies.
+with `cargo build --release --locked`. Set `CARGO_NET_OFFLINE=true` when the
+dependencies are cached. If you build elsewhere, check that the target server
+can load both binaries and their shared libraries.
 Copy the resulting binaries to the server over a trusted channel. The binary
 paths supplied below must be those builds; `pack-host` cannot attest their provenance.
 
@@ -53,8 +61,9 @@ systemctl --user enable --now collie-pack-provider.service collie-pack-socket.se
 systemctl --user status collie-pack-provider.service collie-pack-socket.service
 ```
 
-Home paths containing `$`, `%`, whitespace, quotes or backslashes are not
-supported by the generated systemd units. Existing installs with `$` in their
+Home paths containing `$`, `%`, whitespace, single or double quotes, or backslashes are not
+supported by the generated systemd units. Check the home path before install.
+Existing installs with `$` in their
 home path need their unit `ExecStart` paths corrected (use `$$` for each literal
 `$` in a systemd unit), followed by `systemctl --user daemon-reload` and a
 restart.
@@ -155,9 +164,17 @@ contracts do not establish that cancellation retracts bytes already sent.
 
 ## Recovery, upgrade and uninstall
 
-Check both user services and `curl --fail https://push.example.org/v1/health`.
-Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket` without
-sharing private data. The sender unit enables application warnings and the
+Check both user services and both readiness responses:
+
+```sh
+systemctl --user is-active collie-pack-provider.service collie-pack-socket.service
+curl --fail https://push.example.org/v1/health
+curl --fail http://127.0.0.1:18021/readyz  # use ready_port if changed
+```
+
+Expect `"healthy":true` from the TLS provider and `"ready":true` from the local
+sender. Inspect `journalctl --user -u collie-pack-provider -u collie-pack-socket`
+without sharing private data. The sender unit enables application warnings and the
 connection module's information messages, including rejected Signal credentials.
 The pinned sender logs provider HTTP failures by status without logging the
 endpoint or response content. Quiet logs do not prove delivery. For an existing
@@ -171,18 +188,37 @@ fresh enrollment using the contract's epoch/key rules. Back up the stopped
 sender's entire private state directory securely, including SQLite files; it
 contains credentials and keys. Keep backups private and test restoration.
 
-For an upgrade, stop both services, make a private backup, build and verify the
-new pinned binaries, and follow their migration and rollback notes. Replace the
-binaries while stopped, run `~/.local/share/collie-pack-host/bin/colliesocket -c
-~/.local/share/collie-pack-host/config.toml migrate`, then start the services and
-check them. A database migration may prevent rollback; restoring the prior
-binary requires the matching pre-upgrade backup. Do not overwrite a live SQLite
-database. For an incomplete first install, stop/disable any units and remove
-only the newly created install and unit files before retrying.
+For an upgrade, build and verify the new pinned binaries and follow their
+migration and rollback notes. Stop both services and make a private backup of
+the entire install. Set `new_build` to the absolute directory containing the
+new binaries. Replace the binaries while stopped, preserving their private
+permissions, then migrate and start both services:
 
-To uninstall, disable and stop both services with `systemctl --user disable --now
-collie-pack-provider.service collie-pack-socket.service`, remove the two named
-unit files in `~/.config/systemd/user`, then run `systemctl --user daemon-reload`.
+```sh
+data="$HOME/.local/share/collie-pack-host"
+install -m 700 "$new_build/collie-whistle" "$data/bin/provider" &&
+  install -m 700 "$new_build/colliesocket" "$data/bin/colliesocket" &&
+  "$data/bin/colliesocket" -c "$data/config.toml" migrate &&
+  systemctl --user start collie-pack-provider.service collie-pack-socket.service
+```
+
+Check both readiness responses after the upgrade. A database migration may
+prevent rollback; restoring the prior binary requires the matching pre-upgrade
+backup. Do not overwrite a live SQLite database. For an incomplete first
+install, stop and disable any units the installer created. Remove only the
+newly created install and those unit files, run `systemctl --user daemon-reload`
+if you removed units, then retry. A migration failure can leave private state
+before creating any units.
+
+To uninstall, disable and stop both services, remove the two unit files and
+reload the user manager:
+
+```sh
+systemctl --user disable --now collie-pack-provider.service collie-pack-socket.service
+rm -- "$HOME/.config/systemd/user/collie-pack-provider.service" \
+  "$HOME/.config/systemd/user/collie-pack-socket.service"
+systemctl --user daemon-reload
+```
 The private state and binaries remain in `~/.local/share/collie-pack-host` until
 you explicitly remove them; deleting state also removes credentials and may
 require re-enrollment. Remove the proxy site and DNS separately if no longer
@@ -255,7 +291,10 @@ the test Signal override before starting the sender, but cannot
 attest the binary's provenance: build it from that archive. A test build without
 override settings can connect to production Signal; this proof supplies a loopback
 override and synthetic credentials. It needs unused
-loopback ports 18080 and 18021.
+loopback ports 18080 and 18021. Run it inside a network namespace or sandbox
+with loopback and no external network. The proof launches both sidecars as
+subprocesses and exercises the control path. Check systemd lifecycle separately
+with the release binaries and generated user units.
 
 The proof uses synthetic credentials and a local TLS fake Signal server. It
 checks authenticated rejection of a missing `up=1`, rejection of a tampered

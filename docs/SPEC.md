@@ -13,7 +13,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), canonical v3 contract (#18), ordered-import runtime (#20), and configurable endpoint query policy (#23) merged |
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Provider and conformance tests (#4) and ordered live delivery across topics (#6) merged |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
-| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); receiver-level observer admission is implemented and reviewed, while ordinary downstream account isolation and real phone delivery remain unproven |
+| Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); synthetic phone receiver proof passed via loopback USB reverse (#132) |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). The UI guides phone setup for public ntfy or an independently reachable HTTPS provider; the phone controls the endpoint. Tunnel and Cloudflare setup are not built |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
@@ -107,7 +107,18 @@ separate-account keyed v2 import, and synthetic loopback delivery of the exact
 - Keep working with stock MollySocket, chosen per enrollment. An encrypted
   enrollment never accepts plaintext wakes.
 
-**Client status:** Collie IM #94, #96 and #108 are merged. PR #108 merged at `75192c5b92c50af23b0c5f8fd92891c4a8e5398e`, from source `52099dee39bb16a928a0917afd94915d013ca14d`. It implements ordered v3 import identity, replay and persistence/lifecycle handling, plus receiver-level admission checks. Receiver admission does not establish isolation for ordinary account-bound work after enqueue. No live Signal-account, phone, backup/SQLCipher process-kill, or background WebSocket acceptance has been established.
+**Client status:** Collie IM #94, #96 and #108 are merged. PR #108 merged at `75192c5b92c50af23b0c5f8fd92891c4a8e5398e`, from source `52099dee39bb16a928a0917afd94915d013ca14d`. It implements ordered v3 import identity, replay and persistence/lifecycle handling, plus receiver-level admission checks.
+
+Collie IM's synthetic receiver proof passed three one-test runs on a Sony XQ-DC72
+with Android 17 in user 10. Runs 14–15 used app source `3b32de84c062c54253f31ae0801bc010f80d0779`.
+Run 16 added the explicit test opt-in guard in PR head `02ac8db4b237760f17807cb3e8cd14b8f5d75df8`.
+All three used Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and stock ntfy (Android app 1.25.2)
+over host loopback `127.0.0.1:13587` via USB reverse. They confirmed status,
+accepted a wake, rejected bit-flipped ciphertext, and rejected exact replay.
+The missing-run-ID check in run 16 skipped before setup. Live Signal-account delivery,
+public reachability, Doze, battery, locked and hour-scale background behavior,
+ordinary downstream account isolation, backup/SQLCipher process-kill and background
+WebSocket acceptance remain unproven. [Collie IM PR #132](https://github.com/0cwa/collieim-android/pull/132)
 
 **Locked phones:** the current v1 receiver and endpoint-update v2 keep the contract's
 locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint changes
@@ -143,7 +154,7 @@ portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Phone enroll
 3. Demo: a wake through stock ntfy: recorded in [Pack PR #7](https://github.com/0cwa/collie-pack/pull/7).
 4. Signal endpoint updates and the failure check: CollieSocket #11/#17/#20 and Collie IM
    #94/#96/#108 are merged. Receiver-level admission is covered; ordinary downstream
-   account isolation and live phone delivery remain separate, unproven acceptance.
+   account isolation, live-account delivery and public phone reachability still need validation.
 5. Collie Whistle, the Rust provider: merged.
 6. Pack desktop on Linux/KDE: local path built and proved; phone reachability remains.
 7. Collie Fetch: a separate native Kotlin Android distributor.
@@ -153,7 +164,7 @@ The embeddable CollieSocket API is not needed for this order.
 
 ## Current priorities
 
-1. V3 import/replay/persistence/lifecycle handling and Android receiver admission are implemented and reviewed. Separately validate ordinary downstream account isolation and live phone/background delivery; current synthetic proofs do not cover them.
+1. V3 import/replay/persistence/lifecycle handling and Android receiver admission are implemented and reviewed. Validate ordinary downstream account isolation, live-account phone delivery, public reachability and background behavior.
 2. Establish minimum release safety and a safe native upstream-upgrade path.
 3. Build the SSH tunnel driver and prove phone reachability.
 4. Prove the standalone provider binary and hour-scale delivery/recovery.
@@ -209,7 +220,7 @@ unprivileged user services behind the operator's existing HTTPS reverse proxy.
 This route needs persistent user services, DNS, TLS and proxy administration;
 it does not require a phone VPN, Docker, root for the application install or
 an always-on local computer. The provider is unauthenticated and its bounded
-message cache is lost on restart. Actual phone delivery remains unproven.
+message cache is lost on restart. Phone delivery through the hosted route remains unproven.
 Hosted installs require the provider origin’s `up=1` query for state-changing imports,
 updates and sends. Exact import receipt replay retains its existing semantics.
 The original local test used a test-only Socket build at

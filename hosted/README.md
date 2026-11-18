@@ -24,7 +24,7 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
 The current hosted pins are CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`
-and the provider `e6890310308d17bda77d420580a35f098c781f56`. With both source
+and the provider `f8c3e4cc564a2e06e628e7b93ddc791843f50534`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
 `pkg-config`, build with:
@@ -224,7 +224,7 @@ Signal updates or actual phone delivery.
 
 The separate `hosted/signal-control-proof.py` reuses the pinned Socket source's
 loopback TLS fake-Signal fixture and independent RFC 8291 decryptor. It needs
-Python 3 with `cryptography`, the pinned provider binary, and a **test-only**
+Python 3 with `cryptography`, the provider binary from `hosted/build-sidecars.sh`, and a **test-only**
 Socket debug binary built from the exact hosted Socket pin. The test-only binary
 is not suitable for installation: never use it with a real Signal account.
 
@@ -237,10 +237,10 @@ git -C /path/to/colliesocket archive b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5 \
 mkdir /private/scratch/socket-source
 tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source
 (cd /private/scratch/socket-source && \
-  RUSTFLAGS='--cfg colliesocket_test_signal' CARGO_PROFILE_DEV_DEBUG=0 \
+  agent-heavy -- env RUSTFLAGS='--cfg colliesocket_test_signal' CARGO_PROFILE_DEV_DEBUG=0 \
   CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/private/scratch/target \
   cargo build --locked --features test-signal)
-PACK_TEST_SCRATCH=/private/scratch \
+agent-heavy -- env PACK_TEST_SCRATCH=/private/scratch \
 PACK_PROVIDER=/private/output/collie-whistle \
 PACK_SOCKET=/private/scratch/target/debug/mollysocket \
 PACK_SOCKET_ARCHIVE=/private/scratch/socket.tar \

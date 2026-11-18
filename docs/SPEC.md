@@ -10,8 +10,8 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 
 | Part | Where | Job | State |
 | --- | --- | --- | --- |
-| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), canonical v3 contract (#18), and ordered-import runtime (#20) merged; Pack’s synthetic bundled proof uses `f1a729d2e6e93df70f1985354106fce2b18bbb37` |
-| Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Merged PR #4; provider and conformance tests |
+| CollieSocket | `colliesocket` | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push/endpoint-update v2 (#11), private-generation schema (#17), canonical v3 contract (#18), ordered-import runtime (#20), and configurable endpoint query policy (#23) merged |
+| Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Provider and conformance tests (#4) and ordered live delivery across topics (#6) merged |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); receiver-level observer admission is implemented and reviewed, while ordinary downstream account isolation and real phone delivery remain unproven |
 | Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). The UI guides phone setup for public ntfy or an independently reachable HTTPS provider; the phone controls the endpoint. Tunnel and Cloudflare setup are not built |
@@ -90,7 +90,12 @@ A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
 is added only if testing shows the locked-phone gap matters.
 
 **Encrypted-push v3:** The canonical contract is merged in [CollieSocket #18](https://github.com/0cwa/colliesocket/pull/18).
-Socket runtime PR #20 and Pack integration PR #12 are merged. Pack’s current sidecar bundle pins Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and the unchanged Whistle pin. The bundled proof covers keyed v3 import and separate-account legacy v2 compatibility, and carries the exact 4,096-byte encrypted v3 wake from Socket’s synthetic fake-Signal run through Whistle to the isolated KDE test app. This is loopback synthetic evidence, not real-account or phone delivery acceptance.
+Hosted and desktop pin Socket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`
+and Whistle `f8c3e4cc564a2e06e628e7b93ddc791843f50534`. The earlier bundled proof
+used Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and Whistle
+`e6890310308d17bda77d420580a35f098c781f56`. It covered keyed v3 import,
+separate-account keyed v2 import, and synthetic loopback delivery of the exact
+4,096-byte encrypted wake to the isolated KDE test app. [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12)
 
 ## Collie IM receiver
 
@@ -205,10 +210,10 @@ This route needs persistent user services, DNS, TLS and proxy administration;
 it does not require a phone VPN, Docker, root for the application install or
 an always-on local computer. The provider is unauthenticated and its bounded
 message cache is lost on restart. Actual phone delivery remains unproven.
-Hosted installs pin Socket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5` and
-require the provider origin’s `up=1` query for state-changing imports, updates
-and sends. Exact import receipt replay retains its existing semantics. The
-desktop sidecar pin is separate and unchanged. A local test-only Socket build
-uses fake Signal and the real provider to exercise authenticated update
-acceptance/rejection, confirmation and encrypted wake delivery; it does not
-establish real-account or phone delivery.
+Hosted installs require the provider origin’s `up=1` query for state-changing imports,
+updates and sends. Exact import receipt replay retains its existing semantics.
+The original local test used a test-only Socket build at
+`b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5` with Whistle
+`e6890310308d17bda77d420580a35f098c781f56`. It exercised authenticated update
+acceptance and rejection, confirmation, and encrypted wake delivery through local TLS
+using fake Signal. [Pack PR #20](https://github.com/0cwa/collie-pack/pull/20)

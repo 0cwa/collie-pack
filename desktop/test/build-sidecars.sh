@@ -4,14 +4,15 @@
 #
 # Collie Whistle and CollieSocket use the same pins as hosted/build-sidecars.sh. Whistle is private, so CI
 # cannot fetch it and the Flatpak build takes these prebuilt binaries instead of building them.
-set -eu
+set -euo pipefail
 OUT=${1:?output dir}; T=${2:?scratch dir}; export PATH=$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin
 WHISTLE_SRC=${WHISTLE_SRC:-$HOME/Dev/collie-whistle}; COLLIESOCKET_SRC=${COLLIESOCKET_SRC:-$HOME/Dev/colliesocket}
 WHISTLE_COMMIT=f8c3e4cc564a2e06e628e7b93ddc791843f50534
 COLLIESOCKET_COMMIT=b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5
 RUST_TOOLCHAIN=$HOME/.rustup/toolchains/1.90.0-x86_64-unknown-linux-gnu/bin
 OPENSSL3=/home/linuxbrew/.linuxbrew/Cellar/openssl@3/3.5.9
-mkdir -p "$OUT" "$T/src-whistle" "$T/src-colliesocket"
+mkdir -p "$OUT" "$T"
+mkdir "$T/src-whistle" "$T/src-colliesocket"
 git -C "$WHISTLE_SRC" archive "$WHISTLE_COMMIT" | tar -x -C "$T/src-whistle"
 git -C "$COLLIESOCKET_SRC" archive "$COLLIESOCKET_COMMIT" | tar -x -C "$T/src-colliesocket"
 (cd "$T/src-whistle" && CARGO_TARGET_DIR=$T/target-whistle RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)

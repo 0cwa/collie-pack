@@ -71,6 +71,10 @@ and CollieSocket `f1a729d2e6e93df70f1985354106fce2b18bbb37`. It covered local in
 legacy keyed v2 and keyed v3 imports, and receipt of the exact 4,096-byte synthetic Socket wake at the
 isolated KDE test app. [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12)
 
+The refreshed pair still needs the full bundled desktop proof. Record both sidecar hashes from
+inside the installed Flatpak and use a wake captured from the pinned Socket revision for the
+ciphertext check. The harness exercises a fresh install.
+
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.
 

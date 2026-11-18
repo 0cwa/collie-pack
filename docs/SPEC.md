@@ -96,7 +96,8 @@ used Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and Whistle
 `e6890310308d17bda77d420580a35f098c781f56`. It covered keyed v3 import,
 separate-account keyed v2 import, and synthetic loopback delivery of the exact
 4,096-byte encrypted wake to the isolated KDE test app. [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12)
-The refreshed pair passed the hosted proof. The full bundled desktop proof is pending.
+The refreshed pair passed the hosted and fresh-install bundled desktop proofs, including
+exact synthetic ciphertext delivery and keyed v2 and v3 imports. [Pack PR #22](https://github.com/0cwa/collie-pack/pull/22)
 
 ## Collie IM receiver
 

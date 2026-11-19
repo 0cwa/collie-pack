@@ -19,12 +19,15 @@ const IFACE: &str = "org.kde.kunifiedpush.Management";
 const TYPE: &str = "Ntfy";
 type Settings = BTreeMap<String, String>;
 
-#[derive(serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RestorePoint {
     provider: String,
     url: Option<String>,
     auth: Option<String>,
     pack_settings: [u8; 32],
+    // Seeing the previous provider proves completion only after we requested restore.
+    #[serde(default)]
+    restoring: bool,
 }
 
 impl RestorePoint {
@@ -40,7 +43,7 @@ impl RestorePoint {
         }
     }
 
-    fn save(&self, path: &Path) -> Result<(), Error> {
+    fn save(&self, path: &Path, replace: bool) -> Result<(), Error> {
         (|| -> io::Result<()> {
             let dir = path
                 .parent()
@@ -50,11 +53,20 @@ impl RestorePoint {
                 .recursive(true)
                 .mode(0o700)
                 .create(dir)?;
+            let directory = fs::File::open(dir)?;
             let file = tempfile::NamedTempFile::new_in(dir)?;
             serde_json::to_writer(&file, self)?;
             file.as_file().sync_all()?;
-            file.persist_noclobber(path)?;
-            fs::File::open(dir)?.sync_all()
+            if replace {
+                file.persist(path)?;
+            } else {
+                file.persist_noclobber(path)?;
+            }
+            let synced = directory.sync_all();
+            if synced.is_err() && !replace {
+                let _ = fs::remove_file(path);
+            }
+            synced
         })()
         .map_err(|_| Error::Restore("Pack could not save the previous KDE provider."))
     }
@@ -163,13 +175,17 @@ impl Kup {
             .proxy()?
             .call("pushProviderConfiguration", &(provider,))
             .map_err(map_err)?;
-        Ok(raw
-            .into_iter()
-            .map(|(k, v)| {
-                let text = String::try_from(v).unwrap_or_else(|_| "(not text)".into());
-                (k, text)
+        raw.into_iter()
+            .map(|(key, value)| {
+                String::try_from(value)
+                    .map(|value| (key, value))
+                    .map_err(|_| {
+                        Error::Restore(
+                            "Pack cannot compare these KDE settings. Use System Settings.",
+                        )
+                    })
             })
-            .collect())
+            .collect()
     }
 
     fn set(&self, provider: &str, config: &Settings) -> Result<(), Error> {
@@ -207,15 +223,6 @@ impl Kup {
             Current::Other { ref provider, .. } => provider.clone(),
         };
         let ntfy = self.settings(TYPE)?;
-        if provider == TYPE
-            && ["Url", "AuthMethod"]
-                .iter()
-                .any(|key| ntfy.get(*key).is_some_and(|value| value == "(not text)"))
-        {
-            return Err(Error::Restore(
-                "Pack cannot save this KDE provider. Use System Settings.",
-            ));
-        }
         let config = Settings::from([
             ("Url".into(), our_url.into()),
             ("AuthMethod".into(), "None".into()),
@@ -231,18 +238,21 @@ impl Kup {
                 .flatten(),
             provider,
             pack_settings: fingerprint(&expected),
+            restoring: false,
         };
-        match RestorePoint::read(saved)? {
-            Some(old) if old != record => {
-                return Err(Error::Restore("A previous KDE provider is still saved. Use System Settings to change providers."));
-            }
-            Some(_) => {}
-            None => record.save(saved)?,
+        if RestorePoint::read(saved)?.is_some() {
+            return Err(Error::Restore("A KDE provider change is already saved. Check System Settings before switching again."));
         }
-        if self.current(our_url)? != before || self.settings(TYPE)? != ntfy {
-            return Err(Error::Restore(
+        record.save(saved, false)?;
+        let unchanged: Result<bool, Error> =
+            (|| Ok(self.current(our_url)? == before && self.settings(TYPE)? == ntfy))();
+        if !matches!(unchanged, Ok(true)) {
+            fs::remove_file(saved).map_err(|_| {
+                Error::Restore("Pack could not clear the unused KDE restore point.")
+            })?;
+            return Err(unchanged.err().unwrap_or(Error::Restore(
                 "KDE settings changed. Review them before switching.",
-            ));
+            )));
         }
         self.set(TYPE, &config)?;
         let after = self.current(our_url)?;
@@ -253,23 +263,28 @@ impl Kup {
     }
 
     pub fn restore(&self, our_url: &str, saved: &Path) -> Result<Current, Error> {
-        let point = RestorePoint::read(saved)?
+        let mut point = RestorePoint::read(saved)?
             .ok_or(Error::Restore("Pack has no previous KDE provider saved."))?;
         let current = self.current(our_url)?;
         let mut settings = Settings::new();
         if point.provider == TYPE {
-            settings.insert("Url".into(), point.url.unwrap_or_default());
+            settings.insert("Url".into(), point.url.clone().unwrap_or_default());
             settings.insert(
                 "AuthMethod".into(),
-                point.auth.unwrap_or_else(|| "None".into()),
+                point.auth.clone().unwrap_or_else(|| "None".into()),
             );
         }
-        if current == Current::Ours {
+        if !point.restoring {
+            if current != Current::Ours {
+                return Err(Error::Restore("KDE has not confirmed the switch to Pack. The previous provider is still saved."));
+            }
             if fingerprint(&self.settings(TYPE)?) != point.pack_settings {
                 return Err(Error::Restore(
                     "KDE settings changed outside Pack. Restore them in System Settings.",
                 ));
             }
+            point.restoring = true;
+            point.save(saved, true)?;
             self.set(&point.provider, &settings)?;
         }
         let provider = self.provider()?;
@@ -329,6 +344,14 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct Hooks {
+        defer_switch: bool,
+        queued_provider: Option<String>,
+        change_after_save: Option<std::path::PathBuf>,
+        non_text: bool,
+    }
+
     /// Stands in for KUnifiedPush's Management interface.
     struct Fake {
         id: Arc<Mutex<String>>,
@@ -337,12 +360,23 @@ mod tests {
         secret: Arc<Mutex<Option<String>>>,
         include_url: Arc<Mutex<bool>>,
         sets: Arc<Mutex<u32>>,
+        hooks: Arc<Mutex<Hooks>>,
     }
     #[zbus::interface(name = "org.kde.kunifiedpush.Management")]
     impl Fake {
         #[zbus(name = "pushProviderId")]
         fn id(&self) -> String {
-            self.id.lock().unwrap().clone()
+            let mut hooks = self.hooks.lock().unwrap();
+            let mut id = self.id.lock().unwrap();
+            if hooks
+                .change_after_save
+                .as_ref()
+                .is_some_and(|path| path.is_file())
+            {
+                hooks.change_after_save = None;
+                *id = "Gotify".into();
+            }
+            id.clone()
         }
         #[zbus(name = "pushProviderConfiguration")]
         fn config(&self, _provider: String) -> HashMap<String, OwnedValue> {
@@ -365,11 +399,21 @@ mod tests {
                     OwnedValue::try_from(Value::from(secret.clone())).unwrap(),
                 );
             }
+            if self.hooks.lock().unwrap().non_text {
+                m.insert("Unrecognised".into(), OwnedValue::from(42u32));
+            }
             m
         }
         #[zbus(name = "setPushProvider")]
         fn set(&self, provider: String, cfg: HashMap<String, OwnedValue>) {
-            *self.id.lock().unwrap() = provider;
+            {
+                let mut hooks = self.hooks.lock().unwrap();
+                if std::mem::take(&mut hooks.defer_switch) {
+                    hooks.queued_provider = Some(provider);
+                } else {
+                    *self.id.lock().unwrap() = provider;
+                }
+            }
             if let Some(url) = cfg.get("Url") {
                 *self.url.lock().unwrap() = String::try_from(url.try_clone().unwrap()).unwrap();
                 *self.include_url.lock().unwrap() = true;
@@ -392,6 +436,7 @@ mod tests {
         secret: Arc<Mutex<Option<String>>>,
         sets: Arc<Mutex<u32>>,
         data: tempfile::TempDir,
+        hooks: Arc<Mutex<Hooks>>,
     }
     impl Rig {
         fn saved(&self) -> std::path::PathBuf {
@@ -404,6 +449,11 @@ mod tests {
 
         fn restore(&self) -> Result<Current, Error> {
             self.kup.restore(OURS, &self.saved())
+        }
+
+        fn run_queued_switch(&self) {
+            let provider = self.hooks.lock().unwrap().queued_provider.take().unwrap();
+            *self.id.lock().unwrap() = provider;
         }
     }
     fn rig(id: &str, url: &str) -> Rig {
@@ -420,6 +470,7 @@ mod tests {
         );
         let auth = Arc::new(Mutex::new(None));
         let secret = Arc::new(Mutex::new(None));
+        let hooks = Arc::new(Mutex::new(Hooks::default()));
         let svc = Builder::address(bus.1.as_str())
             .unwrap()
             .serve_at(
@@ -431,6 +482,7 @@ mod tests {
                     secret: secret.clone(),
                     include_url: include.clone(),
                     sets: s.clone(),
+                    hooks: hooks.clone(),
                 },
             )
             .unwrap()
@@ -449,6 +501,7 @@ mod tests {
             secret,
             sets: s,
             data: tempfile::tempdir().unwrap(),
+            hooks,
         }
     }
     const OURS: &str = "http://127.0.0.1:18080";
@@ -582,6 +635,59 @@ mod tests {
         let r = rig("", "");
         assert_eq!(r.apply(None).unwrap(), Current::Ours);
         assert_eq!(r.restore().unwrap(), Current::Unset);
+        assert!(!r.saved().exists());
+    }
+
+    #[test]
+    fn restore_keeps_the_record_while_switch_to_pack_is_queued() {
+        let r = rig("", "");
+        r.hooks.lock().unwrap().defer_switch = true;
+        assert!(matches!(r.apply(None), Err(Error::Restore(_))));
+        assert_eq!(r.kup.current(OURS).unwrap(), Current::Unset);
+        assert!(matches!(r.restore(), Err(Error::Restore(_))));
+        assert!(r.saved().is_file());
+        assert_eq!(*r.sets.lock().unwrap(), 1);
+        r.run_queued_switch();
+        assert_eq!(r.restore().unwrap(), Current::Unset);
+        assert!(!r.saved().exists());
+    }
+
+    #[test]
+    fn queued_restore_is_confirmed_after_reopening_pack() {
+        let r = rig("", "");
+        assert_eq!(r.apply(None).unwrap(), Current::Ours);
+        r.hooks.lock().unwrap().defer_switch = true;
+        assert!(matches!(r.restore(), Err(Error::Restore(_))));
+        assert!(r.saved().is_file());
+        assert!(matches!(r.restore(), Err(Error::Restore(_))));
+        assert_eq!(
+            *r.sets.lock().unwrap(),
+            2,
+            "a queued restore is not requested twice"
+        );
+        r.run_queued_switch();
+        let reopened = Kup::with_connection(r._bus.conn());
+        assert_eq!(reopened.restore(OURS, &r.saved()).unwrap(), Current::Unset);
+        assert!(!r.saved().exists());
+    }
+
+    #[test]
+    fn known_prewrite_abort_does_not_leave_a_restore_point() {
+        let r = rig("", "");
+        r.hooks.lock().unwrap().change_after_save = Some(r.saved());
+        assert!(matches!(r.apply(None), Err(Error::Restore(_))));
+        assert_eq!(*r.sets.lock().unwrap(), 0);
+        assert!(!r.saved().exists());
+        let confirmed = r.kup.current(OURS).unwrap();
+        assert_eq!(r.apply(Some(confirmed)).unwrap(), Current::Ours);
+    }
+
+    #[test]
+    fn non_text_settings_cannot_be_confirmed_or_overwritten() {
+        let r = rig("Ntfy", "https://old.example/");
+        r.hooks.lock().unwrap().non_text = true;
+        assert!(matches!(r.apply(None), Err(Error::Restore(_))));
+        assert_eq!(*r.sets.lock().unwrap(), 0);
         assert!(!r.saved().exists());
     }
 

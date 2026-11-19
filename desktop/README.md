@@ -30,6 +30,11 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 | KUnifiedPush | Pack uses `org.kde.kunifiedpush.Management` on D-Bus. It saves the active provider, then sets the local ntfy URL with authentication disabled. Another configured provider requires confirmation. **Restore previous provider** restores the saved selection and any overwritten ntfy settings while KDE still matches Pack’s configuration. Setup from older builds may have no saved setting. In that case, or if settings were changed independently, use KDE System Settings. |
 | Enrollment import | File chooser portal, then a private copy (mode 0600, at most 8 KiB) in `incoming/`, then CollieSocket's own `colliesocket -c <config> enrollment import --file <copy>`. Pack attempts to delete the copy afterwards, including on failure, and retries leftover cleanup when the supervisor starts; either deletion can fail. |
 
+The KDE restore record is private (mode 0600). It keeps the previous URL
+verbatim, so treat it as private if that URL embeds access credentials. When KDE
+is still switching providers, Pack keeps the record and reports that the switch
+is pending.
+
 CollieSocket's config is written once to `~/.var/app/dev.collie.Pack/data/collie-pack/colliesocket/config.toml`
 (webserver off, readiness on `127.0.0.1:18021`, any HTTPS endpoint allowed) and then left alone: edit it to change ports or endpoints.
 Logs are in `.../collie-pack/logs/`.

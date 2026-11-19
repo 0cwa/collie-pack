@@ -1,0 +1,32 @@
+name: Flatpak page
+on:
+  pull_request:
+    paths: ['desktop/publish/**', '.github/workflows/flatpak-page.yml']
+permissions:
+  contents: read
+jobs:
+  download-page-preview:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture the download page at desktop and phone widths
+        run: |
+          mkdir -p "$RUNNER_TEMP/flatpak-page"
+          page="file://$GITHUB_WORKSPACE/desktop/publish/site/index.html"
+          for view in desktop mobile; do
+            size=1280,1200
+            if [ "$view" = mobile ]; then size=390,1250; fi
+            image="$RUNNER_TEMP/flatpak-page/$view.png"
+            google-chrome --headless --no-sandbox --disable-gpu --hide-scrollbars \
+              --user-data-dir="$RUNNER_TEMP/flatpak-page-$view" --window-size="$size" \
+              --virtual-time-budget=2000 --screenshot="$image" "$page"
+            test -s "$image"
+          done
+      - name: Attach the download page screenshots
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: collie-flatpak-page
+          path: ${{ runner.temp }}/flatpak-page/*.png
+          if-no-files-found: error
+          retention-days: 7

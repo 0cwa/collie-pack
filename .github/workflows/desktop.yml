@@ -54,6 +54,8 @@ jobs:
             "file://$RUNNER_TEMP/pack-ui/index.html"
           test -s "$RUNNER_TEMP/pack-shot/pack-ui.png"
       - name: Attach the rendered Pack screen
+        # Artifact quota is separate from the required render above.
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: pack-desktop-preview

@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Install and update the Collie Pack Flatpak preview for KDE Plasma on x86_64.">
+  <meta name="color-scheme" content="light dark">
+  <title>Collie Pack for Linux</title>
+  <link rel="icon" href="assets/collie-icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/copy.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="shell">
+      <a class="brand" href="https://collie.im/">
+        <img src="assets/collie-icon.svg" alt="" width="36" height="36">
+        Collie
+      </a>
+    </div>
+  </header>
+  <main>
+    <section class="intro" aria-labelledby="page-title">
+      <div class="shell">
+        <h1 id="page-title">Collie Pack for Linux</h1>
+        <p class="lede">Collie Pack brings UnifiedPush to KDE Plasma. This Flatpak preview supports x86_64 PCs.</p>
+        <!-- begin install action -->
+        <p class="availability">Preview only. The Flatpak download is pending release approval.</p>
+        <!-- end install action -->
+      </div>
+    </section>
+    <div class="shell guide">
+      <section aria-labelledby="install-title">
+        <h2 id="install-title">Install from the terminal</h2>
+        <p>Pack uses the GNOME 49 runtime from Flathub. On systems with Flatpak installed, you can add Flathub and install the runtime per user.</p>
+        <div class="command">
+          <pre id="runtime-command"><code>flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak install --user flathub org.gnome.Platform/x86_64/49</code></pre>
+          <button type="button" data-copy="runtime-command" aria-label="Copy Flathub and runtime commands" hidden>Copy</button>
+        </div>
+        <!-- begin install command -->
+        <p>The Pack install command will appear here when the download is available.</p>
+        <!-- end install command -->
+        <p class="copy-status" id="install-status" role="status"></p>
+      </section>
+      <section aria-labelledby="update-title">
+        <h2 id="update-title">Update an existing install</h2>
+        <p>Upgrades use the same Flatpak ref, <code>app/<wbr>dev.collie.Pack/<wbr>x86_64/<wbr>master</code>. For an existing per-user installation, use Discover or run:</p>
+        <div class="command">
+          <pre id="update-command"><code>flatpak update --user app/dev.collie.Pack/x86_64/master</code></pre>
+          <button type="button" data-copy="update-command" aria-label="Copy Pack update command" hidden>Copy</button>
+        </div>
+        <p class="copy-status" id="update-status" role="status"></p>
+      </section>
+      <section aria-labelledby="release-title">
+        <h2 id="release-title">Release, signing and source</h2>
+        <!-- begin release details -->
+        <p>The exact release and source IDs, signing key, and corresponding source links will appear here once the release is approved.</p>
+        <!-- end release details -->
+      </section>
+    </div>
+  </main>
+  <footer class="shell footer">
+    <a href="https://collie.im/">About Collie</a>
+    <a href="assets/manrope-OFL.txt">Manrope licence</a>
+    <a href="assets/sora-OFL.txt">Sora licence</a>
+  </footer>
+</body>
+</html>

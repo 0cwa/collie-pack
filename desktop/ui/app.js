@@ -3,15 +3,14 @@ const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const $ = (id) => document.getElementById(id);
 const say = (el, text, cls) => { el.textContent = text; el.className = cls || ''; };
 
-function sidecarText(s, what) {
+function sidecarText(s) {
   if (!s) return ['not available', 'bad'];
-  if (s.state === 'not-enrolled') return ['waiting for an enrollment file', ''];
+  if (s.state === 'not-enrolled') return ['Waiting for phone setup', ''];
   if (s.state === 'running') {
-    const extra = s.restarts ? ` (restarted ${s.restarts} time${s.restarts === 1 ? '' : 's'})` : '';
-    return [`running, pid ${s.pid}${s.responding ? '' : ', not answering yet'}${extra}`, s.responding ? 'ok' : ''];
+    return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
   }
-  if (s.state === 'restarting') return [`stopped (${s.last_exit || 'exited'}), starting again`, 'bad'];
-  return ['stopped', ''];
+  if (s.state === 'restarting') return ['Restarting…', 'bad'];
+  return ['Stopped', ''];
 }
 
 async function refreshHosting() {
@@ -19,7 +18,7 @@ async function refreshHosting() {
   try {
     const st = await invoke('supervisor_status');
     const [w, wc] = sidecarText(st.whistle);
-    say($('whistle'), `${st.whistle_url}: ${w}`, wc);
+    say($('whistle'), w, wc);
     const [c, cc] = sidecarText(st.colliesocket);
     say($('colliesocket'), c, cc);
     startStop.textContent = 'Stop hosting';
@@ -33,38 +32,54 @@ async function refreshHosting() {
   startStop.hidden = false;
 }
 
-let pendingKup = null;
+let kupBusy = false;
 function showKup(k) {
-  const text = $('kup-text'), set = $('kup-set'), confirm = $('kup-confirm');
-  confirm.hidden = true; set.disabled = false; pendingKup = null;
+  const text = $('kup-text'), set = $('kup-set'), restore = $('kup-restore'), confirm = $('kup-confirm');
+  confirm.hidden = !k.needs_confirmation;
+  set.hidden = k.state === 'ours';
+  set.disabled = kupBusy || k.state === 'not_running';
+  restore.hidden = !k.can_restore;
+  restore.disabled = kupBusy || k.state === 'not_running';
   switch (k.state) {
-    case 'ours': say(text, 'KUnifiedPush is set to deliver through Collie Whistle on this computer.', 'ok'); set.disabled = true; break;
-    case 'unset': say(text, 'KUnifiedPush has no push provider yet.'); break;
-    case 'other': {
-      const u = k.config && k.config.Url;
-      const kde = u && u.startsWith('https://unifiedpush.kde.org') ? " (KDE's default server)" : '';
-      say(text, `KUnifiedPush uses another provider: ${k.provider}${u ? ` at ${u}` : ''}${kde}.`);
-      if (k.needs_confirmation) {
-        pendingKup = { kind: 'other', provider: k.provider, config: k.config };
-        confirm.hidden = false;
-      }
+    case 'ours':
+      say(text, k.can_restore ? 'KDE uses Collie Pack.' : 'KDE uses Collie Pack. Change it in System Settings.', 'ok');
       break;
-    }
+    case 'unset': say(text, 'No KDE push provider is set.'); break;
+    case 'other': say(text, `Current provider: ${k.provider}`); break;
     case 'not_running':
-      say(text, 'KUnifiedPush is not running. Start it in System Settings, Push notifications (this app cannot start it). This page updates when it appears.', 'bad');
-      set.disabled = true; break;
-    default: say(text, k.message || 'Could not talk to KUnifiedPush.', 'bad');
+      say(text, 'Enable Push notifications in KDE System Settings.', 'bad'); break;
+    default: say(text, 'KDE push status is unavailable.', 'bad');
   }
 }
 
 async function refreshKup() {
-  if (!$('kup-confirm').hidden) return; // do not change the question under the user
-  try { showKup(await invoke('kup_status')); } catch (e) { showKup({ state: 'error', message: String(e) }); }
+  if (kupBusy || !$('kup-confirm').hidden) return;
+  try {
+    const status = await invoke('kup_status');
+    if (!kupBusy && $('kup-confirm').hidden) showKup(status);
+  } catch (e) { if (!kupBusy && $('kup-confirm').hidden) showKup({ state: 'error' }); }
 }
 
-async function applyKup(confirmation = null) {
-  $('kup-set').disabled = true;
-  try { showKup(await invoke('kup_apply', { confirmation })); } catch (e) { showKup({ state: 'error', message: String(e) }); }
+async function changeKup(command, args) {
+  if (kupBusy) return;
+  kupBusy = true;
+  const message = $('kup-message');
+  message.hidden = true;
+  const buttons = ['kup-set', 'kup-restore', 'kup-replace', 'kup-keep'].map($);
+  buttons.forEach(button => { button.disabled = true; });
+  let result;
+  try { result = await invoke(command, args); }
+  catch (e) { result = { state: 'error', message: String(e) }; }
+  finally {
+    kupBusy = false;
+    buttons.forEach(button => { button.disabled = false; });
+  }
+  showKup(result);
+  if (result.needs_confirmation) $('kup-replace').focus();
+  if (result.message || (command === 'kup_restore' && result.state !== 'not_running')) {
+    say(message, result.message || 'Previous provider restored.', result.message ? 'bad' : 'ok');
+    message.hidden = false;
+  }
 }
 
 async function refreshBackground() {
@@ -72,15 +87,16 @@ async function refreshBackground() {
   let t;
   if (b.error) t = `Could not ask the desktop: ${b.error}`;
   else if (b.result && b.result.autostart) t = 'Hosting starts when you log in.';
-  else if (b.result) t = 'The desktop did not allow starting at login.';
-  else if (b.asked) t = 'Asked on first run. The answer was not kept; ask again to check.';
+  else if (b.result) t = 'Start at login is off.';
+  else if (b.asked) t = 'Start at login status is unknown.';
   else t = 'Asking the desktop...';
   say($('bg-text'), t, b.result && b.result.autostart ? 'ok' : '');
 }
 
-$('kup-set').addEventListener('click', () => applyKup());
-$('kup-replace').addEventListener('click', () => applyKup(pendingKup));
-$('kup-keep').addEventListener('click', () => { pendingKup = null; $('kup-confirm').hidden = true; refreshKup(); });
+$('kup-set').addEventListener('click', () => changeKup('kup_apply', { confirmed: false }));
+$('kup-replace').addEventListener('click', () => changeKup('kup_apply', { confirmed: true }));
+$('kup-restore').addEventListener('click', () => changeKup('kup_restore'));
+$('kup-keep').addEventListener('click', () => { $('kup-confirm').hidden = true; $('kup-set').focus(); refreshKup(); });
 $('start-stop').addEventListener('click', async (ev) => {
   ev.target.disabled = true;
   try { await invoke(ev.target.dataset.action === 'stop' ? 'stop_hosting' : 'start_hosting'); } catch (e) { say($('whistle'), String(e), 'bad'); }
@@ -89,10 +105,12 @@ $('start-stop').addEventListener('click', async (ev) => {
 let importingEnrollment = false;
 $('enroll-consent').addEventListener('change', (ev) => { $('enroll-import').disabled = importingEnrollment || !ev.target.checked; });
 $('enroll-import').addEventListener('click', async (ev) => {
-  importingEnrollment = true; ev.target.disabled = true; say($('enroll-msg'), 'Choose the file in the dialog...');
+  importingEnrollment = true; ev.target.disabled = true;
+  $('enroll-msg').hidden = false; say($('enroll-msg'), 'Choose the enrollment file…');
   try {
     const r = await invoke('import_enrollment');
-    say($('enroll-msg'), r === null ? 'Nothing chosen.' : 'Imported. CollieSocket is starting.', r === null ? '' : 'ok');
+    $('enroll-msg').hidden = r === null;
+    if (r !== null) say($('enroll-msg'), 'Imported. Starting the sender…', 'ok');
   } catch (e) { say($('enroll-msg'), `Not imported: ${e}`, 'bad'); }
   importingEnrollment = false; ev.target.disabled = !$('enroll-consent').checked; refreshHosting();
 });

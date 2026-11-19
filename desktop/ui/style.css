@@ -8,6 +8,10 @@ h2 { font-size: 1rem; margin: 0 0 8px; }
 .lede, .note { color: var(--muted); }
 section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; margin: 12px 0; }
 dl { margin: 0; } dt { color: var(--muted); font-size: .85rem; } dd { margin: 0 0 8px; }
+section p { margin: 8px 0 0; }
+details { margin-top: 8px; color: var(--muted); }
+summary { cursor: pointer; width: fit-content; }
+summary:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
 .ok { color: var(--ok); } .bad { color: var(--bad); }
 .row { margin: 8px 0 0; }
 button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }

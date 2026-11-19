@@ -9,14 +9,14 @@
 <body>
 <main>
   <h1>Collie Pack</h1>
-  <p class="lede">Push notifications for Collie. You can close this window: hosting keeps running while this computer is running.</p>
+  <p class="lede">Hosting continues when you close this window.</p>
 
   <section id="hosting">
     <h2>Hosting</h2>
     <dl>
-      <dt>Push provider (Collie Whistle)</dt>
+      <dt>Push provider</dt>
       <dd id="whistle">...</dd>
-      <dt>Signal sender (CollieSocket)</dt>
+      <dt>Signal sender</dt>
       <dd id="colliesocket">...</dd>
     </dl>
     <p class="row"><button id="start-stop" type="button" hidden></button></p>
@@ -26,21 +26,24 @@
     <h2>KDE push notifications</h2>
     <p id="kup-text">...</p>
     <div id="kup-confirm" hidden>
-      <p><strong>Replace this setting?</strong> Apps already registered with KUnifiedPush will be moved to Collie Whistle and get new endpoints, and may miss pushes for a moment.</p>
-      <p class="row"><button id="kup-replace" type="button">Replace</button> <button id="kup-keep" type="button" class="secondary">Keep the current one</button></p>
+      <p>KDE apps will reconnect. Pack saves your previous provider.</p>
+      <p class="row"><button id="kup-replace" type="button">Switch to Pack</button> <button id="kup-keep" type="button" class="secondary">Keep current provider</button></p>
     </div>
-    <p class="row"><button id="kup-set" type="button">Set up KUnifiedPush</button></p>
+    <p class="row"><button id="kup-set" type="button">Use Pack for KDE</button> <button id="kup-restore" class="secondary" type="button" hidden>Restore previous provider</button></p>
+    <p id="kup-message" role="status" hidden></p>
   </section>
 
   <section id="enroll">
-    <h2>Enrollment</h2>
-    <p>On your phone, install the ntfy app and choose it as the UnifiedPush distributor. For the public service, select its default server, ntfy.sh. In Collie IM, register for push and export the enrollment file. Transfer that file privately to this computer, then import it below.</p>
-    <p>The public ntfy operator can see your phone and sender IP addresses, connection and notification timing, and the topic. With an encrypted Collie enrollment, the push payload is encrypted; the provider still sees the metadata above. The public service is optional; you can instead use your own reachable HTTPS ntfy-compatible provider. The local provider above only reaches this computer; do not expose it directly to the internet.</p>
-    <p>Keep the enrollment file private: it contains credentials. Delete transferred copies after import.</p>
-    <label><input id="enroll-consent" type="checkbox"> I understand the provider chosen on my phone receives this traffic and, if I chose public ntfy, its operator sees the metadata described above.</label>
-    <p>CollieSocket runs once an enrollment has been imported. Pack does not check the phone’s selected provider. The phone controls its endpoint; changing its distributor may send an endpoint update without another Pack prompt.</p>
-    <p class="row"><button id="enroll-import" type="button" disabled>Import enrollment file...</button></p>
-    <p id="enroll-msg" class="note" role="status"></p>
+    <h2>Connect a phone</h2>
+    <p>Choose ntfy on your phone, then export an enrollment from Collie IM. Transfer the file privately.</p>
+    <details>
+      <summary>Provider privacy</summary>
+      <p>Use public ntfy or a reachable HTTPS provider you trust. Its operator can see IP addresses, timing, and the topic. An encrypted enrollment protects the push payload.</p>
+      <p>Pack cannot verify the selected provider. Your phone can change its endpoint later. Delete transferred copies after import, and keep Pack’s local provider off the public internet.</p>
+    </details>
+    <p><label><input id="enroll-consent" type="checkbox"> I accept sharing IP addresses, timing, and the topic with my provider.</label></p>
+    <p class="row"><button id="enroll-import" type="button" disabled>Import enrollment…</button></p>
+    <p id="enroll-msg" class="note" role="status" hidden></p>
   </section>
 
   <section id="background">
@@ -49,7 +52,6 @@
     <p class="row"><button id="bg-ask" type="button" class="secondary">Ask again</button></p>
   </section>
 
-  <p class="note">The public service is operated by a third party. SSH tunnel and Cloudflare setup are not included.</p>
 </main>
 <script src="app.js"></script>
 </body>

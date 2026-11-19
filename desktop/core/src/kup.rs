@@ -28,6 +28,25 @@ enum RestorePhase {
     Acknowledged,
 }
 
+fn read_restore_phase<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<RestorePhase, D::Error> {
+    #[derive(serde::Deserialize)]
+    #[serde(untagged)]
+    enum SavedPhase {
+        Phase(RestorePhase),
+        LegacyRestoring(bool),
+    }
+
+    use serde::Deserialize;
+    Ok(match SavedPhase::deserialize(input)? {
+        SavedPhase::Phase(phase) => phase,
+        // The old flag was written before the D-Bus call.
+        SavedPhase::LegacyRestoring(true) => RestorePhase::RequestUncertain,
+        SavedPhase::LegacyRestoring(false) => RestorePhase::NotRequested,
+    })
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RestorePoint {
     provider: String,
@@ -35,7 +54,7 @@ struct RestorePoint {
     auth: Option<String>,
     pack_settings: [u8; 32],
     // Seeing the previous provider proves completion only after we requested restore.
-    #[serde(default)]
+    #[serde(default, alias = "restoring", deserialize_with = "read_restore_phase")]
     phase: RestorePhase,
 }
 
@@ -697,6 +716,27 @@ mod tests {
         saved.save(&r.saved(), true).unwrap();
         assert_eq!(*r.sets.lock().unwrap(), 1);
 
+        let reopened = Kup::with_connection(r._bus.conn());
+        assert_eq!(reopened.restore(OURS, &r.saved()).unwrap(), Current::Unset);
+        assert_eq!(*r.sets.lock().unwrap(), 2);
+        assert!(!r.saved().exists());
+    }
+
+    #[test]
+    fn recognizes_completed_restore_from_a_legacy_record() {
+        let r = rig("", "");
+        assert_eq!(r.apply(None).unwrap(), Current::Ours);
+        let mut saved: serde_json::Value =
+            serde_json::from_slice(&fs::read(r.saved()).unwrap()).unwrap();
+        let fields = saved.as_object_mut().unwrap();
+        fields.remove("phase");
+        fields.insert("restoring".into(), false.into());
+        let pending: RestorePoint = serde_json::from_value(saved.clone()).unwrap();
+        assert!(pending.phase == RestorePhase::NotRequested);
+        saved["restoring"] = true.into();
+        fs::write(r.saved(), serde_json::to_vec(&saved).unwrap()).unwrap();
+
+        r.kup.set("", &Settings::new()).unwrap();
         let reopened = Kup::with_connection(r._bus.conn());
         assert_eq!(reopened.restore(OURS, &r.saved()).unwrap(), Current::Unset);
         assert_eq!(*r.sets.lock().unwrap(), 2);

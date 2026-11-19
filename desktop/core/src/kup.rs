@@ -19,6 +19,15 @@ const IFACE: &str = "org.kde.kunifiedpush.Management";
 const TYPE: &str = "Ntfy";
 type Settings = BTreeMap<String, String>;
 
+#[derive(Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum RestorePhase {
+    #[default]
+    NotRequested,
+    RequestUncertain,
+    Acknowledged,
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct RestorePoint {
     provider: String,
@@ -27,7 +36,7 @@ struct RestorePoint {
     pack_settings: [u8; 32],
     // Seeing the previous provider proves completion only after we requested restore.
     #[serde(default)]
-    restoring: bool,
+    phase: RestorePhase,
 }
 
 impl RestorePoint {
@@ -238,7 +247,7 @@ impl Kup {
                 .flatten(),
             provider,
             pack_settings: fingerprint(&expected),
-            restoring: false,
+            phase: RestorePhase::NotRequested,
         };
         if RestorePoint::read(saved)?.is_some() {
             return Err(Error::Restore("A KDE provider change is already saved. Check System Settings before switching again."));
@@ -274,18 +283,26 @@ impl Kup {
                 point.auth.clone().unwrap_or_else(|| "None".into()),
             );
         }
-        if !point.restoring {
-            if current != Current::Ours {
-                return Err(Error::Restore("KDE has not confirmed the switch to Pack. The previous provider is still saved."));
-            }
+        if current != Current::Ours && point.phase == RestorePhase::NotRequested {
+            return Err(Error::Restore(
+                "KDE has not confirmed the switch to Pack. The previous provider is still saved.",
+            ));
+        }
+        if current == Current::Ours && point.phase != RestorePhase::Acknowledged {
             if fingerprint(&self.settings(TYPE)?) != point.pack_settings {
                 return Err(Error::Restore(
                     "KDE settings changed outside Pack. Restore them in System Settings.",
                 ));
             }
-            point.restoring = true;
-            point.save(saved, true)?;
+            if point.phase == RestorePhase::NotRequested {
+                point.phase = RestorePhase::RequestUncertain;
+                point.save(saved, true)?;
+            }
+            // An interrupted call may never have reached KDE. A retry is safe to
+            // attempt only while the complete Pack settings still match.
             self.set(&point.provider, &settings)?;
+            point.phase = RestorePhase::Acknowledged;
+            point.save(saved, true)?;
         }
         let provider = self.provider()?;
         let actual = if provider == TYPE {
@@ -668,6 +685,21 @@ mod tests {
         r.run_queued_switch();
         let reopened = Kup::with_connection(r._bus.conn());
         assert_eq!(reopened.restore(OURS, &r.saved()).unwrap(), Current::Unset);
+        assert!(!r.saved().exists());
+    }
+
+    #[test]
+    fn restore_can_retry_after_exit_before_the_dbus_request() {
+        let r = rig("", "");
+        assert_eq!(r.apply(None).unwrap(), Current::Ours);
+        let mut saved = RestorePoint::read(&r.saved()).unwrap().unwrap();
+        saved.phase = RestorePhase::RequestUncertain;
+        saved.save(&r.saved(), true).unwrap();
+        assert_eq!(*r.sets.lock().unwrap(), 1);
+
+        let reopened = Kup::with_connection(r._bus.conn());
+        assert_eq!(reopened.restore(OURS, &r.saved()).unwrap(), Current::Unset);
+        assert_eq!(*r.sets.lock().unwrap(), 2);
         assert!(!r.saved().exists());
     }
 

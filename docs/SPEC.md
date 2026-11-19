@@ -24,8 +24,9 @@ With an encrypted enrollment, the provider sees ciphertext rather than push cont
 CollieSocket and the phone accept any HTTPS provider URL. The planned setups are:
 
 - **Public ntfy:** guided phone setup with a disclosure of operator-visible metadata; nothing exposed at home. The phone supplies the endpoint. Pack does not enforce the phone’s selection or consent to later endpoint updates.
-- **SSH reverse tunnel:** one driver for tuns.sh and self-hosted sish, using SNI
-  passthrough so TLS ends at home.
+- **SSH reverse tunnel:** the [hosted guide](../hosted/README.md#use-your-own-ssh-relay)
+  supplies a user service for self-hosted sish, with SNI passthrough so TLS ends at
+  the provider machine. A desktop driver for sish and tuns.sh is planned.
 
 Your own server, LAN, port forwarding or an existing tunnel work by entering a URL.
 Cloudflare Tunnel comes later, labelled as a setup where TLS ends at Cloudflare.
@@ -33,6 +34,8 @@ Cloudflare Tunnel comes later, labelled as a setup where TLS ends at Cloudflare.
 Rules:
 
 - A tunnel name collision fails. It never generates a replacement URL.
+- Keep the same HTTPS hostname across reconnects. Reconnecting that route
+  leaves the phone's enrollment unchanged.
 - Never silently switch between TLS ending at home and at a provider.
 - An optional Compose recipe (CollieSocket, ntfy, Caddy) covers headless servers.
 
@@ -168,9 +171,18 @@ The embeddable CollieSocket API is not needed for this order.
 
 1. V3 import/replay/persistence/lifecycle handling and Android receiver admission are implemented and reviewed. Validate ordinary downstream account isolation, live-account phone delivery, public reachability and background behavior.
 2. Establish minimum release safety and a safe native upstream-upgrade path.
-3. Build the SSH tunnel driver and prove phone reachability.
-4. Prove the standalone provider binary and hour-scale delivery/recovery.
-5. Start the separate Collie Fetch distributor.
+3. Offer a stable HTTPS tunnel to the local provider. Use the existing sender
+   endpoint contract. Prove TLS passthrough, reconnect and phone delivery.
+4. Before public release, pair a primary phone by QR using a reviewed,
+   versioned protocol based on an existing standard. Keep file import under manual setup.
+   The QR opens a short-lived, single-use pairing session. Show the host
+   and provider to the phone before it sends the encrypted enrollment.
+5. For endpoint rollover, use the versioned update and match an encrypted
+   confirmation from the new endpoint. Automatic failover across providers
+   needs receiver and distributor support. Offer another provider only with
+   the user's consent.
+6. Prove the standalone provider binary and hour-scale delivery/recovery.
+7. Start the separate Collie Fetch distributor.
 
 ## Testing
 
@@ -191,8 +203,6 @@ A provider 2xx means the provider accepted the message, not that the phone got i
   model must define independent keys, endpoint epochs and revocation before this ships;
   avoid a separate bridge device per phone and a later forced re-link migration.
 - Parallel wake senders: a second CollieSocket as its own linked device.
-- QR pairing, required before public release, as its own versioned and reviewed
-  protocol built on an existing standard.
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the
   [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).

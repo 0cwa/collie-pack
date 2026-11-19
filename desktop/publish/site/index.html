@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Install and update the Collie Pack Flatpak preview for KDE Plasma on x86_64.">
+  <meta name="description" content="Install and update Collie Pack for KDE Plasma on x86_64.">
   <meta name="color-scheme" content="light dark">
   <title>Collie Pack for Linux</title>
   <link rel="icon" href="assets/collie-icon.svg" type="image/svg+xml">
@@ -23,7 +23,7 @@
     <section class="intro" aria-labelledby="page-title">
       <div class="shell">
         <h1 id="page-title">Collie Pack for Linux</h1>
-        <p class="lede">Collie Pack brings UnifiedPush to KDE Plasma. This Flatpak preview supports x86_64 PCs.</p>
+        <p class="lede">Host UnifiedPush on an x86_64 PC running KDE Plasma.</p>
         <!-- begin install action -->
         <p class="availability">Preview only. The Flatpak download is pending release approval.</p>
         <!-- end install action -->
@@ -45,12 +45,13 @@ flatpak install --user flathub org.gnome.Platform/x86_64/49</code></pre>
       </section>
       <section aria-labelledby="update-title">
         <h2 id="update-title">Update an existing install</h2>
-        <p>Upgrades use the same Flatpak ref, <code>app/<wbr>dev.collie.Pack/<wbr>x86_64/<wbr>master</code>. For an existing per-user installation, use Discover or run:</p>
+        <p>If you installed Pack for your user from the Collie Pack remote, use Discover or run:</p>
         <div class="command">
           <pre id="update-command"><code>flatpak update --user app/dev.collie.Pack/x86_64/master</code></pre>
           <button type="button" data-copy="update-command" aria-label="Copy Pack update command" hidden>Copy</button>
         </div>
         <p class="copy-status" id="update-status" role="status"></p>
+        <p>Moving from a standalone bundle to the Collie Pack remote still needs testing.</p>
       </section>
       <section aria-labelledby="release-title">
         <h2 id="release-title">Release, signing and source</h2>

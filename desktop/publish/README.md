@@ -17,7 +17,9 @@ python3 desktop/publish/stage.py --output /path/to/site \
 ```
 
 The release owner supplies the following JSON fields from the approved release.
-All source URLs must be publicly accessible and approved for distribution.
+All URLs must use HTTPS on a public hostname and include a non-root path. Use
+URLs without credentials, explicit ports, query strings or fragments. Both source
+links must be publicly accessible and approved for distribution.
 
 | Field | Required value |
 | --- | --- |
@@ -31,10 +33,12 @@ All source URLs must be publicly accessible and approved for distribution.
 | `corresponding_source_url` | Public HTTPS link to this release's corresponding source, including the bundled components |
 | `repository_url` | Public HTTPS URL serving the same signed `repo/` export |
 
-The stage step checks the key and signed repository metadata against the approved
-release using an isolated local Flatpak remote. Release approval covers the
-contents and installability of the export and the completeness of the public
-sources. Run the stage step on a fresh export again if staging fails.
+The stage step checks the exported key, verifies the repository summary signature,
+and matches the advertised ref, commit and runtime using an isolated local
+Flatpak remote. It checks that the commit and its signature metadata are present.
+Release approval includes an install test from the signed export to verify the
+commit signature and installability, and a check that the public sources are
+complete. Run the stage step on a fresh export again if staging fails.
 
 The output has `index.html`, `assets/`, an adjacent `dev.collie.Pack.flatpakref`,
 the public key, `.nojekyll` and `repo/`. A static host can serve the whole tree or

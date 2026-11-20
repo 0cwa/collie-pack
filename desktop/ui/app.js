@@ -111,7 +111,7 @@ $('enroll-import').addEventListener('click', async (ev) => {
     const r = await invoke('import_enrollment');
     $('enroll-msg').hidden = r === null;
     if (r !== null) say($('enroll-msg'), 'Imported. Starting the sender…', 'ok');
-  } catch (e) { say($('enroll-msg'), `Not imported: ${e}`, 'bad'); }
+  } catch (e) { say($('enroll-msg'), `Import failed: ${e}`, 'bad'); }
   importingEnrollment = false; ev.target.disabled = !$('enroll-consent').checked; refreshHosting();
 });
 $('bg-ask').addEventListener('click', async (ev) => {

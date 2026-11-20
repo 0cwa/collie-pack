@@ -41,7 +41,7 @@ jobs:
       - name: Capture desktop UI with synthetic status
         run: |
           mkdir -p "$RUNNER_TEMP/pack-ui" "$RUNNER_TEMP/pack-shot"
-          cp desktop/ui/* "$RUNNER_TEMP/pack-ui/"
+          cp -R desktop/ui/. "$RUNNER_TEMP/pack-ui/"
           node <<'JS'
           const fs = require('fs');
           const file = process.env.RUNNER_TEMP + '/pack-ui/index.html';

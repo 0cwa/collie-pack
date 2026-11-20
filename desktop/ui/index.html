@@ -7,23 +7,32 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
+<header class="app-header">
+  <img src="assets/collie-icon.svg" width="36" height="36" alt="">
   <h1>Collie Pack</h1>
-  <p class="lede">Hosting continues when you close this window.</p>
-
-  <section id="hosting">
-    <h2>Hosting</h2>
-    <dl>
-      <dt>Push provider</dt>
-      <dd id="whistle">...</dd>
-      <dt>Signal sender</dt>
-      <dd id="colliesocket">...</dd>
+</header>
+<div class="workspace">
+<nav aria-label="Setup sections">
+  <a href="#hosting">Overview</a>
+  <a href="#kup">KDE apps</a>
+  <a href="#enroll">Phone</a>
+  <a href="#background">Background</a>
+</nav>
+<main>
+  <section id="hosting" aria-labelledby="hosting-title">
+    <h2 id="hosting-title">Hosting</h2>
+    <p class="lede">Hosting continues when you close this window.</p>
+    <dl class="route" aria-label="Phone push path">
+      <div><dt>Signal sender</dt><dd id="colliesocket">Checking…</dd></div>
+      <div><dt>Provider</dt><dd>Chosen on your phone</dd></div>
+      <div><dt>Phone</dt><dd>Delivery unverified</dd></div>
     </dl>
-    <p class="row"><button id="start-stop" type="button" hidden></button></p>
+    <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button></p>
   </section>
 
-  <section id="kup">
-    <h2>KDE push notifications</h2>
+  <section id="kup" aria-labelledby="kup-title">
+    <h2 id="kup-title">KDE apps</h2>
+    <p class="local-status">Local provider <span id="whistle">Checking…</span></p>
     <p id="kup-text">...</p>
     <div id="kup-confirm" hidden>
       <p>KDE apps will reconnect. Pack saves your previous provider.</p>
@@ -33,9 +42,9 @@
     <p id="kup-message" role="status" hidden></p>
   </section>
 
-  <section id="enroll">
-    <h2>Connect a phone</h2>
-    <p>Choose ntfy on your phone, then export an enrollment from Collie IM. Transfer the file privately.</p>
+  <section id="enroll" aria-labelledby="enroll-title">
+    <h2 id="enroll-title">Connect a phone</h2>
+    <p>Choose ntfy on your phone. Export an enrollment from Collie IM and transfer it privately.</p>
     <details>
       <summary>Provider privacy</summary>
       <p>Use public ntfy or a reachable HTTPS provider you trust. Its operator can see IP addresses, timing, and the topic. An encrypted enrollment protects the push payload.</p>
@@ -46,13 +55,14 @@
     <p id="enroll-msg" class="note" role="status" hidden></p>
   </section>
 
-  <section id="background">
-    <h2>Start at login</h2>
+  <section id="background" aria-labelledby="background-title">
+    <h2 id="background-title">Start at login</h2>
     <p id="bg-text">...</p>
     <p class="row"><button id="bg-ask" type="button" class="secondary">Ask again</button></p>
   </section>
 
 </main>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

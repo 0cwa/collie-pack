@@ -27,7 +27,12 @@ focus_from_top() {
   xdotool key --clearmodifiers ctrl+Home
   click 24 25
 }
-open_provider_action() { focus_from_top; xdotool key --clearmodifiers Tab Tab Return; sleep 1; }
+focus_main() {
+  focus_from_top
+  # Skip the four section links before reaching the hosting controls.
+  xdotool key --clearmodifiers Tab Tab Tab Tab
+}
+open_provider_action() { focus_main; xdotool key --clearmodifiers Tab Tab Return; sleep 1; }
 winpid() { pgrep -f '^collie-pack$' | head -1 || true; }  # window process; supervisor runs as "collie-pack daemon"
 provider_is() { mgmt pushProviderConfiguration Ntfy 2>/dev/null | grep -Fq "$1"; }
 connector_ready() { gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.example.kupapp1 | grep -Fq '(true,)'; }
@@ -216,7 +221,7 @@ note "the isolated test config allows only the fixture's synthetic HTTPS endpoin
 # Start both imports from the top: hosting, restore, privacy, consent, import.
 enrollment_consent_set=0
 open_enrollment_chooser() {
-  focus_from_top
+  focus_main
   xdotool key --clearmodifiers Tab Tab Tab Tab
   if [[ "$enrollment_consent_set" == 0 ]]; then
     xdotool key --clearmodifiers space

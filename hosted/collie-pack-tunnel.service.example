@@ -1,0 +1,11 @@
+[Unit]
+Description=Collie Pack HTTPS tunnel
+After=collie-pack-provider.service
+
+[Service]
+ExecStart=/usr/bin/ssh -F /dev/null -T -p 2222 -i %h/.config/collie-pack/tunnel-key -o IdentitiesOnly=yes -o BatchMode=yes -o UserKnownHostsFile=%h/.config/collie-pack/tunnel-known-hosts -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R push.example.org:443:127.0.0.1:8443 tunnel@relay.example.org sni-proxy=true
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

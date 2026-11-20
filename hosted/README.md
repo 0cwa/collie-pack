@@ -298,6 +298,39 @@ you explicitly remove them; deleting state also removes credentials and may
 require re-enrollment. Remove the proxy site and DNS separately if no longer
 needed.
 
+## Use your own SSH relay
+
+Use a stable provider hostname such as `push.example.org`. Point its DNS at
+your sish relay. The relay forwards TLS by hostname on port 443. The certificate
+and key stay with your local TLS proxy, which listens on `127.0.0.1:8443` and
+forwards to the provider on `127.0.0.1:18080`. Use the same hostname in Pack’s
+`--origin` and in your phone’s distributor. Enable subscriber authentication
+before making the route public.
+
+For a dedicated sish relay, enable SSH public-key authentication, SNI forwarding
+on the HTTPS listener, and fixed ports and names. Allow port 443 for SNI and
+turn off random ports, random subdomains, and SNI load balancing. Keep the relay
+restricted to the operators you trust with that hostname. [sish setup](https://docs.ssi.sh/getting-started)
+
+On the provider machine, follow the hosted install and configure your TLS proxy
+for that hostname. Make a private SSH key for the tunnel, authorize its public
+key on the relay, and pin the relay’s host key in
+`~/.config/collie-pack/tunnel-known-hosts` through your normal trusted channel.
+Copy [the example user service](collie-pack-tunnel.service.example) to
+`~/.config/systemd/user/collie-pack-tunnel.service`. Replace the example hosts,
+SSH user and port, key path, and local proxy port with yours, then run:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now collie-pack-tunnel.service
+curl --fail https://push.example.org/v1/health
+```
+
+Verify the anonymous subscription check above returns HTTP 403. A reconnect
+uses the same name and enrollment. A name collision fails the tunnel; resolve
+the existing session rather than changing the phone’s URL. To retire the
+tunnel, disable and stop its user service before removing the unit, key and DNS.
+
 ## Local integration check
 
 With the two exact-pin binaries built, Python 3 and OpenSSL available, run:

@@ -17,7 +17,7 @@ If delivery stops, check that hosting is running, the phone has connectivity and
 
 Do not publish Pack's loopback provider directly. The provider's standalone implementation is HTTP-only, has no built-in authentication, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. Pack does not automate or validate that deployment. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
 
-On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. To uninstall, stop hosting and disable its desktop background/autostart permission, switch affected KDE and phone apps to another distributor/provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
+On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. Before uninstalling, use **Restore previous provider** if Pack saved your KDE settings, or change them in KDE System Settings. Stop hosting, disable desktop autostart, switch affected phone apps to another provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 
 ## How it works
 
@@ -27,8 +27,13 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 | `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, sets up KUnifiedPush, imports an enrollment file. |
 | Starting the supervisor | The window asks the Flatpak portal (`Spawn`) for a second instance of the app running `daemon`, so it is not a child of the window. Outside a Flatpak it re-runs itself as a detached session leader. |
 | Start at login | On first run the window calls the Background portal `RequestBackground` with `autostart`. The desktop shows its own prompt; the portal writes the autostart entry. A button asks again. |
-| KUnifiedPush | D-Bus `org.kde.kunifiedpush.Management` on `org.unifiedpush.Distributor.kde`: `pushProviderId` and `pushProviderConfiguration` are read first; `setPushProvider("Ntfy", {Url: "http://127.0.0.1:18080"})` is called only for an unset provider or after the user confirmed replacing another one (KDE's default server counts as another one). Declining writes nothing. If KUnifiedPush is not running the window says so; it cannot start it from the sandbox, and updates itself when the service appears. |
+| KUnifiedPush | Pack uses `org.kde.kunifiedpush.Management` on D-Bus. It saves the active provider, then sets the local ntfy URL with authentication disabled. Another configured provider requires confirmation. **Restore previous provider** restores the saved selection and any overwritten ntfy settings while KDE still matches Pack’s configuration. Setup from older builds may have no saved setting. In that case, or if settings were changed independently, use KDE System Settings. |
 | Enrollment import | File chooser portal, then a private copy (mode 0600, at most 8 KiB) in `incoming/`, then CollieSocket's own `colliesocket -c <config> enrollment import --file <copy>`. Pack attempts to delete the copy afterwards, including on failure, and retries leftover cleanup when the supervisor starts; either deletion can fail. |
+
+The KDE restore record is private (mode 0600). It keeps the previous URL
+verbatim, so treat it as private if that URL embeds access credentials. When KDE
+is still switching providers, Pack keeps the record and reports that the switch
+is pending.
 
 CollieSocket's config is written once to `~/.var/app/dev.collie.Pack/data/collie-pack/colliesocket/config.toml`
 (webserver off, readiness on `127.0.0.1:18021`, any HTTPS endpoint allowed) and then left alone: edit it to change ports or endpoints.

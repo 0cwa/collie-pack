@@ -50,6 +50,7 @@ struct Background {
 struct App {
     dirs: Dirs,
     background: Mutex<Background>,
+    kup_confirmation: Mutex<Option<Current>>,
 }
 
 fn ask_background(app: &App) {
@@ -91,32 +92,30 @@ fn stop_hosting(app: tauri::State<App>) -> Result<(), String> {
 struct KupView {
     state: &'static str,
     provider: Option<String>,
-    config: Option<std::collections::BTreeMap<String, String>>,
     needs_confirmation: bool,
+    can_restore: bool,
     message: Option<String>,
 }
 
-fn kup_view(r: Result<Current, kup::Error>) -> KupView {
+fn kup_view(r: Result<Current, kup::Error>, can_restore: bool) -> KupView {
     let mut v = KupView {
         state: "error",
         provider: None,
-        config: None,
         needs_confirmation: false,
+        can_restore,
         message: None,
     };
     match r {
         Ok(Current::Unset) => v.state = "unset",
         Ok(Current::Ours) => v.state = "ours",
-        Ok(Current::Other { provider, config }) => {
+        Ok(Current::Other { provider, .. }) => {
             v.state = "other";
             v.provider = Some(provider);
-            v.config = Some(config);
         }
         Err(kup::Error::NotRunning) => v.state = "not_running",
-        Err(kup::Error::NeedsConfirmation(Current::Other { provider, config })) => {
+        Err(kup::Error::NeedsConfirmation(Current::Other { provider, .. })) => {
             v.state = "other";
             v.provider = Some(provider);
-            v.config = Some(config);
             v.needs_confirmation = true;
         }
         Err(e) => v.message = Some(e.to_string()),
@@ -128,17 +127,47 @@ fn local_url() -> String {
     whistle_url(Settings::default().whistle_port)
 }
 
-/// Read-only: what KUnifiedPush uses now.
-#[tauri::command]
-fn kup_status() -> KupView {
-    kup_view(Kup::session().and_then(|k| k.current(&local_url())))
+fn saved_provider(app: &App) -> std::path::PathBuf {
+    app.dirs.data.join("previous-kde-provider.json")
 }
 
-/// A different provider is only replaced when the window returns the exact state shown in its confirmation prompt.
-/// The state is read again here, so a stale prompt cannot replace a provider that changed while the prompt was open.
+/// Read-only: what KUnifiedPush uses now.
 #[tauri::command]
-fn kup_apply(confirmation: Option<Current>) -> KupView {
-    kup_view(Kup::session().and_then(|k| k.apply(&local_url(), confirmation)))
+fn kup_status(app: tauri::State<App>) -> KupView {
+    let saved = saved_provider(&app);
+    kup_view(
+        Kup::session().and_then(|k| k.current(&local_url())),
+        saved.is_file(),
+    )
+}
+
+/// Keep the exact confirmed settings in Rust so provider credentials stay out of the window.
+#[tauri::command]
+fn kup_apply(app: tauri::State<App>, confirmed: bool) -> KupView {
+    let saved = saved_provider(&app);
+    let mut pending = app.kup_confirmation.lock().unwrap();
+    let confirmation = pending.take();
+    let result = if confirmed && confirmation.is_none() {
+        Err(kup::Error::Restore(
+            "Review the current KDE provider before switching.",
+        ))
+    } else {
+        Kup::session()
+            .and_then(|k| k.apply(&local_url(), confirmation.filter(|_| confirmed), &saved))
+    };
+    if let Err(kup::Error::NeedsConfirmation(current)) = &result {
+        *pending = Some(current.clone());
+    }
+    kup_view(result, saved.is_file())
+}
+
+#[tauri::command]
+fn kup_restore(app: tauri::State<App>) -> KupView {
+    let saved = saved_provider(&app);
+    let mut pending = app.kup_confirmation.lock().unwrap();
+    *pending = None;
+    let result = Kup::session().and_then(|k| k.restore(&local_url(), &saved));
+    kup_view(result, saved.is_file())
 }
 
 #[tauri::command]
@@ -193,6 +222,7 @@ fn window() {
         .manage(App {
             dirs,
             background: Mutex::new(Background::default()),
+            kup_confirmation: Mutex::new(None),
         })
         .setup(move |tauri_app| {
             use tauri::Manager;
@@ -215,6 +245,7 @@ fn window() {
             stop_hosting,
             kup_status,
             kup_apply,
+            kup_restore,
             background_status,
             request_background,
             import_enrollment

@@ -22,6 +22,12 @@ mgmt() { gdbus call --session -d org.unifiedpush.Distributor.kde -o /Management 
 shot() { import -display "$DISPLAY" -window root "$W/shot-$1.png"; note "screenshot $W/shot-$1.png"; }
 waitfor() { local n=$1; shift; for _ in $(seq 1 "$n"); do "$@" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
 click() { xdotool mousemove --sync "$1" "$2" click 1; sleep 1; }
+focus_from_top() {
+  xdotool windowfocus "$WID"
+  xdotool key --clearmodifiers ctrl+Home
+  click 24 25
+}
+open_provider_action() { focus_from_top; xdotool key --clearmodifiers Tab Tab Return; sleep 1; }
 winpid() { pgrep -f '^collie-pack$' | head -1 || true; }  # window process; supervisor runs as "collie-pack daemon"
 provider_is() { mgmt pushProviderConfiguration Ntfy 2>/dev/null | grep -Fq "$1"; }
 connector_ready() { gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.example.kupapp1 | grep -Fq '(true,)'; }
@@ -103,11 +109,11 @@ health=$(curl -sS -m 3 -w ' %{http_code}' "$OUR_URL/v1/health") || fail "Whistle
 [[ "$health" == *' 200' ]] || fail "Whistle health check failed: $health"
 note "Whistle health: $health"
 assert_provider 'https://unifiedpush.kde.org/'
-note "--- clicking 'Set up KUnifiedPush' in the window"
-click 100 475; shot 1b-asks-before-replacing
+note "--- opening 'Use Pack for KDE' in the window"
+open_provider_action; shot 1b-asks-before-replacing
 assert_provider 'https://unifiedpush.kde.org/'
 note "--- clicking 'Replace'"
-click 80 555
+xdotool key --clearmodifiers Return
 waitfor 15 provider_is 18080 || fail "the app did not set KUnifiedPush to Collie Whistle after confirmation"
 note "KUnifiedPush after confirmation: id=$(mgmt pushProviderId) config=$(mgmt pushProviderConfiguration Ntfy)"
 sleep 2; shot 2-after-setup
@@ -144,22 +150,23 @@ waitfor 15 curl -fsS -m 2 "$OUR_URL/v1/health" || fail "Whistle did not recover 
 # KUnifiedPush backs off provider reconnection for 15–40 seconds after the sidecar restart.
 push 3 60
 
-say "P4. a different provider is configured: the app asks before replacing it"
-mgmt setPushProvider Ntfy "{'Url': <'https://other.example.invalid/ntfy'>}" | tee -a "$EV"
-assert_provider other.example.invalid
-note "existing provider: id=$(mgmt pushProviderId) config=$(mgmt pushProviderConfiguration Ntfy)"
+say "P4. restore the previous KDE provider after reopening Pack"
 flatpak run --env=WEBKIT_DISABLE_COMPOSITING_MODE=1 --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 "$APP" > "$W/window2.log" 2>&1 &
 waitfor 40 xdotool search --name "Collie Pack" || fail "the second window did not open"
 sleep 2
 WID=$(xdotool search --name "Collie Pack" | head -1); xdotool windowmove "$WID" 0 0; xdotool windowsize "$WID" 560 880; sleep 2
+open_provider_action
+waitfor 20 provider_is unifiedpush.kde.org || fail "the previous KDE provider was not restored"
+test ! -e "$DATA/previous-kde-provider.json" || fail "Pack retained the consumed provider record"
+say "P4b. the app still asks before replacing the restored provider"
 shot 3-other-provider
-click 100 475; shot 4-asks
-assert_provider other.example.invalid
-click 200 555; sleep 1
-assert_provider other.example.invalid
+open_provider_action; shot 4-asks
+assert_provider unifiedpush.kde.org
+xdotool key --clearmodifiers Tab Return; sleep 1
+assert_provider unifiedpush.kde.org
 note "DECLINE: keeping the existing URL left KUnifiedPush unchanged"
 shot 5-declined
-click 100 475; click 80 555
+open_provider_action; xdotool key --clearmodifiers Return
 waitfor 15 provider_is 18080 || fail "confirmed replacement did not restore Collie Whistle"
 note "confirmed replacement: $(mgmt pushProviderConfiguration Ntfy)"
 
@@ -206,22 +213,16 @@ if old not in text:
 config.write_text(text.replace(old, new, 1), encoding="utf-8")
 PY
 note "the isolated test config allows only the fixture's synthetic HTTPS endpoint host"
-# After KUnifiedPush is configured, Tab visits Stop hosting, consent, then Import.
-# Import loses focus when disabled during the first import. Scroll to the bottom
-# and click the re-enabled button in the fixed-size proof window for the next file.
+# Start both imports from the top: hosting, restore, privacy, consent, import.
 enrollment_consent_set=0
 open_enrollment_chooser() {
-  xdotool windowfocus "$WID"
+  focus_from_top
+  xdotool key --clearmodifiers Tab Tab Tab Tab
   if [[ "$enrollment_consent_set" == 0 ]]; then
-    xdotool key --clearmodifiers ctrl+Home
-    click 300 100
-    xdotool key --clearmodifiers Tab Tab space Tab Return
+    xdotool key --clearmodifiers space
     enrollment_consent_set=1
-  else
-    xdotool key --clearmodifiers ctrl+End
-    sleep 1
-    click 100 652
   fi
+  xdotool key --clearmodifiers Tab Return
 }
 
 import_fixture() {

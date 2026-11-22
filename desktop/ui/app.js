@@ -24,6 +24,7 @@ async function refreshHosting() {
     startStop.textContent = 'Stop hosting';
     startStop.dataset.action = 'stop';
     showRemote(st.remote || null, true);
+    $('provider-route').textContent = st.remote ? `This computer, via ${new URL(st.remote.public_url).host}` : 'Chosen on your phone';
   } catch (e) {
     say($('whistle'), 'not running', 'bad');
     say($('colliesocket'), 'not running', '');

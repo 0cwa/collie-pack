@@ -3,6 +3,7 @@
 use crate::{
     enrollment,
     paths::{whistle_url, Bins, Dirs, Settings},
+    phone_link,
     proto::{Reply, Request, Status},
     sidecar::{Sidecar, Spec},
 };
@@ -49,11 +50,36 @@ pub fn default_colliesocket_config(dirs: &Dirs, s: &Settings) -> String {
     format!(
         "# Written by Collie Pack on first start, then left alone.\n\
          db = {db:?}\nallowed_endpoints = [\"*\"]\nallowed_uuids = [\"*\"]\n\
-         webserver = false\nport = {port}\npush_only = false\nready_port = {ready}\nlegacy_wake_until = 0\n",
+         webserver = false\nport = {port}\npush_only = false\nready_port = {ready}\nlegacy_wake_until = 0\n\
+         {vapid}",
         db = dirs.colliesocket_dir().join("mollysocket.db").display().to_string(),
+        vapid = vapid_line(dirs),
         port = s.colliesocket_port,
         ready = s.ready_port,
     )
+}
+
+fn vapid_line(dirs: &Dirs) -> String {
+    format!(
+        "# The relay's identity for the phone. Keep it with the database; remove both to start over.\n\
+         vapid_key_file = {:?}\n",
+        dirs.vapid_key().display().to_string()
+    )
+}
+
+/// Configs written before Pack had a VAPID key get one, unless the user configured a key of their own.
+fn add_vapid_key_file(cfg: &std::path::Path, dirs: &Dirs) -> std::io::Result<()> {
+    let text = fs::read_to_string(cfg)?;
+    let configured = text.lines().any(|l| {
+        let l = l.trim_start();
+        l.starts_with("vapid_key_file") || l.starts_with("vapid_privkey")
+    });
+    if !configured {
+        let mut f = OpenOptions::new().append(true).open(cfg)?;
+        f.write_all(format!("\n{}", vapid_line(dirs)).as_bytes())?;
+        f.sync_all()?;
+    }
+    Ok(())
 }
 
 fn private_dir(p: &std::path::Path) -> std::io::Result<()> {
@@ -207,6 +233,7 @@ pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
             let _ = fs::remove_file(e.path());
         }
     }
+    phone_link::ensure_key(&dirs.vapid_key()).map_err(Error::Io)?;
     let cfg = dirs.colliesocket_config();
     if !cfg.exists() {
         let mut f = OpenOptions::new()
@@ -215,6 +242,8 @@ pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
             .mode(0o600)
             .open(&cfg)?;
         f.write_all(default_colliesocket_config(&dirs, &settings).as_bytes())?;
+    } else {
+        add_vapid_key_file(&cfg, &dirs)?;
     }
     unsafe {
         libc::signal(
@@ -306,5 +335,39 @@ fn log(dirs: &Dirs, msg: &str) {
             .map(|d| d.as_secs())
             .unwrap_or(0);
         let _ = writeln!(f, "{secs} {msg}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_configs_get_the_key_file_once_and_user_keys_are_left_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path(), d.path());
+        let cfg = d.path().join("config.toml");
+        fs::write(&cfg, "db = \"x\"\nlegacy_wake_until = 0\n").unwrap();
+        add_vapid_key_file(&cfg, &dirs).unwrap();
+        add_vapid_key_file(&cfg, &dirs).unwrap();
+        let text = fs::read_to_string(&cfg).unwrap();
+        assert!(text.starts_with("db = \"x\"\n"));
+        assert_eq!(text.matches("vapid_key_file = ").count(), 1);
+        assert!(text.contains(&format!("{:?}", dirs.vapid_key().display().to_string())));
+
+        fs::write(&cfg, "vapid_privkey = \"mine\"\n").unwrap();
+        add_vapid_key_file(&cfg, &dirs).unwrap();
+        assert_eq!(
+            fs::read_to_string(&cfg).unwrap(),
+            "vapid_privkey = \"mine\"\n"
+        );
+    }
+
+    #[test]
+    fn new_configs_name_the_key_file() {
+        let dirs = Dirs::new("/d", "/r");
+        let text = default_colliesocket_config(&dirs, &Settings::default());
+        assert!(text.contains("vapid_key_file = \"/d/colliesocket/vapid.key\"\n"));
+        assert!(text.contains("legacy_wake_until = 0\n"));
     }
 }

@@ -62,6 +62,10 @@ impl Dirs {
     pub fn colliesocket_config(&self) -> PathBuf {
         self.colliesocket_dir().join("config.toml")
     }
+    /// CollieSocket's VAPID private key: the relay's identity for the phone, kept and removed with its database.
+    pub fn vapid_key(&self) -> PathBuf {
+        self.colliesocket_dir().join("vapid.key")
+    }
     /// Present once an enrollment has been imported: CollieSocket then runs as a sidecar.
     pub fn enrolled_flag(&self) -> PathBuf {
         self.data.join("enrolled")

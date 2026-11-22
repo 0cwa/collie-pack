@@ -72,6 +72,16 @@ fn supervises_restarts_imports_and_stops() {
     assert!(!st.enrolled);
     assert_eq!(st.whistle_url, "http://127.0.0.1:18080");
     let cfg = fs::read_to_string(dirs.colliesocket_config()).unwrap();
+    // The relay has a private VAPID key of its own, and CollieSocket's config points at it.
+    assert_eq!(
+        fs::metadata(dirs.vapid_key()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(cfg.contains("vapid_key_file = "));
+    assert!(pack_core::phone_link::phone_link(&dirs.vapid_key())
+        .unwrap()
+        .link
+        .ends_with("&type=airgapped"));
     assert!(cfg.contains("webserver = false") && cfg.contains("push_only = false"));
     assert_eq!(
         fs::metadata(dirs.colliesocket_dir())

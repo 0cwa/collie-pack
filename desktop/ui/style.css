@@ -153,6 +153,13 @@ summary { cursor: pointer; width: fit-content; }
 label { display: flex; gap: .5rem; align-items: baseline; }
 input[type="checkbox"] { margin: 0; accent-color: var(--action); }
 
+.steps { margin: .5rem 0; padding-inline-start: 1.25rem; }
+.steps li + li { margin-top: .25rem; }
+.phone-link { margin: .75rem 0; }
+/* The code stays dark on light in both themes: Collie IM cannot read it inverted. */
+.phone-link svg { display: block; width: min(15rem, 100%); height: auto; background: #fff; border-radius: .375rem; }
+.phone-link figcaption { margin-top: .5rem; color: var(--muted); font-size: .8125rem; }
+.phone-link code { overflow-wrap: anywhere; user-select: all; color: var(--ink); }
 .ok { color: var(--ok); }
 .bad { color: var(--bad); }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .65rem; }

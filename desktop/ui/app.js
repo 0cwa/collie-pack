@@ -102,6 +102,23 @@ $('start-stop').addEventListener('click', async (ev) => {
   try { await invoke(ev.target.dataset.action === 'stop' ? 'stop_hosting' : 'start_hosting'); } catch (e) { say($('whistle'), String(e), 'bad'); }
   ev.target.disabled = false; refreshHosting();
 });
+let shownLink = null;
+async function refreshPhoneLink() {
+  let l;
+  try { l = await invoke('get_phone_link'); } catch (e) { l = null; }
+  $('link-box').hidden = !l;
+  $('link-msg').hidden = !!l;
+  if (!l || l.link === shownLink) return;
+  shownLink = l.link;
+  const svg = $('link-qr'), q = 4; // quiet zone, in modules
+  svg.setAttribute('viewBox', `${-q} ${-q} ${l.size + 2 * q} ${l.size + 2 * q}`);
+  svg.replaceChildren();
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  path.setAttribute('d', l.path);
+  path.setAttribute('fill', '#000');
+  svg.append(path);
+  $('link-text').textContent = l.link;
+}
 let importingEnrollment = false;
 $('enroll-consent').addEventListener('change', (ev) => { $('enroll-import').disabled = importingEnrollment || !ev.target.checked; });
 $('enroll-import').addEventListener('click', async (ev) => {
@@ -122,6 +139,6 @@ $('bg-ask').addEventListener('click', async (ev) => {
   ev.target.disabled = false; refreshBackground();
 });
 
-function tick() { refreshHosting(); refreshKup(); refreshBackground(); }
+function tick() { refreshHosting(); refreshKup(); refreshBackground(); refreshPhoneLink(); }
 tick();
 setInterval(tick, 2000);

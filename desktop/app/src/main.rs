@@ -8,6 +8,7 @@ use pack_core::{
     enrollment::{self, ImportOutcome},
     kup::{self, Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
+    phone_link::{self, PhoneLink},
     portal,
     proto::{Request, Status},
     supervisor,
@@ -185,6 +186,13 @@ fn request_background(app: tauri::State<App>) {
     ask_background(&app);
 }
 
+/// The link (and QR code) Collie IM scans to use this computer's CollieSocket. The supervisor creates the key on
+/// its first start; before that there is nothing to show.
+#[tauri::command]
+fn get_phone_link(app: tauri::State<App>) -> Result<PhoneLink, String> {
+    phone_link::phone_link(&app.dirs.vapid_key())
+}
+
 /// File chooser (portal) -> private 0600 copy -> the supervisor runs CollieSocket's own `enrollment import --file`
 /// on it and deletes it. The original file is never touched.
 #[tauri::command]
@@ -260,6 +268,7 @@ fn window() {
             kup_restore,
             background_status,
             request_background,
+            get_phone_link,
             import_enrollment
         ])
         .run(tauri::generate_context!())

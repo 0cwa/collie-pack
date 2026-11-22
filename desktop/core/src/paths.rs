@@ -6,6 +6,8 @@ pub const APP_ID: &str = "dev.collie.Pack";
 /// Collie Whistle listens here. KUnifiedPush runs on the same machine, so plain HTTP on loopback is enough.
 pub const WHISTLE_PORT: u16 = 18080;
 /// CollieSocket's webserver is off; these two are its configured (unused) web port and its `/readyz` port.
+/// The second Collie Whistle, the only one a tunnel exposes: subscribing to it needs a token.
+pub const PUBLIC_WHISTLE_PORT: u16 = 18081;
 pub const COLLIESOCKET_PORT: u16 = 18020;
 pub const COLLIESOCKET_READY_PORT: u16 = 18021;
 
@@ -70,6 +72,12 @@ impl Dirs {
     pub fn enrolled_flag(&self) -> PathBuf {
         self.data.join("enrolled")
     }
+    /// The public route: its choice, the public provider's token and the tunnel's credentials.
+    pub fn remote(&self) -> crate::remote::Files {
+        crate::remote::Files {
+            dir: self.data.join("remote"),
+        }
+    }
     /// Present once the Background portal has been asked, so the window asks only on first run.
     pub fn background_flag(&self) -> PathBuf {
         self.data.join("background-requested")
@@ -81,6 +89,12 @@ impl Dirs {
 pub struct Bins {
     pub whistle: PathBuf,
     pub colliesocket: PathBuf,
+    /// Bundled with Pack, for Cloudflare Tunnel.
+    pub cloudflared: PathBuf,
+    /// From the runtime (found on `PATH`).
+    pub ssh: PathBuf,
+    pub ssh_keygen: PathBuf,
+    pub curl: PathBuf,
 }
 
 impl Bins {
@@ -97,6 +111,20 @@ impl Bins {
         Bins {
             whistle: dir.join("collie-whistle"),
             colliesocket: dir.join("colliesocket"),
+            cloudflared: dir.join("cloudflared"),
+            ..Bins::runtime_tools()
+        }
+    }
+
+    /// Sidecar paths left empty, runtime tools by name: for building [`Bins`] in tests.
+    pub fn runtime_tools() -> Self {
+        Bins {
+            whistle: PathBuf::new(),
+            colliesocket: PathBuf::new(),
+            cloudflared: PathBuf::new(),
+            ssh: "ssh".into(),
+            ssh_keygen: "ssh-keygen".into(),
+            curl: "curl".into(),
         }
     }
 }
@@ -105,6 +133,7 @@ impl Bins {
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub whistle_port: u16,
+    pub public_whistle_port: u16,
     pub colliesocket_port: u16,
     pub ready_port: u16,
 }
@@ -113,6 +142,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             whistle_port: WHISTLE_PORT,
+            public_whistle_port: PUBLIC_WHISTLE_PORT,
             colliesocket_port: COLLIESOCKET_PORT,
             ready_port: COLLIESOCKET_READY_PORT,
         }

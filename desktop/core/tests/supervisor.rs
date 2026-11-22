@@ -3,6 +3,7 @@ use pack_core::{
     client, enrollment,
     paths::{Bins, Dirs, Settings},
     proto::Request,
+    remote::Route,
     supervisor,
 };
 use std::{
@@ -38,9 +39,20 @@ fn supervises_restarts_imports_and_stops() {
     // Fake CollieSocket: `-c cfg enrollment import --file F` requires a 0600 file; `-c cfg server` runs.
     script(&bin.join("colliesocket"), "if [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
     let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    // Fake cloudflared: records its arguments and token, then stays up like a connected tunnel.
+    let seen = tmp.path().join("cloudflared.seen");
+    script(
+        &bin.join("cloudflared"),
+        &format!(
+            "echo \"$* token=$TUNNEL_TOKEN\" > {}\nexec sleep 600",
+            seen.display()
+        ),
+    );
     let bins = Bins {
         whistle: bin.join("collie-whistle"),
         colliesocket: bin.join("colliesocket"),
+        cloudflared: bin.join("cloudflared"),
+        ..Bins::runtime_tools()
     };
 
     // A staged copy left behind by an earlier import that could not delete it.
@@ -137,6 +149,50 @@ fn supervises_restarts_imports_and_stops() {
     });
     let cs_pid = client::status(&dirs).unwrap().colliesocket.pid.unwrap();
 
+    // A public route: a second provider and the tunnel start; the token reaches cloudflared in its environment.
+    let set = |token: Option<&str>| {
+        client::request(
+            &dirs,
+            &Request::SetRoute {
+                route: Route::Cloudflare {
+                    hostname: "Push.Example.org".into(),
+                },
+                cloudflare_token: token.map(String::from),
+            },
+            Duration::from_secs(10),
+        )
+        .unwrap()
+    };
+    let r = set(None);
+    assert!(
+        !r.ok && r.error.unwrap().contains("token"),
+        "the first Cloudflare route needs its token"
+    );
+    let r = set(Some("cf-secret"));
+    assert!(r.ok, "{:?}", r.error);
+    let remote = r.status.unwrap().remote.unwrap();
+    assert_eq!(remote.public_url, "https://push.example.org");
+    assert_eq!(remote.tls_ends, "Cloudflare");
+    wait_for("tunnel", || {
+        fs::read_to_string(&seen)
+            .is_ok_and(|s| s.trim() == "tunnel --no-autoupdate run token=cf-secret")
+    });
+    let tunnel_pid = client::status(&dirs)
+        .unwrap()
+        .remote
+        .unwrap()
+        .tunnel
+        .unwrap()
+        .pid
+        .unwrap();
+    // Clearing stops both and forgets the Cloudflare token.
+    let r = client::request(&dirs, &Request::ClearRoute, Duration::from_secs(10)).unwrap();
+    assert!(r.ok && r.status.unwrap().remote.is_none());
+    assert!(unsafe { libc::kill(tunnel_pid as i32, 0) } != 0);
+    assert!(!dirs.remote().cloudflare_token().exists());
+    // Set again: it must come back after a restart of the supervisor.
+    assert!(set(Some("cf-secret")).ok);
+
     // Stop: both sidecars end and the socket goes away; a new supervisor starts with CollieSocket already wanted.
     client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
     sup.join().unwrap().unwrap();
@@ -147,6 +203,14 @@ fn supervises_restarts_imports_and_stops() {
     wait_for("colliesocket after restart of the supervisor", || {
         client::status(&dirs)
             .map(|s| s.colliesocket.state == "running")
+            .unwrap_or(false)
+    });
+    wait_for("the route after restart of the supervisor", || {
+        client::status(&dirs)
+            .map(|s| {
+                s.remote
+                    .is_some_and(|r| r.tunnel.is_some_and(|t| t.state == "running"))
+            })
             .unwrap_or(false)
     });
     client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();

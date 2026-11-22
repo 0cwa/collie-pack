@@ -160,6 +160,17 @@ input[type="checkbox"] { margin: 0; accent-color: var(--action); }
 .phone-link svg { display: block; width: min(15rem, 100%); height: auto; background: #fff; border-radius: .375rem; }
 .phone-link figcaption { margin-top: .5rem; color: var(--muted); font-size: .8125rem; }
 .phone-link code { overflow-wrap: anywhere; user-select: all; color: var(--ink); }
+.facts { margin: .75rem 0 0; }
+.facts > div { display: grid; grid-template-columns: minmax(10rem, 14rem) 1fr; gap: .75rem; padding: .3rem 0; }
+.facts code, .steps code, .fields input { overflow-wrap: anywhere; }
+.choices { border: 0; margin: .5rem 0; padding: 0; display: grid; gap: .35rem; }
+.choices legend { font-weight: 650; margin-bottom: .25rem; }
+.fields { display: flex; flex-wrap: wrap; gap: .75rem; }
+.fields label { flex-direction: column; gap: .25rem; }
+.fields input { min-width: min(18rem, 100%); padding: .35rem .5rem; border: 1px solid var(--rule); border-radius: .375rem; background: transparent; color: var(--ink); font: inherit; }
+pre.key { margin: .35rem 0; padding: .5rem; border: 1px solid var(--rule); border-radius: .375rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font-size: .75rem; }
+button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--ink); text-decoration: underline; font-weight: 500; }
+@media (max-width: 40rem) { .facts > div { grid-template-columns: 1fr; gap: .1rem; } }
 .ok { color: var(--ok); }
 .bad { color: var(--bad); }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .65rem; }

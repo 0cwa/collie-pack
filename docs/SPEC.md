@@ -14,7 +14,7 @@ It must not require a VPN on the phone, Docker, root, or an always-on Linux box.
 | Push provider | Collie Whistle (`collie-whistle`) | Small ntfy-compatible server, also a standalone binary. No dependency on CollieSocket or Tauri | Provider and conformance tests (#4) and ordered live delivery across topics (#6) merged |
 | Distributor | ntfy app in v1, then Collie Fetch (`collie-fetch`) | Holds the phone's connection and hands pushes to apps | ntfy exists. Collie Fetch not started |
 | Collie IM | `collieim-android` | Decrypts, validates, wakes, fetches from Signal | Receiver, enrollment, endpoint updates, health checks and ordered v3 import/replay/persistence/lifecycle work merged (#92/#93/#94/#96/#108); synthetic phone receiver proof passed via loopback USB reverse (#132) |
-| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). The UI guides phone setup for public ntfy or an independently reachable HTTPS provider; the phone controls the endpoint. Tunnel and Cloudflare setup are not built |
+| Pack desktop | `collie-pack` | Tauri app on Linux/KDE. Runs CollieSocket and the provider as sidecars, sets up KUnifiedPush | Local path built and headlessly proved (see [Pack PR #8](https://github.com/0cwa/collie-pack/pull/8)). The UI guides phone setup for public ntfy or an independently reachable HTTPS provider; the phone controls the endpoint. Optional public routes (tuns.sh, Cloudflare Tunnel, Tailscale Funnel, own URL) to a token-guarded second provider are built and unit-tested; no live tunnel or phone acceptance yet |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
 With an encrypted enrollment, the provider sees ciphertext rather than push contents.
@@ -26,10 +26,14 @@ CollieSocket and the phone accept any HTTPS provider URL. The planned setups are
 - **Public ntfy:** guided phone setup with a disclosure of operator-visible metadata; nothing exposed at home. The phone supplies the endpoint. Pack does not enforce the phone’s selection or consent to later endpoint updates.
 - **SSH reverse tunnel:** the [hosted guide](../hosted/README.md#use-your-own-ssh-relay)
   supplies a user service for self-hosted sish, with SNI passthrough so TLS ends at
-  the provider machine. A desktop driver for sish and tuns.sh is planned.
+  the provider machine. Pack desktop drives tuns.sh (hosted sish) itself, with TLS ending at tuns.sh.
+- **Cloudflare Tunnel:** Pack desktop runs the bundled `cloudflared` with the user's tunnel token,
+  labelled as a setup where TLS ends at Cloudflare.
+- **Tailscale Funnel:** the user runs `tailscale funnel` outside the sandbox; TLS ends on their computer.
 
 Your own server, LAN, port forwarding or an existing tunnel work by entering a URL.
-Cloudflare Tunnel comes later, labelled as a setup where TLS ends at Cloudflare.
+Pack desktop publishes only a second, token-guarded provider; the KDE provider stays on loopback.
+See [Reach from anywhere](../desktop/README.md#reach-from-anywhere).
 
 Rules:
 
@@ -94,7 +98,7 @@ is added only if testing shows the locked-phone gap matters.
 
 **Encrypted-push v3:** The canonical contract is merged in [CollieSocket #18](https://github.com/0cwa/colliesocket/pull/18).
 Hosted and desktop pin Socket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`
-and Whistle `f8c3e4cc564a2e06e628e7b93ddc791843f50534`. The earlier bundled proof
+and Whistle `27936cc6075ce5142165bff73c6f419af457c3bb` (adds the optional subscriber token). The earlier bundled proof
 used Socket `f1a729d2e6e93df70f1985354106fce2b18bbb37` and Whistle
 `e6890310308d17bda77d420580a35f098c781f56`. It covered keyed v3 import,
 separate-account keyed v2 import, and synthetic loopback delivery of the exact
@@ -150,7 +154,7 @@ replacing an existing config (KDE's default server counts). It ships no D-Bus di
 
 Built so far ([`desktop/`](../desktop/README.md)): a window plus a separate supervisor that keeps Collie Whistle
 (and, after an enrollment import, CollieSocket) running when the window is closed, at login through the Background
-portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Phone enrollment can use public ntfy or an independently reachable HTTPS provider. The tunnel driver and Cloudflare setup are not built.
+portal. The desktop provider URL is plain `http://127.0.0.1:18080`. Phone enrollment can use public ntfy or an independently reachable HTTPS provider. Reach from anywhere adds a token-guarded second provider on `127.0.0.1:18081` and a tunnel (tuns.sh, Cloudflare Tunnel, Tailscale Funnel or an own URL); no live tunnel or phone acceptance yet.
 
 ## Build order
 

@@ -15,7 +15,22 @@ Public ntfy is optional. Its operator can see the phone's and sender's IP addres
 
 If delivery stops, check that hosting is running, the phone has connectivity and ntfy remains the selected distributor, then use Collie IM's push test. A missing confirmation cannot identify which hop failed. Re-register or export and import a fresh enrollment as needed; follow the phone's enrollment instructions to avoid losing its current keys. Provider acceptance alone does not prove phone delivery. Phone background delivery and public service availability are not established by Pack's local tests.
 
-Do not publish Pack's loopback provider directly. The provider's standalone implementation is HTTP-only, has no built-in authentication, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. Pack does not automate or validate that deployment. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
+## Reach from anywhere
+
+Instead of public ntfy, the phone can use a push server on this computer. **Reach from anywhere** in the window starts a second Collie Whistle on `127.0.0.1:18081` that only accepts subscribers holding its token, and carries it to a public HTTPS address. KDE keeps using the first one on `127.0.0.1:18080`, which is never exposed.
+
+| Route | What you need | Where encryption to the phone ends |
+|---|---|---|
+| tuns.sh | A pico.sh account with pico+ ($2 a month). Add the SSH key Pack shows (`ssh pico.sh`, Manage keys). The address is `https://<user>-<name>.tuns.sh`. | tuns.sh |
+| Cloudflare Tunnel | A Cloudflare account and a domain there. Create a tunnel, give it a public hostname with the service `http://127.0.0.1:18081`, and paste its token into Pack. | Cloudflare |
+| Tailscale Funnel | Tailscale on this computer. Run `tailscale funnel --bg 18081` once, and enter the `.ts.net` name. | This computer |
+| Your own HTTPS address | A server, router or relay that forwards HTTPS to `127.0.0.1:18081`. | Wherever your address terminates HTTPS |
+
+Pack runs the tuns.sh and Cloudflare connections itself (`ssh` with tuns.sh's published host key pinned, or the bundled `cloudflared`) and reconnects them. A name that is already in use makes the tunnel fail; Pack never switches to another address. **Check from outside** confirms that `/v1/health` answers through the address and that an anonymous subscription is refused (HTTP 403).
+
+On the phone, set ntfy's default server to the address and add a user for it: user name `collie`, and the password Pack shows. Then scan the code and export the enrollment as usual, so the enrollment's endpoint uses the address. Pushes stay end-to-end encrypted on every route; the route only decides who can see connection metadata. **Stop using it** stops the second provider and the tunnel and deletes the Cloudflare token; the password and SSH key stay, so choosing a route again keeps the phone's login.
+
+Do not publish Pack's loopback provider directly. The provider's standalone implementation is HTTP-only, has no authentication unless a token is set, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. Use **Reach from anywhere** instead, which publishes only the token-guarded second provider. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
 
 On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. Before uninstalling, use **Restore previous provider** if Pack saved your KDE settings, or change them in KDE System Settings. Stop hosting, disable desktop autostart, switch affected phone apps to another provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 
@@ -60,9 +75,10 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-The sidecar pins in `test/build-sidecars.sh` are Collie Whistle `f8c3e4cc564a2e06e628e7b93ddc791843f50534`
-and CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`. The provider pin includes the
-ordered-delivery fix from provider PR #6. Desktop uses the same Socket revision as hosted, with its usual
+The sidecar pins in `test/build-sidecars.sh` are Collie Whistle `27936cc6075ce5142165bff73c6f419af457c3bb`
+and CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`, the same as hosted. The provider pin includes the
+ordered-delivery fix from provider PR #6 and the optional subscriber token from provider PR #7. The Flatpak also
+bundles `cloudflared` 2026.10.7, pinned by its release digest. Desktop uses the same Socket revision as hosted, with its usual
 endpoint configuration. Collie Whistle is a private repository, so the Flatpak takes prebuilt binaries.
 
 ```

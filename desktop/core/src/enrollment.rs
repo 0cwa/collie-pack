@@ -178,8 +178,7 @@ mod tests {
 
     fn fake(dir: &Path, body: &str) -> PathBuf {
         let p = dir.join("fake-colliesocket");
-        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_script(&p, body);
         p
     }
 

@@ -109,8 +109,10 @@ $('enroll-import').addEventListener('click', async (ev) => {
   $('enroll-msg').hidden = false; say($('enroll-msg'), 'Choose the enrollment file…');
   try {
     const r = await invoke('import_enrollment');
-    $('enroll-msg').hidden = r === null;
-    if (r !== null) say($('enroll-msg'), 'Imported. Starting the sender…', 'ok');
+    const left = r.cleanup_warning ? ` Note: ${r.cleanup_warning}.` : '';
+    $('enroll-msg').hidden = r.outcome === 'cancelled';
+    if (r.outcome === 'imported') say($('enroll-msg'), `Imported. Starting the sender…${left}`, 'ok');
+    else if (r.outcome === 'failed') say($('enroll-msg'), `Import failed: ${r.error}${left}`, 'bad');
   } catch (e) { say($('enroll-msg'), `Import failed: ${e}`, 'bad'); }
   importingEnrollment = false; ev.target.disabled = !$('enroll-consent').checked; refreshHosting();
 });

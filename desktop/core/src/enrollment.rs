@@ -1,5 +1,6 @@
 //! Enrollment files carry the Signal linked-device password, so a copy is private (mode 0600, as CollieSocket
 //! insists), small, and deleted as soon as CollieSocket has read it.
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -45,17 +46,43 @@ pub fn stage_copy(src: &Path, incoming: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// What the window shows after the import button: kept apart so a success is never read as "nothing chosen",
+/// and a staged copy that could not be deleted is reported without turning an accepted import into a failure.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ImportOutcome {
+    Cancelled,
+    Imported {
+        cleanup_warning: Option<String>,
+    },
+    Failed {
+        error: String,
+        cleanup_warning: Option<String>,
+    },
+}
+
+/// Delete a staged copy. `Some(message)` when it is still there afterwards.
+pub fn remove_copy(copy: &Path) -> Option<String> {
+    match fs::remove_file(copy) {
+        Ok(()) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => Some(format!(
+            "the private staged copy {} could not be deleted ({e}); Pack tries again when it next starts",
+            copy.display()
+        )),
+    }
+}
+
 /// Run `colliesocket -c <config> enrollment import --file <copy>` and delete the copy, whatever happens.
-/// Returns CollieSocket's JSON answer on success, or its message on failure.
+/// Returns CollieSocket's JSON answer on success or its message on failure, and separately whether the copy remains.
 pub fn import(
     colliesocket: &Path,
     config: &Path,
     copy: &Path,
     timeout: Duration,
-) -> Result<serde_json::Value, String> {
+) -> (Result<serde_json::Value, String>, Option<String>) {
     let result = run_import(colliesocket, config, copy, timeout);
-    let _ = fs::remove_file(copy);
-    result
+    (result, remove_copy(copy))
 }
 
 fn run_import(
@@ -167,7 +194,9 @@ mod tests {
             d.path(),
             "[ \"$(stat -c %a \"$6\")\" = 600 ] || exit 3\nprintf '{\"args\":\"%s\"}' \"$*\"",
         );
-        let v = import(&bin, Path::new("/cfg.toml"), &copy, Duration::from_secs(5)).unwrap();
+        let (v, left) = import(&bin, Path::new("/cfg.toml"), &copy, Duration::from_secs(5));
+        let v = v.unwrap();
+        assert_eq!(left, None);
         assert!(v["args"]
             .as_str()
             .unwrap()
@@ -185,7 +214,9 @@ mod tests {
             d.path(),
             "echo '{\"error\":\"invalid_enrollment\"}'; exit 1",
         );
-        let e = import(&bin, Path::new("/cfg.toml"), &copy, Duration::from_secs(5)).unwrap_err();
+        let (e, left) = import(&bin, Path::new("/cfg.toml"), &copy, Duration::from_secs(5));
+        let e = e.unwrap_err();
+        assert_eq!(left, None);
         assert!(e.contains("invalid_enrollment"));
         assert!(!copy.exists());
         // and when the program cannot even start
@@ -196,7 +227,73 @@ mod tests {
             &copy,
             Duration::from_secs(1)
         )
+        .0
         .is_err());
         assert!(!copy.exists());
+    }
+
+    /// The staged copy's directory is made read-only so the copy cannot be deleted.
+    fn undeletable(d: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let src = d.join("e.json");
+        fs::write(&src, b"{}").unwrap();
+        let incoming = d.join("in");
+        let copy = stage_copy(&src, &incoming).unwrap();
+        fs::set_permissions(&incoming, fs::Permissions::from_mode(0o500)).unwrap();
+        (src, incoming, copy)
+    }
+
+    #[test]
+    fn undeleted_copy_is_reported_without_changing_the_import_result() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root ignores directory permissions
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (src, incoming, copy) = undeletable(d.path());
+        let ok = fake(d.path(), "echo '{\"imported\":true}'");
+        let (r, left) = import(&ok, Path::new("/c"), &copy, Duration::from_secs(5));
+        assert_eq!(
+            r.unwrap()["imported"],
+            true,
+            "accepted import stays accepted"
+        );
+        assert!(left.unwrap().contains("could not be deleted"));
+        assert!(copy.exists());
+
+        let bad = fake(
+            d.path(),
+            "echo '{\"error\":\"invalid_enrollment\"}'; exit 1",
+        );
+        let (r, left) = import(&bad, Path::new("/c"), &copy, Duration::from_secs(5));
+        assert!(r.unwrap_err().contains("invalid_enrollment"));
+        assert!(left.is_some());
+
+        // The original is untouched and can be staged again once the directory is writable.
+        fs::set_permissions(&incoming, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read(&src).unwrap(), b"{}");
+        let again = stage_copy(&src, &incoming).unwrap();
+        assert_eq!(remove_copy(&again), None);
+        assert_eq!(remove_copy(&again), None, "already gone is not a warning");
+    }
+
+    #[test]
+    fn outcomes_serialize_distinctly() {
+        let j = |o: &ImportOutcome| serde_json::to_value(o).unwrap();
+        assert_eq!(
+            j(&ImportOutcome::Cancelled),
+            serde_json::json!({"outcome": "cancelled"})
+        );
+        assert_eq!(
+            j(&ImportOutcome::Imported {
+                cleanup_warning: None
+            }),
+            serde_json::json!({"outcome": "imported", "cleanup_warning": null})
+        );
+        assert_eq!(
+            j(&ImportOutcome::Failed {
+                error: "x".into(),
+                cleanup_warning: Some("w".into())
+            }),
+            serde_json::json!({"outcome": "failed", "error": "x", "cleanup_warning": "w"})
+        );
     }
 }

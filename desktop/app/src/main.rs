@@ -4,7 +4,8 @@
 //! * `collie-pack daemon`: the supervisor (no window, no GTK). Started by the window through the Flatpak portal,
 //!   and at login by the autostart entry the Background portal writes.
 use pack_core::{
-    client, enrollment,
+    client,
+    enrollment::{self, ImportOutcome},
     kup::{self, Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
     portal,
@@ -185,13 +186,22 @@ fn request_background(app: tauri::State<App>) {
 }
 
 /// File chooser (portal) -> private 0600 copy -> the supervisor runs CollieSocket's own `enrollment import --file`
-/// on it and deletes it. `None` when nothing was chosen.
+/// on it and deletes it. The original file is never touched.
 #[tauri::command]
-fn import_enrollment(app: tauri::State<App>) -> Result<Option<()>, String> {
-    let Some(chosen) = portal::choose_file("Choose the enrollment file")? else {
-        return Ok(None);
+fn import_enrollment(app: tauri::State<App>) -> ImportOutcome {
+    let failed = |error: String, cleanup_warning| ImportOutcome::Failed {
+        error,
+        cleanup_warning,
     };
-    let copy = enrollment::stage_copy(&chosen, &app.dirs.incoming())?;
+    let chosen = match portal::choose_file("Choose the enrollment file") {
+        Ok(Some(c)) => c,
+        Ok(None) => return ImportOutcome::Cancelled,
+        Err(e) => return failed(e, None),
+    };
+    let copy = match enrollment::stage_copy(&chosen, &app.dirs.incoming()) {
+        Ok(c) => c,
+        Err(e) => return failed(e, None),
+    };
     let reply = match client::request(
         &app.dirs,
         &Request::ImportEnrollment {
@@ -200,15 +210,17 @@ fn import_enrollment(app: tauri::State<App>) -> Result<Option<()>, String> {
         Duration::from_secs(60),
     ) {
         Ok(r) => r,
-        Err(e) => {
-            let _ = std::fs::remove_file(&copy);
-            return Err(e);
-        }
+        Err(e) => return failed(e, enrollment::remove_copy(&copy)),
     };
     if reply.ok {
-        Ok(Some(()))
+        ImportOutcome::Imported {
+            cleanup_warning: reply.cleanup_warning,
+        }
     } else {
-        Err(reply.error.unwrap_or_else(|| "import failed".into()))
+        failed(
+            reply.error.unwrap_or_else(|| "import failed".into()),
+            reply.cleanup_warning,
+        )
     }
 }
 

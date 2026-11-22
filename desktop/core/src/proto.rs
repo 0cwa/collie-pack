@@ -42,6 +42,9 @@ pub struct Reply {
     pub status: Option<Status>,
     /// CollieSocket's own JSON answer to an import.
     pub detail: Option<serde_json::Value>,
+    /// Set when an import's staged copy could not be deleted (on success or failure).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleanup_warning: Option<String>,
 }
 
 impl Reply {

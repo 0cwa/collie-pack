@@ -43,10 +43,22 @@ fn supervises_restarts_imports_and_stops() {
         colliesocket: bin.join("colliesocket"),
     };
 
+    // A staged copy left behind by an earlier import that could not delete it.
+    let leftover = enrollment::stage_copy(
+        &{
+            let p = tmp.path().join("old.json");
+            fs::write(&p, b"{}").unwrap();
+            p
+        },
+        &dirs.incoming(),
+    )
+    .unwrap();
+
     let d = dirs.clone();
     let b = bins.clone();
     let sup = thread::spawn(move || supervisor::run(d, b, Settings::default()));
     wait_for("the socket", || client::status(&dirs).is_ok());
+    assert!(!leftover.exists(), "startup removes retained staged copies");
 
     // Only one supervisor per user.
     assert!(matches!(
@@ -107,6 +119,7 @@ fn supervises_restarts_imports_and_stops() {
     .unwrap();
     assert!(r.ok, "{:?}", r.error);
     assert!(!copy.exists());
+    assert_eq!(r.cleanup_warning, None);
     wait_for("colliesocket", || {
         client::status(&dirs)
             .map(|s| s.colliesocket.state == "running" && s.enrolled)

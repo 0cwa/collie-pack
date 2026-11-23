@@ -229,6 +229,17 @@ impl Supervisor {
                 status: Some(self.status()),
                 ..Default::default()
             },
+            Request::PhoneLink => match phone_link::configured_phone_link(
+                &self.bins.colliesocket,
+                &self.dirs.colliesocket_config(),
+            ) {
+                Ok(link) => Reply {
+                    ok: true,
+                    detail: serde_json::to_value(link).ok(),
+                    ..Default::default()
+                },
+                Err(error) => Reply::err(error),
+            },
             Request::Stop => {
                 self.stop.store(true, Ordering::SeqCst);
                 Reply {

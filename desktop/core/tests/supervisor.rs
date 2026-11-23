@@ -37,7 +37,7 @@ fn supervises_restarts_imports_and_stops() {
     fs::create_dir(&bin).unwrap();
     script(&bin.join("collie-whistle"), "exec sleep 600");
     // Fake CollieSocket: `-c cfg enrollment import --file F` requires a 0600 file; `-c cfg server` runs.
-    script(&bin.join("colliesocket"), "if [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
+    script(&bin.join("colliesocket"), "if [ \"$3\" = vapid ]; then printf 'vapid t=signature,k=BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI\\n'; exit 0; fi\nif [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
     let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
     // Fake cloudflared: records its arguments and token, then stays up like a connected tunnel.
     let seen = tmp.path().join("cloudflared.seen");
@@ -94,6 +94,18 @@ fn supervises_restarts_imports_and_stops() {
         .unwrap()
         .link
         .ends_with("&type=airgapped"));
+    // Ask the supervisor's selected server, not the window's or Pack's unrelated generated key file.
+    let reply = client::request(&dirs, &Request::PhoneLink, Duration::from_secs(6)).unwrap();
+    assert!(reply.ok, "{:?}", reply.error);
+    let link: pack_core::phone_link::PhoneLink =
+        serde_json::from_value(reply.detail.unwrap()).unwrap();
+    assert_eq!(
+        link.link,
+        pack_core::phone_link::airgapped_link(
+            "BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI"
+        )
+    );
+
     assert!(cfg.contains("webserver = false") && cfg.contains("push_only = false"));
     assert_eq!(
         fs::metadata(dirs.colliesocket_dir())

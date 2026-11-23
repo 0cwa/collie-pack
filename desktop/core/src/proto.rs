@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    /// Read the phone link in the server's own working directory and environment.
+    PhoneLink,
     /// Import the enrollment file at `path` (a private copy made by [`crate::enrollment::stage_copy`]).
     /// The supervisor deletes the file whatever the outcome.
     ImportEnrollment {
@@ -64,7 +66,7 @@ pub struct Reply {
     pub ok: bool,
     pub error: Option<String>,
     pub status: Option<Status>,
-    /// CollieSocket's own JSON answer to an import.
+    /// The command's JSON result, such as a phone link or CollieSocket import response.
     pub detail: Option<serde_json::Value>,
     /// Set when an import's staged copy could not be deleted (on success or failure).
     #[serde(default, skip_serializing_if = "Option::is_none")]

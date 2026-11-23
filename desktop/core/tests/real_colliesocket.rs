@@ -40,10 +40,12 @@ fn colliesocket_signs_with_the_key_in_the_phone_link() {
         "stdout: {text} stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(phone_link::configured_phone_link(Path::new(&bin), &dirs.colliesocket_config())
-        .unwrap()
-        .link
-        .contains(&public));
+    assert!(
+        phone_link::configured_phone_link(Path::new(&bin), &dirs.colliesocket_config())
+            .unwrap()
+            .link
+            .contains(&public)
+    );
 
     // The UI must use an explicitly configured identity, even when Pack's own key file also exists.
     let private = "DSqYuWchrB6yIMYJtidvqANeRQic4uWy34afzZRsZnI";

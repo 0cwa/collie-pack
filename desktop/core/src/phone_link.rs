@@ -111,7 +111,10 @@ fn configured_public_key(
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut header = String::new();
-        let result = stdout.take(4097).read_to_string(&mut header).map(|_| header);
+        let result = stdout
+            .take(4097)
+            .read_to_string(&mut header)
+            .map(|_| header);
         let _ = sender.send(result);
     });
     let deadline = Instant::now() + timeout;

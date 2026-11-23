@@ -15,7 +15,11 @@ Public ntfy is optional. Its operator can see the phone's and sender's IP addres
 
 If delivery stops, check that hosting is running, the phone has connectivity and ntfy remains the selected distributor, then use Collie IM's push test. A missing confirmation cannot identify which hop failed. Re-register or export and import a fresh enrollment as needed; follow the phone's enrollment instructions to avoid losing its current keys. Provider acceptance alone does not prove phone delivery. Phone background delivery and public service availability are not established by Pack's local tests.
 
-Do not publish Pack's loopback provider directly. The provider's standalone implementation is HTTP-only, has no built-in authentication, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. Pack does not automate or validate that deployment. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
+The desktop setup uses an unauthenticated loopback provider; keep it private.
+For a public self-hosted provider, follow the [hosted guide](../hosted/README.md),
+which documents HTTPS and optional subscriber authentication. Desktop does not
+configure or validate that service. The local provider's cache is in memory: after a restart,
+reconnect the distributor and test delivery rather than relying on cached messages.
 
 On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. Before uninstalling, use **Restore previous provider** if Pack saved your KDE settings, or change them in KDE System Settings. Stop hosting, disable desktop autostart, switch affected phone apps to another provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 
@@ -50,7 +54,7 @@ No `--filesystem`.
 - `core/` (`pack-core`): everything without a window: sidecar supervision, the socket protocol, KUnifiedPush client, portal calls, enrollment import. Unit and integration tests.
 - `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, no framework, no telemetry.
 - `flatpak/`: manifest (GNOME 49 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
-- `test/`: the container recipe and scripts that built and ran the proof (below).
+- `test/`: the container recipe, build scripts and isolated integration checks below.
 
 ## Build and test
 
@@ -59,10 +63,10 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-The sidecar pins in `test/build-sidecars.sh` are Collie Whistle `f8c3e4cc564a2e06e628e7b93ddc791843f50534`
-and CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`. The provider pin includes the
-ordered-delivery fix from provider PR #6. Desktop uses the same Socket revision as hosted, with its usual
-endpoint configuration. Collie Whistle is a private repository, so the Flatpak takes prebuilt binaries.
+[`test/build-sidecars.sh`](test/build-sidecars.sh) selects the desktop sidecar
+revisions. Collie Whistle is private, so the Flatpak takes prebuilt binaries.
+Hosted builds select their revisions separately in
+[`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
 
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>
@@ -70,16 +74,6 @@ agent-heavy -- podman build -t localhost/collie-pack-app-test:1 test/container
 agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a container -> <scratch>/work/dev.collie.Pack.flatpak
 agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  # also checks exact provider byte delivery
 ```
-
-The earlier bundled headless proof used Collie Whistle `e6890310308d17bda77d420580a35f098c781f56`
-and CollieSocket `f1a729d2e6e93df70f1985354106fce2b18bbb37`. It covered local installation, lifecycle,
-legacy keyed v2 and keyed v3 imports, and receipt of the exact 4,096-byte synthetic Socket wake at the
-isolated KDE test app. [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12)
-
-The refreshed pair passed the full bundled desktop proof on a fresh install. The installed
-sidecars matched both source-built hashes. The KDE test app received the exact 4,096-byte wake
-from the pinned Socket revision, and the GTK chooser imported both keyed versions.
-[Pack PR #22](https://github.com/0cwa/collie-pack/pull/22)
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.

@@ -8,7 +8,7 @@ use pack_core::{
     enrollment::{self, ImportOutcome},
     kup::{self, Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
-    phone_link::{self, PhoneLink},
+    phone_link::PhoneLink,
     portal,
     proto::{Request, Status},
     supervisor,
@@ -190,9 +190,16 @@ fn request_background(app: tauri::State<App>) {
 /// its first start; before that there is nothing to show.
 #[tauri::command]
 async fn get_phone_link(app: tauri::State<'_, App>) -> Result<PhoneLink, String> {
-    let config = app.dirs.colliesocket_config();
+    let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        phone_link::configured_phone_link(&Bins::locate().colliesocket, &config)
+        let reply = client::request(&dirs, &Request::PhoneLink, Duration::from_secs(6))?;
+        match (reply.ok, reply.detail) {
+            (true, Some(link)) => serde_json::from_value(link)
+                .map_err(|_| "invalid phone link from the supervisor".into()),
+            _ => Err(reply
+                .error
+                .unwrap_or_else(|| "could not read the relay key".into())),
+        }
     })
     .await
     .map_err(|_| "could not read the relay key".to_string())?

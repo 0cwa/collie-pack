@@ -6,7 +6,7 @@
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use p256::{elliptic_curve::sec1::ToEncodedPoint, SecretKey};
 use qrcodegen::{QrCode, QrCodeEcc};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
     io::{Read, Write},
@@ -79,7 +79,7 @@ pub fn airgapped_link(public_key: &str) -> String {
 
 /// What the window shows: the link as text, and as a QR code drawn from `path` (an SVG path of the dark modules,
 /// one unit per module, inside a `size` x `size` box without the quiet zone).
-#[derive(Serialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct PhoneLink {
     pub link: String,
     pub size: i32,

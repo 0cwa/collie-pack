@@ -1,43 +1,26 @@
 # Collie Pack
 
-Collie Pack is the Tauri 2 desktop application for self-hosted Collie push
-notifications. The former project name `collie-fetch` now refers to the planned
-Android distributor.
+Collie Pack is the Tauri 2 Linux/KDE desktop application for self-hosted Collie
+push notifications. It runs CollieSocket and Collie Whistle as independent
+sidecars. A separate hosted Linux route runs them as user services.
 
-Collie Pack is the home of the **Tauri 2 Linux/KDE desktop application**,
-UnifiedPush host integration, native notifications, local linking, optional
-tunnel access, packaging, deployment and combined tests.
+Start with the [suite plan](docs/SPEC.md) for product decisions, implementation
+status and remaining acceptance work. Collie Fetch is the separate planned
+Android distributor; older records used that name for Pack.
 
-## Current state
+## Build and operate
 
-The Tauri desktop app runs CollieSocket and Collie Whistle as independent
-sidecars. The local desktop path has been built and headlessly proved. Phone enrollment can use public ntfy or another independently reachable HTTPS provider; the SSH tunnel driver is not built. Collie Fetch has not started. See [the current
-suite plan](docs/SPEC.md) for remaining work and status.
+| Route | Guide |
+| --- | --- |
+| Desktop application and Flatpak | [desktop/README.md](desktop/README.md) |
+| Hosted Linux installation | [hosted/README.md](hosted/README.md) |
+| Repository ownership and sidecar pins | [REPOSITORY_BOUNDARIES.md](docs/REPOSITORY_BOUNDARIES.md) |
 
-Start with [the spec](docs/SPEC.md). Earlier design records are in
-[provenance/architecture](provenance/architecture/README.md).
-
-## Repository boundary
-
-[CollieSocket](https://github.com/0cwa/colliesocket) owns the Signal-facing
-sender, server and encrypted-push contract. The current sidecar build pins are
-defined in [`desktop/test/build-sidecars.sh`](desktop/test/build-sidecars.sh).
-The older [`integration/colliesocket-source.json`](integration/colliesocket-source.json)
-is a historical source receipt, not a current build input.
-
-See [repository responsibilities](docs/REPOSITORY_BOUNDARIES.md) for current
-cross-repository ownership and execution rules. Older import and review records
-remain available as history; their branch names and status are not current
-workflow guidance.
+The suite plan takes precedence over historical records in `handoff/` and
+[`provenance/architecture`](provenance/architecture/README.md).
 
 ## License and provenance
 
 The imported material retains the source repository's
 [AGPL-3.0-or-later license](LICENSE.txt). See [NOTICE.md](NOTICE.md) for origin
 and attribution. The server source itself is not copied into this repository.
-
-## Desktop app (Linux/KDE)
-
-[`desktop/`](desktop/README.md) documents the Tauri app and its Flatpak. It runs
-Collie Whistle and CollieSocket as sidecars and points KUnifiedPush at the local
-provider. Phone setup can use public ntfy with explicit disclosure, or another HTTPS provider. Tunnel and Cloudflare setup are not built.

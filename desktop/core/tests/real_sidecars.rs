@@ -38,7 +38,7 @@ fn colliesocket_signs_with_the_key_in_the_phone_link() {
         fs::Permissions::from_mode(0o600),
     )
     .unwrap();
-    let out = Command::new(bin)
+    let out = Command::new(&bin)
         .arg("-c")
         .arg(dirs.colliesocket_config())
         .args(["vapid", "test", "https://ntfy.example/topic"])
@@ -50,10 +50,42 @@ fn colliesocket_signs_with_the_key_in_the_phone_link() {
         "stdout: {text} stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(phone_link::phone_link(&dirs.vapid_key())
+    assert!(phone_link::configured_phone_link(Path::new(&bin), &dirs.colliesocket_config())
         .unwrap()
         .link
         .contains(&public));
+
+    // The UI must use an explicitly configured identity, even when Pack's own key file also exists.
+    let private = "DSqYuWchrB6yIMYJtidvqANeRQic4uWy34afzZRsZnI";
+    let configured_public =
+        "BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI";
+    fs::write(
+        dirs.colliesocket_config(),
+        format!("vapid_privkey = \"{private}\"\n"),
+    )
+    .unwrap();
+    assert_eq!(
+        phone_link::configured_phone_link(Path::new(&bin), &dirs.colliesocket_config())
+            .unwrap()
+            .link,
+        phone_link::airgapped_link(configured_public)
+    );
+
+    // CollieSocket gives a configured key file precedence over an inline private key.
+    fs::write(
+        dirs.colliesocket_config(),
+        format!(
+            "vapid_privkey = \"{private}\"\nvapid_key_file = {:?}\n",
+            dirs.vapid_key().display().to_string()
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        phone_link::configured_phone_link(Path::new(&bin), &dirs.colliesocket_config())
+            .unwrap()
+            .link,
+        phone_link::airgapped_link(&public)
+    );
 }
 
 #[test]

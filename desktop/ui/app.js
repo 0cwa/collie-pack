@@ -103,9 +103,14 @@ $('start-stop').addEventListener('click', async (ev) => {
   ev.target.disabled = false; refreshHosting();
 });
 let shownLink = null;
+let phoneLinkBusy = false;
 async function refreshPhoneLink() {
+  if (phoneLinkBusy) return;
+  phoneLinkBusy = true;
   let l;
-  try { l = await invoke('get_phone_link'); } catch (e) { l = null; }
+  try { l = await invoke('get_phone_link'); }
+  catch (e) { l = null; say($('link-msg'), `Could not show the linking code: ${e}`, 'bad'); }
+  finally { phoneLinkBusy = false; }
   $('link-box').hidden = !l;
   $('link-msg').hidden = !!l;
   if (!l || l.link === shownLink) return;

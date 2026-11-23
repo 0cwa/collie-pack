@@ -12,6 +12,9 @@ use std::{
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::Path,
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 /// Public key of the 32-byte private key `private` (base64url, as CollieSocket stores it): the uncompressed P-256
@@ -83,10 +86,84 @@ pub struct PhoneLink {
     pub path: String,
 }
 
+/// Ask the bundled server for its configured public key. Its local `vapid test` command only signs a header:
+/// it makes no network request. Let the server own config-file and environment precedence.
+pub fn configured_phone_link(colliesocket: &Path, config: &Path) -> Result<PhoneLink, String> {
+    let key = configured_public_key(colliesocket, config, Duration::from_secs(5))?;
+    qr_link(&key)
+}
+
+fn configured_public_key(
+    colliesocket: &Path,
+    config: &Path,
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut child = Command::new(colliesocket)
+        .arg("-c")
+        .arg(config)
+        .args(["vapid", "test", "https://phone-link.invalid"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "cannot read the relay key: CollieSocket could not start")?;
+    let stdout = child.stdout.take().unwrap();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut header = String::new();
+        let result = stdout.take(4097).read_to_string(&mut header).map(|_| header);
+        let _ = sender.send(result);
+    });
+    let deadline = Instant::now() + timeout;
+    let result = (|| {
+        let status = loop {
+            match child.try_wait().map_err(|_| "cannot read the relay key")? {
+                Some(status) => break status,
+                None if Instant::now() >= deadline => {
+                    return Err("CollieSocket did not return the relay key in time".into());
+                }
+                None => thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        if !status.success() {
+            return Err("cannot read the relay key: check CollieSocket's configuration".into());
+        }
+        // A normal VAPID header is under 1 KiB. Never forward raw output, which might include configuration.
+        let header = receiver
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .map_err(|_| "CollieSocket did not return the relay key in time")?
+            .map_err(|_| "CollieSocket returned an invalid relay key")?;
+        if header.len() > 4096 {
+            return Err("CollieSocket returned an invalid relay key".into());
+        }
+        key_from_header(&header)
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}
+
+fn key_from_header(header: &str) -> Result<String, String> {
+    let invalid = "CollieSocket returned an invalid relay key";
+    let header = header.trim().strip_prefix("vapid t=").ok_or(invalid)?;
+    let (_, key) = header.split_once(",k=").ok_or(invalid)?;
+    let bytes = URL_SAFE_NO_PAD.decode(key).map_err(|_| invalid)?;
+    if bytes.len() != 65 || bytes[0] != 4 || p256::PublicKey::from_sec1_bytes(&bytes).is_err() {
+        return Err(invalid.into());
+    }
+    Ok(key.to_string())
+}
+
 pub fn phone_link(key_file: &Path) -> Result<PhoneLink, String> {
     let private = fs::read_to_string(key_file)
         .map_err(|e| format!("cannot read {}: {e}", key_file.display()))?;
-    let link = airgapped_link(&public_key(&private)?);
+    qr_link(&public_key(&private)?)
+}
+
+fn qr_link(public_key: &str) -> Result<PhoneLink, String> {
+    let link = airgapped_link(public_key);
     let qr = QrCode::encode_text(&link, QrCodeEcc::Medium).map_err(|e| format!("{e:?}"))?;
     let size = qr.size();
     let mut path = String::new();
@@ -143,10 +220,7 @@ mod tests {
 
     #[test]
     fn link_is_what_collie_im_parses() {
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("vapid.key");
-        fs::write(&path, PRIVATE).unwrap();
-        let l = phone_link(&path).unwrap();
+        let l = qr_link(&public_key(PRIVATE).unwrap()).unwrap();
         // Collie IM: scheme mollysocket, authority link, a vapid of 87 characters, type airgapped.
         assert_eq!(
             l.link,
@@ -155,5 +229,66 @@ mod tests {
         assert!(l.size >= 21 && l.path.starts_with('M'));
         let back = QrCode::encode_text(&l.link, QrCodeEcc::Medium).unwrap();
         assert_eq!(back.size(), l.size);
+    }
+
+    #[test]
+    fn configured_key_comes_from_the_server_and_output_is_not_an_error_message() {
+        let d = tempfile::tempdir().unwrap();
+        let config = d.path().join("custom config.toml");
+        fs::write(&config, format!("vapid_privkey = \"{PRIVATE}\"\n")).unwrap();
+        let server = d.path().join("colliesocket");
+        fs::write(
+            &server,
+            format!(
+                "#!/bin/sh\n[ \"$1\" = -c ] && [ -f \"$2\" ] && [ \"$3\" = vapid ] && [ \"$4\" = test ] && [ \"$5\" = https://phone-link.invalid ] || exit 2\nprintf 'vapid t=signature,k={PUBLIC}\\n'\n"
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            configured_phone_link(&server, &config).unwrap().link,
+            airgapped_link(PUBLIC),
+            "no Pack-generated key file is needed for an existing server key"
+        );
+
+        fs::write(&server, format!("#!/bin/sh\necho '{PRIVATE}'\nexit 1\n")).unwrap();
+        let error = configured_phone_link(&server, &config).unwrap_err();
+        assert!(error.contains("configuration"));
+        assert!(!error.contains(PRIVATE));
+    }
+
+    #[test]
+    fn a_stalled_key_query_times_out() {
+        let d = tempfile::tempdir().unwrap();
+        let server = d.path().join("colliesocket");
+        fs::write(&server, "#!/bin/sh\nexec sleep 30\n").unwrap();
+        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        let started = Instant::now();
+        let error = configured_public_key(
+            &server,
+            &d.path().join("config.toml"),
+            Duration::from_millis(30),
+        )
+        .unwrap_err();
+        assert!(error.contains("in time"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn invalid_server_key_output_is_rejected() {
+        assert_eq!(
+            key_from_header(&format!("vapid t=signature,k={PUBLIC}\n")).unwrap(),
+            PUBLIC
+        );
+        for invalid in [
+            PRIVATE.to_string(),
+            format!("error,k={PUBLIC}"),
+            "vapid t=signature,k=bad".into(),
+            format!("vapid t=signature,k={PUBLIC},extra=value"),
+            format!("vapid t=signature,k={}", URL_SAFE_NO_PAD.encode([0u8; 65])),
+        ] {
+            let error = key_from_header(&invalid).unwrap_err();
+            assert_eq!(error, "CollieSocket returned an invalid relay key");
+        }
     }
 }

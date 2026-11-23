@@ -189,8 +189,13 @@ fn request_background(app: tauri::State<App>) {
 /// The link (and QR code) Collie IM scans to use this computer's CollieSocket. The supervisor creates the key on
 /// its first start; before that there is nothing to show.
 #[tauri::command]
-fn get_phone_link(app: tauri::State<App>) -> Result<PhoneLink, String> {
-    phone_link::phone_link(&app.dirs.vapid_key())
+async fn get_phone_link(app: tauri::State<'_, App>) -> Result<PhoneLink, String> {
+    let config = app.dirs.colliesocket_config();
+    tauri::async_runtime::spawn_blocking(move || {
+        phone_link::configured_phone_link(&Bins::locate().colliesocket, &config)
+    })
+    .await
+    .map_err(|_| "could not read the relay key".to_string())?
 }
 
 /// File chooser (portal) -> private 0600 copy -> the supervisor runs CollieSocket's own `enrollment import --file`

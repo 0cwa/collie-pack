@@ -6,12 +6,27 @@ if [ "$#" -ne 1 ] || [ ! -f "${1:-}" ]; then
     exit 2
 fi
 
-if result=$(LC_ALL=C flatpak install --user --bundle --or-update --noninteractive --no-related -- "$1" 2>&1); then
-    printf '%s\n' "$result"
-elif printf '%s\n' "$result" | grep -Fxq 'Error: Failed to install bundle dev.collie.Pack: dev.collie.Pack already installed'; then
+ref=app/dev.collie.Pack/x86_64/master
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+# Check the same bytes that will be passed to the real installation.
+bundle="$scratch/bundle.flatpak"
+cp -- "$1" "$bundle"
+commit=$(
+    export FLATPAK_USER_DIR="$scratch/flatpak" XDG_CACHE_HOME="$scratch/cache"
+    export XDG_CONFIG_HOME="$scratch/config" XDG_DATA_HOME="$scratch/data"
+    flatpak install --user --bundle --noninteractive --no-deps --no-related -- "$bundle" > /dev/null || exit 1
+    flatpak info --user --show-commit "$ref" 2>/dev/null
+) || {
+    printf 'Expected a bundle for %s.\n' "$ref" >&2
+    exit 1
+}
+
+installed=$(flatpak info --user --show-commit "$ref" 2>/dev/null) || installed=
+if [ "$installed" = "$commit" ]; then
     printf 'This Pack bundle is already installed.\n'
 else
-    printf '%s\n' "$result" >&2
-    exit 1
+    flatpak install --user --bundle --or-update --noninteractive --no-related -- "$bundle"
+    test "$(flatpak info --user --show-commit "$ref")" = "$commit"
 fi
-flatpak info --user app/dev.collie.Pack/x86_64/master
+flatpak info --user "$ref"

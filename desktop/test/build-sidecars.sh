@@ -2,8 +2,7 @@
 # Build the two sidecar binaries at pinned commits and put them in <output dir> under the names the app expects.
 # usage: build-sidecars.sh <output dir> <scratch dir for sources and targets>   (run it through agent-heavy)
 #
-# Collie Whistle and CollieSocket use the same pins as hosted/build-sidecars.sh. Whistle is private, so CI
-# cannot fetch it and the Flatpak build takes these prebuilt binaries instead of building them.
+# The Flatpak build uses prebuilt sidecars because CI cannot fetch private Whistle.
 set -euo pipefail
 OUT=${1:?output dir}; T=${2:?scratch dir}; export PATH=$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin
 WHISTLE_SRC=${WHISTLE_SRC:-$HOME/Dev/collie-whistle}; COLLIESOCKET_SRC=${COLLIESOCKET_SRC:-$HOME/Dev/colliesocket}

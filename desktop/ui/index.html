@@ -44,7 +44,19 @@
 
   <section id="enroll" aria-labelledby="enroll-title">
     <h2 id="enroll-title">Connect a phone</h2>
-    <p>Choose ntfy on your phone. Export an enrollment from Collie IM and transfer it privately.</p>
+    <ol class="steps">
+      <li>On the phone, install ntfy and choose it as the UnifiedPush distributor.</li>
+      <li>In Collie IM, open Settings, Notifications, Configure UnifiedPush, and scan this code.</li>
+    </ol>
+    <figure class="phone-link" id="link-box" hidden>
+      <svg id="link-qr" role="img" aria-label="QR code for Collie IM"></svg>
+      <figcaption>Or open this link on the phone: <code id="link-text"></code></figcaption>
+    </figure>
+    <p id="link-msg" class="note" role="status">Start hosting to show the code.</p>
+    <ol class="steps" start="3">
+      <li>In Collie IM, choose Export enrollment file, and transfer the file privately to this computer.</li>
+      <li>Import it here.</li>
+    </ol>
     <details>
       <summary>Provider privacy</summary>
       <p>Use public ntfy or a reachable HTTPS provider you trust. Its operator can see IP addresses, timing, and the topic. An encrypted enrollment protects the push payload.</p>

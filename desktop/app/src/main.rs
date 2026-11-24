@@ -8,6 +8,7 @@ use pack_core::{
     enrollment::{self, ImportOutcome},
     kup::{self, Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
+    phone_link::PhoneLink,
     portal,
     proto::{Request, Status},
     supervisor,
@@ -185,6 +186,25 @@ fn request_background(app: tauri::State<App>) {
     ask_background(&app);
 }
 
+/// The link (and QR code) Collie IM scans to use this computer's CollieSocket. The supervisor creates the key on
+/// its first start; before that there is nothing to show.
+#[tauri::command]
+async fn get_phone_link(app: tauri::State<'_, App>) -> Result<PhoneLink, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(&dirs, &Request::PhoneLink, Duration::from_secs(6))?;
+        match (reply.ok, reply.detail) {
+            (true, Some(link)) => serde_json::from_value(link)
+                .map_err(|_| "invalid phone link from the supervisor".into()),
+            _ => Err(reply
+                .error
+                .unwrap_or_else(|| "could not read the relay key".into())),
+        }
+    })
+    .await
+    .map_err(|_| "could not read the relay key".to_string())?
+}
+
 /// File chooser (portal) -> private 0600 copy -> the supervisor runs CollieSocket's own `enrollment import --file`
 /// on it and deletes it. The original file is never touched.
 #[tauri::command]
@@ -260,6 +280,7 @@ fn window() {
             kup_restore,
             background_status,
             request_background,
+            get_phone_link,
             import_enrollment
         ])
         .run(tauri::generate_context!())

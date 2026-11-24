@@ -36,7 +36,7 @@ fn supervises_restarts_imports_and_stops() {
     fs::create_dir(&bin).unwrap();
     script(&bin.join("collie-whistle"), "exec sleep 600");
     // Fake CollieSocket: `-c cfg enrollment import --file F` requires a 0600 file; `-c cfg server` runs.
-    script(&bin.join("colliesocket"), "if [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
+    script(&bin.join("colliesocket"), "if [ \"$3\" = vapid ]; then printf 'vapid t=signature,k=BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI\\n'; exit 0; fi\nif [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
     let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
     let bins = Bins {
         whistle: bin.join("collie-whistle"),
@@ -72,6 +72,28 @@ fn supervises_restarts_imports_and_stops() {
     assert!(!st.enrolled);
     assert_eq!(st.whistle_url, "http://127.0.0.1:18080");
     let cfg = fs::read_to_string(dirs.colliesocket_config()).unwrap();
+    // The relay has a private VAPID key of its own, and CollieSocket's config points at it.
+    assert_eq!(
+        fs::metadata(dirs.vapid_key()).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert!(cfg.contains("vapid_key_file = "));
+    assert!(pack_core::phone_link::phone_link(&dirs.vapid_key())
+        .unwrap()
+        .link
+        .ends_with("&type=airgapped"));
+    // Ask the supervisor's selected server, not the window's or Pack's unrelated generated key file.
+    let reply = client::request(&dirs, &Request::PhoneLink, Duration::from_secs(6)).unwrap();
+    assert!(reply.ok, "{:?}", reply.error);
+    let link: pack_core::phone_link::PhoneLink =
+        serde_json::from_value(reply.detail.unwrap()).unwrap();
+    assert_eq!(
+        link.link,
+        pack_core::phone_link::airgapped_link(
+            "BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI"
+        )
+    );
+
     assert!(cfg.contains("webserver = false") && cfg.contains("push_only = false"));
     assert_eq!(
         fs::metadata(dirs.colliesocket_dir())

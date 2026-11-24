@@ -79,6 +79,15 @@ agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.
 
+Install or update Pack for your user from a locally built bundle:
+
+```
+./install-flatpak.sh <scratch dir>/work/dev.collie.Pack.flatpak
+```
+
+The script installs the bundle in place and keeps Pack's user data. The bundle
+requires the GNOME 49 runtime from Flathub.
+
 ### Local HTTPS protocol proof
 
 `agent-heavy -- test/reachable/proof.sh <pinned-provider-binary> <provider-conformance-dir> <new-scratch-dir>` starts the pinned provider and a test-only TLS proxy on loopback. It requires Python 3, OpenSSL, curl and socat. It checks certificate validation, the provider's recorded JSON, SSE and WebSocket conformance scenarios, and cache loss on provider restart. The directory must not exist; remove it after the test. This does not test Pack's sender, a phone, a real certificate, public ntfy, or an internet-facing deployment. The proxy has no authentication or rate limiting and is not deployment guidance.

@@ -95,8 +95,9 @@ def check_repository(repo, key_file, fingerprint, commit, scratch):
         config = configparser.ConfigParser(interpolation=None)
         config.read(scratch / "flatpak/repo/config")
         remote = config[f'remote "{name}"']
-        if not remote.getboolean("gpg-verify-summary", fallback=False):
-            raise ValueError("Flatpak did not enable remote summary signature verification")
+        if not (remote.getboolean("gpg-verify", fallback=False)
+                and remote.getboolean("gpg-verify-summary", fallback=False)):
+            raise ValueError("Flatpak did not enable commit and summary signature verification")
         actual = run("flatpak", "remote-info", "--user", "--show-ref", "--show-commit",
                      name, REF, env=env).split()
         if actual != [REF, commit]:
@@ -105,6 +106,11 @@ def check_repository(repo, key_file, fingerprint, commit, scratch):
                   "pack-release", REF, env=env).strip()
     if runtime != "org.gnome.Platform/x86_64/49":
         raise ValueError("Pack must use the GNOME 49 x86_64 runtime")
+    run("flatpak", "install", "--user", "--noninteractive", "--no-deps", "--no-related",
+        "pack-release", REF, env=env)
+    installed = run("flatpak", "info", "--user", "--show-commit", REF, env=env).strip()
+    if installed != commit:
+        raise ValueError("Flatpak did not install the approved commit")
 
 
 def render_page(release_id, source_commit, commit, fingerprint, source, corresponding):

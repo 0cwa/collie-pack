@@ -119,6 +119,7 @@ supervisor keeps hosting after the window closes and can start at login through
 the Background portal. Phone enrollment uses public ntfy or an independently
 reachable HTTPS provider. The desktop tunnel driver and Cloudflare setup remain
 unbuilt. Independent sidecars do not require an embeddable CollieSocket API.
+Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
 ## Current priorities
 

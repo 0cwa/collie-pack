@@ -12,6 +12,15 @@ pub enum Request {
     ImportEnrollment {
         path: String,
     },
+    /// Use `route` to reach the public provider from anywhere. `cloudflare_token` is needed the first time.
+    SetRoute {
+        route: crate::remote::Route,
+        cloudflare_token: Option<String>,
+    },
+    /// Stop the public provider and its tunnel.
+    ClearRoute,
+    /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
+    CheckRoute,
     /// Stop the sidecars and exit.
     Stop,
 }
@@ -35,6 +44,21 @@ pub struct Status {
     pub whistle: SidecarStatus,
     pub colliesocket: SidecarStatus,
     pub enrolled: bool,
+    /// The public route, when one is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteStatus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct RemoteStatus {
+    pub route: crate::remote::Route,
+    /// The server URL for the phone's ntfy app.
+    pub public_url: String,
+    /// Where TLS ends between the phone and the provider.
+    pub tls_ends: String,
+    pub provider: SidecarStatus,
+    /// The tunnel process, when Pack runs one (tuns.sh, Cloudflare).
+    pub tunnel: Option<SidecarStatus>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]

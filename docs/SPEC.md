@@ -17,7 +17,7 @@ Repository ownership and cross-repository rules live in
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
 | Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy first; Collie Fetch has not started |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
-| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | Local path built; manual phone enrollment through a reachable HTTPS provider; tunnel and Cloudflare setup remain unbuilt |
+| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | Local path built; manual phone enrollment through a reachable HTTPS provider; optional public routes (tuns.sh, Cloudflare Tunnel, Tailscale Funnel, own HTTPS address) to a token-guarded second provider built and unit-tested, with live tunnel, Flatpak bundle and phone acceptance remaining |
 
 Message path: Signal → CollieSocket → provider → distributor → Collie IM.
 With an encrypted enrollment, the provider sees ciphertext rather than push contents.
@@ -29,10 +29,14 @@ Provider routes are subject to the configured destination policy:
 - **Public ntfy:** guided phone setup with a disclosure of operator-visible metadata; nothing exposed at home. The phone supplies the endpoint. Pack does not enforce the phone’s selection or consent to later endpoint updates.
 - **SSH reverse tunnel:** the [hosted guide](../hosted/README.md#use-your-own-ssh-relay)
   supplies a user service for self-hosted sish, with SNI passthrough so TLS ends at
-  the provider machine. A desktop driver for sish and tuns.sh is planned.
+  the provider machine. Pack desktop drives tuns.sh (hosted sish) itself, with TLS ending at tuns.sh.
+- **Cloudflare Tunnel:** Pack desktop runs the bundled `cloudflared` with the user's tunnel token,
+  labelled as a setup where TLS ends at Cloudflare.
+- **Tailscale Funnel:** the user runs `tailscale funnel` outside the sandbox; TLS ends on their computer.
 
 Your own server, LAN, port forwarding or an existing tunnel work by entering a URL.
-Cloudflare Tunnel comes later, labelled as a setup where TLS ends at Cloudflare.
+Pack desktop publishes only a second, token-guarded provider; the KDE provider stays on loopback.
+See [Reach from anywhere](../desktop/README.md#reach-from-anywhere).
 
 Rules:
 
@@ -116,9 +120,12 @@ replacing an existing config (KDE's default server counts). It ships no D-Bus di
 The [desktop guide](../desktop/README.md) owns lifecycle, local provider,
 KUnifiedPush setup, import, packaging and test instructions. The separate
 supervisor keeps hosting after the window closes and can start at login through
-the Background portal. Phone enrollment uses public ntfy or an independently
-reachable HTTPS provider. The desktop tunnel driver and Cloudflare setup remain
-unbuilt. Independent sidecars do not require an embeddable CollieSocket API.
+the Background portal. Phone enrollment uses public ntfy, an independently
+reachable HTTPS provider, or [Reach from anywhere](../desktop/README.md#reach-from-anywhere),
+which adds a token-guarded second provider on `127.0.0.1:18081` behind tuns.sh,
+Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address. Live tunnel and
+phone acceptance remain unproven. Independent sidecars do not require an
+embeddable CollieSocket API.
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
 ## Current priorities

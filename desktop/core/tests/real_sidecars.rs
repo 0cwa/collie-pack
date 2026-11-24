@@ -1,10 +1,20 @@
-//! Against a real CollieSocket binary, when `COLLIESOCKET_BIN` names one (skipped otherwise): it accepts the key file
-//! and config Pack writes, and signs with the public key that Pack puts in the phone link.
+//! Against real sidecar binaries, each skipped unless its variable names one:
+//! * `COLLIESOCKET_BIN`: CollieSocket accepts the key file and config Pack writes, and signs with the public key that
+//!   Pack puts in the phone link.
+//! * `COLLIE_WHISTLE_BIN`: the public provider, run as Pack runs it, passes Pack's route check, and the phone's
+//!   ntfy login (any user, the token as password) can subscribe.
 use pack_core::{
     paths::{Dirs, Settings},
-    phone_link, supervisor,
+    phone_link, remote, supervisor,
 };
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::Command,
+    thread,
+    time::{Duration, Instant},
+};
 
 #[test]
 fn colliesocket_signs_with_the_key_in_the_phone_link() {
@@ -78,4 +88,53 @@ fn colliesocket_signs_with_the_key_in_the_phone_link() {
             .link,
         phone_link::airgapped_link(&public)
     );
+}
+
+#[test]
+fn public_provider_passes_the_route_check() {
+    let Some(bin) = std::env::var_os("COLLIE_WHISTLE_BIN") else {
+        eprintln!("COLLIE_WHISTLE_BIN is not set; skipped");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let files = remote::Files {
+        dir: tmp.path().join("remote"),
+    };
+    files
+        .save(
+            &remote::Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let token = files.provider_token_value().unwrap();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let mut child = Command::new(bin)
+        .env("WHISTLE_LISTEN", format!("127.0.0.1:{port}"))
+        .env("WHISTLE_TOKEN", &token)
+        .spawn()
+        .unwrap();
+    let base = format!("http://127.0.0.1:{port}");
+    let t = Instant::now();
+    let check = loop {
+        let c = remote::check(Path::new("curl"), &base, Duration::from_secs(2)).unwrap();
+        if c.reachable || t.elapsed() > Duration::from_secs(10) {
+            break c;
+        }
+        thread::sleep(Duration::from_millis(100));
+    };
+    let login = Command::new("curl")
+        .args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "-u"])
+        .arg(format!("collie:{token}"))
+        .arg(format!("{base}/pack-auth-check/json?poll=1"))
+        .output()
+        .unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(check.reachable && check.subscribers_need_token, "{check:?}");
+    assert_eq!(String::from_utf8_lossy(&login.stdout), "200");
 }

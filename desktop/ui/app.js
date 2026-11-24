@@ -23,11 +23,14 @@ async function refreshHosting() {
     say($('colliesocket'), c, cc);
     startStop.textContent = 'Stop hosting';
     startStop.dataset.action = 'stop';
+    showRemote(st.remote || null, true);
+    $('provider-route').textContent = st.remote ? `This computer, via ${new URL(st.remote.public_url).host}` : 'Chosen on your phone';
   } catch (e) {
     say($('whistle'), 'not running', 'bad');
     say($('colliesocket'), 'not running', '');
     startStop.textContent = 'Start hosting';
     startStop.dataset.action = 'start';
+    showRemote(null, false);
   }
   startStop.hidden = false;
 }
@@ -102,6 +105,99 @@ $('start-stop').addEventListener('click', async (ev) => {
   try { await invoke(ev.target.dataset.action === 'stop' ? 'stop_hosting' : 'start_hosting'); } catch (e) { say($('whistle'), String(e), 'bad'); }
   ev.target.disabled = false; refreshHosting();
 });
+// Reach from anywhere: the public route, its tunnel, and what the phone's ntfy app needs.
+let editingRoute = false, remoteBusy = false, shownRemoteUrl = null;
+const routeKind = () => document.querySelector('input[name="route"]:checked').value;
+function showRouteFields() {
+  for (const d of document.querySelectorAll('[data-route]')) d.hidden = d.dataset.route !== routeKind();
+  if (routeKind() === 'tuns') loadTunsKey();
+  tunsPreview();
+}
+let tunsKeyLoaded = false;
+async function loadTunsKey() {
+  if (tunsKeyLoaded) return;
+  try { $('tuns-key').textContent = await invoke('tuns_ssh_key'); tunsKeyLoaded = true; }
+  catch (e) { $('tuns-key').textContent = `No key yet: ${e}`; }
+}
+function tunsPreview() {
+  const u = $('tuns-user').value.trim().toLowerCase() || 'user', n = $('tuns-name').value.trim().toLowerCase() || 'collie';
+  $('tuns-preview').textContent = `https://${u}-${n}.tuns.sh`;
+}
+function tunnelText(r) {
+  if (!r.tunnel) return r.route.kind === 'funnel' ? ['Run by Tailscale on this computer', ''] : ['Run by your server', ''];
+  if (r.tunnel.state === 'running') return ['Connected', 'ok'];
+  if (r.tunnel.state === 'restarting') return [r.tunnel.last_exit ? `Reconnecting (last exit: ${r.tunnel.last_exit})` : 'Reconnecting…', 'bad'];
+  return ['Stopped', ''];
+}
+function showRemote(r, online) {
+  const cur = $('remote-current'), form = $('remote-form');
+  $('phone-server').hidden = !r;
+  if (!online) { cur.hidden = true; form.hidden = true; say($('remote-msg'), 'Start hosting to set this up.'); $('remote-msg').hidden = false; return; }
+  if (!remoteBusy && $('remote-msg').textContent === 'Start hosting to set this up.') $('remote-msg').hidden = true;
+  if (r) {
+    $('remote-url').textContent = r.public_url;
+    $('phone-server-url').textContent = r.public_url;
+    $('remote-tls').textContent = r.tls_ends;
+    const [t, tc] = tunnelText(r);
+    say($('remote-tunnel'), t, tc);
+    if (r.public_url !== shownRemoteUrl) { shownRemoteUrl = r.public_url; $('remote-check-msg').hidden = true; hidePassword(); }
+  } else { shownRemoteUrl = null; }
+  cur.hidden = !r || editingRoute;
+  form.hidden = !!r && !editingRoute;
+  $('remote-cancel').hidden = !r;
+  if (!form.hidden) showRouteFields();
+}
+for (const radio of document.querySelectorAll('input[name="route"]')) radio.addEventListener('change', showRouteFields);
+$('tuns-user').addEventListener('input', tunsPreview);
+$('tuns-name').addEventListener('input', tunsPreview);
+$('remote-form').addEventListener('submit', async (ev) => {
+  ev.preventDefault();
+  const kind = routeKind();
+  const route = { kind };
+  let cloudflareToken = null;
+  if (kind === 'tuns') { route.user = $('tuns-user').value; route.name = $('tuns-name').value; }
+  if (kind === 'cloudflare') { route.hostname = $('cf-host').value; cloudflareToken = $('cf-token').value || null; }
+  if (kind === 'funnel') route.hostname = $('funnel-host').value;
+  if (kind === 'url') route.url = $('url-value').value;
+  remoteBusy = true; $('remote-save').disabled = true;
+  $('remote-msg').hidden = false; say($('remote-msg'), 'Starting the tunnel…');
+  try {
+    const st = await invoke('set_route', { route, cloudflareToken });
+    $('cf-token').value = '';
+    editingRoute = false;
+    say($('remote-msg'), 'Saved. Check it from outside once the tunnel is connected.', 'ok');
+    showRemote(st.remote || null, true);
+  } catch (e) { say($('remote-msg'), `Not saved: ${e}`, 'bad'); }
+  remoteBusy = false; $('remote-save').disabled = false;
+});
+$('remote-check').addEventListener('click', async (ev) => {
+  ev.target.disabled = true; const m = $('remote-check-msg'); m.hidden = false; say(m, 'Checking from outside…');
+  try {
+    const c = await invoke('check_route');
+    say(m, c.detail, c.reachable && c.subscribers_need_token ? 'ok' : 'bad');
+  } catch (e) { say(m, `Check failed: ${e}`, 'bad'); }
+  ev.target.disabled = false;
+});
+$('remote-change').addEventListener('click', () => { editingRoute = true; $('remote-msg').hidden = true; refreshHosting(); });
+$('remote-cancel').addEventListener('click', () => { editingRoute = false; $('remote-msg').hidden = true; refreshHosting(); });
+$('remote-clear').addEventListener('click', async (ev) => {
+  ev.target.disabled = true;
+  try {
+    const st = await invoke('clear_route');
+    $('remote-msg').hidden = false; say($('remote-msg'), 'Stopped. Set the phone’s ntfy back to a server it can reach.');
+    showRemote(st.remote || null, true);
+  } catch (e) { $('remote-msg').hidden = false; say($('remote-msg'), `Not stopped: ${e}`, 'bad'); }
+  ev.target.disabled = false;
+});
+function hidePassword() { $('phone-password').textContent = '••••••'; $('phone-password-show').textContent = 'Show'; }
+$('phone-password-show').addEventListener('click', async (ev) => {
+  if (ev.target.textContent === 'Hide') { hidePassword(); return; }
+  try {
+    const l = await invoke('phone_login');
+    if (l) { $('phone-password').textContent = l.password; ev.target.textContent = 'Hide'; }
+  } catch (e) { /* the status refresh explains a stopped supervisor */ }
+});
+
 let shownLink = null;
 let phoneLinkBusy = false;
 async function refreshPhoneLink() {

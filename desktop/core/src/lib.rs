@@ -6,6 +6,8 @@
 //! * [`portal`] is the Flatpak/XDG portal calls: start the supervisor, ask to run in the background
 //!   at login, choose a file.
 //! * [`phone_link`] keeps the relay's VAPID key and builds the link Collie IM scans.
+//! * [`remote`] is the optional public route to a second, token-guarded provider: tuns.sh, Cloudflare Tunnel,
+//!   Tailscale Funnel or a URL the user serves.
 //! * [`enrollment`] stages a chosen enrollment file as a private copy and hands it to CollieSocket.
 
 pub mod client;
@@ -15,5 +17,34 @@ pub mod paths;
 pub mod phone_link;
 pub mod portal;
 pub mod proto;
+pub mod remote;
 pub mod sidecar;
 pub mod supervisor;
+
+/// Write an executable `#!/bin/sh` script for a test, and return once it can be run.
+///
+/// Tests run in parallel threads: a thread that forks while this file is still open for writing hands the open file
+/// to its child, and running the script fails with "Text file busy" until that child has exec'd. So probe it first.
+#[cfg(test)]
+pub(crate) fn test_script(path: &std::path::Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\n[ -n \"$TEST_SCRIPT_PROBE\" ] && exit 0\n{body}\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for _ in 0..200 {
+        match std::process::Command::new(path)
+            .env("TEST_SCRIPT_PROBE", "1")
+            .status()
+        {
+            Ok(_) => return,
+            Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(std::time::Duration::from_millis(10))
+            }
+            Err(e) => panic!("cannot run {}: {e}", path.display()),
+        }
+    }
+    panic!("{} stayed busy", path.display());
+}

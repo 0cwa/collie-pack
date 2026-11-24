@@ -11,6 +11,7 @@ use pack_core::{
     phone_link::PhoneLink,
     portal,
     proto::{Request, Status},
+    remote::{Check, Route},
     supervisor,
 };
 use serde::Serialize;
@@ -88,6 +89,76 @@ fn start_hosting(app: tauri::State<App>) -> Result<(), String> {
 #[tauri::command]
 fn stop_hosting(app: tauri::State<App>) -> Result<(), String> {
     client::request(&app.dirs, &Request::Stop, Duration::from_secs(5)).map(|_| ())
+}
+
+/// Send a route request; the supervisor answers with its new status.
+fn route_request(app: &App, req: Request) -> Result<Status, String> {
+    let reply = client::request(&app.dirs, &req, Duration::from_secs(20))?;
+    match (reply.ok, reply.status) {
+        (true, Some(s)) => Ok(s),
+        _ => Err(reply
+            .error
+            .unwrap_or_else(|| "the supervisor did not answer".into())),
+    }
+}
+
+#[tauri::command]
+fn set_route(
+    app: tauri::State<App>,
+    route: Route,
+    cloudflare_token: Option<String>,
+) -> Result<Status, String> {
+    if let Route::Tuns { .. } = route {
+        app.dirs
+            .remote()
+            .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+    }
+    route_request(
+        &app,
+        Request::SetRoute {
+            route,
+            cloudflare_token,
+        },
+    )
+}
+
+#[tauri::command]
+fn clear_route(app: tauri::State<App>) -> Result<Status, String> {
+    route_request(&app, Request::ClearRoute)
+}
+
+#[tauri::command]
+fn check_route(app: tauri::State<App>) -> Result<Check, String> {
+    let reply = client::request(&app.dirs, &Request::CheckRoute, Duration::from_secs(40))?;
+    match (reply.ok, reply.detail) {
+        (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
+        _ => Err(reply.error.unwrap_or_else(|| "check failed".into())),
+    }
+}
+
+/// Pack's public SSH key, for the user to add to their pico.sh account (made on first request).
+#[tauri::command]
+fn tuns_ssh_key(app: tauri::State<App>) -> Result<String, String> {
+    app.dirs
+        .remote()
+        .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)
+}
+
+/// What the phone's ntfy app needs for the public provider: any user name, and the token as its password.
+#[derive(Serialize)]
+struct PhoneLogin {
+    user: &'static str,
+    password: String,
+}
+
+#[tauri::command]
+fn phone_login(app: tauri::State<App>) -> Option<PhoneLogin> {
+    let files = app.dirs.remote();
+    files.load()?;
+    Some(PhoneLogin {
+        user: "collie",
+        password: files.provider_token_value()?,
+    })
 }
 
 #[derive(Serialize)]
@@ -281,6 +352,11 @@ fn window() {
             background_status,
             request_background,
             get_phone_link,
+            set_route,
+            clear_route,
+            check_route,
+            tuns_ssh_key,
+            phone_login,
             import_enrollment
         ])
         .run(tauri::generate_context!())

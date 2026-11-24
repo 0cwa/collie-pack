@@ -9,9 +9,9 @@ cross-repository execution rules.
 | `collie-pack` | Tauri app, sidecar lifecycle, UnifiedPush setup, packaging and combined integration work |
 | `colliesocket` | Signal-facing sender, enrollment, server, encrypted-push contract and canonical fixtures |
 | `collie-whistle` | Push provider and its conformance tests |
-| `collieim-android` | Collie IM receiver, enrollment export, endpoint-control and health behavior |
+| `collieim-android` | Android app source, upstream merges and app-owned build/release workflows |
 | `collie-fetch` | Separate Android distributor; implementation has not started |
-| `collie-release-engineering` | Android signed tag-to-tag upgrade and release procedure |
+| `collie-release-engineering` | Native inputs, distribution feeds and shared release tooling |
 
 ## Cross-repository execution
 
@@ -23,20 +23,22 @@ cross-repository execution rules.
 - The provider and distributor treat push payloads as opaque bytes. Pack runs
   CollieSocket and Collie Whistle as independent sidecars; neither depends on
   Pack.
-- Release engineering owns signed tag-to-tag Android upgrades. The coordinator
-  records each dependency and the tested head in the relevant pull request.
+- Signal and Molly upgrades land as real upstream merges in app PRs, following
+  the [development cycle](https://github.com/0cwa/collie-release-engineering/blob/main/docs/DEVELOPMENT-CYCLE.md).
+  Record dependencies and the tested source in the relevant pull request.
 - Separate repositories with consumer pins meet current needs; no submodule,
   subtree or Radicle migration is needed. Do not add a shared working tree or a
   new multi-repository orchestration system.
 
 ## Pack sidecar pins
 
-The executable CollieSocket and Collie Whistle pins live in
-[`desktop/test/build-sidecars.sh`](../desktop/test/build-sidecars.sh), the one
-current build source. [`integration/colliesocket-source.json`](../integration/colliesocket-source.json)
-is an immutable historical source receipt with earlier commits; it is not a
-current shared input or sidecar pin. Its recorded bytes remain unchanged.
+The executable pins are owned by each build route:
 
-Pack, CollieSocket and Collie Whistle are separate repositories. Keep their
-source and contract files in the owning repository; Pack consumes pinned
-sidecar builds and reports combined integration results.
+- [Desktop sidecars](../desktop/test/build-sidecars.sh).
+- [Hosted sidecars](../hosted/build-sidecars.sh).
+
+The routes can select different revisions. Check the script for the route being
+built instead of copying pins into planning docs.
+[`integration/colliesocket-source.json`](../integration/colliesocket-source.json)
+is an immutable historical source receipt, not a current build input. Keep its
+recorded bytes unchanged.

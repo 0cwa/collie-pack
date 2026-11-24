@@ -3,7 +3,7 @@
 A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.collie.Pack`). It runs Collie Whistle (the push
 provider) and CollieSocket as sidecars, and points KUnifiedPush at the provider so KDE apps get UnifiedPush with no manual setup.
 
-The local provider reaches this computer only. A phone can opt into public ntfy or use an independently hosted HTTPS ntfy-compatible provider; the phone's distributor supplies the endpoint in its enrollment. Pack does not configure the phone or run an SSH tunnel. See [the spec](../docs/SPEC.md).
+The local provider reaches this computer only. A phone can opt into public ntfy, use an independently hosted HTTPS ntfy-compatible provider, or use [Reach from anywhere](#reach-from-anywhere) to publish a separate token-guarded provider on this computer; the phone's distributor supplies the endpoint in its enrollment. Pack does not configure the phone. See [the spec](../docs/SPEC.md).
 
 ## Connect a phone
 
@@ -30,7 +30,7 @@ Pack runs the tuns.sh and Cloudflare connections itself (`ssh` with tuns.sh's pu
 
 On the phone, set ntfy's default server to the address and add a user for it: user name `collie`, and the password Pack shows. Then scan the code and export the enrollment as usual, so the enrollment's endpoint uses the address. Pushes stay end-to-end encrypted on every route; the route only decides who can see connection metadata. **Stop using it** stops the second provider and the tunnel and deletes the Cloudflare token; the password and SSH key stay, so choosing a route again keeps the phone's login.
 
-Do not publish Pack's loopback provider directly. The provider's standalone implementation is HTTP-only, has no authentication unless a token is set, and holds its cache in memory, so a restart loses cached messages. A public deployment needs HTTPS, access and rate-limit controls appropriate to the deployment, and a reverse proxy that preserves streaming and WebSocket upgrades. Use **Reach from anywhere** instead, which publishes only the token-guarded second provider. After a restart, reconnect the distributor and test delivery; do not assume cached messages survived. This is separate from choosing public ntfy.
+Keep the local KDE loopback provider (`127.0.0.1:18080`) private: it is unauthenticated and HTTP-only. Use **Reach from anywhere** to publish only the token-guarded second provider (`127.0.0.1:18081`), or follow the [hosted guide](../hosted/README.md) for a standalone public server. Each provider's cache is in memory: after a restart, reconnect the distributor and test delivery rather than relying on cached messages. This is separate from choosing public ntfy.
 
 On upgrade, preserve Pack's data directory and the phone's distributor registration; check hosting and test push after restarting. Before uninstalling, use **Restore previous provider** if Pack saved your KDE settings, or change them in KDE System Settings. Stop hosting, disable desktop autostart, switch affected phone apps to another provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 
@@ -66,7 +66,7 @@ No `--filesystem`.
 - `core/` (`pack-core`): everything without a window: sidecar supervision, the socket protocol, KUnifiedPush client, portal calls, enrollment import. Unit and integration tests.
 - `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, no framework, no telemetry.
 - `flatpak/`: manifest (GNOME 49 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
-- `test/`: the container recipe and scripts that built and ran the proof (below).
+- `test/`: the container recipe, build scripts and isolated integration checks below.
 
 ## Build and test
 
@@ -75,11 +75,12 @@ cd desktop && cargo test -p pack-core          # needs dbus-daemon for the KUnif
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-The sidecar pins in `test/build-sidecars.sh` are Collie Whistle `27936cc6075ce5142165bff73c6f419af457c3bb`
-and CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`, the same as hosted. The provider pin includes the
-ordered-delivery fix from provider PR #6 and the optional subscriber token from provider PR #7. The Flatpak also
-bundles `cloudflared` 2026.10.7, pinned by its release digest. Desktop uses the same Socket revision as hosted, with its usual
-endpoint configuration. Collie Whistle is a private repository, so the Flatpak takes prebuilt binaries.
+[`test/build-sidecars.sh`](test/build-sidecars.sh) selects the desktop sidecar
+revisions. Collie Whistle is private, so the Flatpak takes prebuilt binaries.
+The Flatpak manifest ([`flatpak/dev.collie.Pack.yml`](flatpak/dev.collie.Pack.yml))
+also bundles `cloudflared` 2026.10.7, pinned by its release digest.
+Hosted builds select their revisions separately in
+[`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
 
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>
@@ -87,16 +88,6 @@ agent-heavy -- podman build -t localhost/collie-pack-app-test:1 test/container
 agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a container -> <scratch>/work/dev.collie.Pack.flatpak
 agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  # also checks exact provider byte delivery
 ```
-
-The earlier bundled headless proof used Collie Whistle `e6890310308d17bda77d420580a35f098c781f56`
-and CollieSocket `f1a729d2e6e93df70f1985354106fce2b18bbb37`. It covered local installation, lifecycle,
-legacy keyed v2 and keyed v3 imports, and receipt of the exact 4,096-byte synthetic Socket wake at the
-isolated KDE test app. [Pack PR #12](https://github.com/0cwa/collie-pack/pull/12)
-
-The refreshed pair passed the full bundled desktop proof on a fresh install. The installed
-sidecars matched both source-built hashes. The KDE test app received the exact 4,096-byte wake
-from the pinned Socket revision, and the GTK chooser imported both keyed versions.
-[Pack PR #22](https://github.com/0cwa/collie-pack/pull/22)
 
 `test/proof.sh` runs in a container with no network, its own session bus, Xvfb and openbox, and a throwaway `HOME`: nothing touches
 a real desktop, KUnifiedPush configuration, autostart entries or installed Flatpaks.

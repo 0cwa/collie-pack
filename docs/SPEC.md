@@ -123,9 +123,10 @@ supervisor keeps hosting after the window closes and can start at login through
 the Background portal. Phone enrollment uses public ntfy, an independently
 reachable HTTPS provider, or [Reach from anywhere](../desktop/README.md#reach-from-anywhere),
 which adds a token-guarded second provider on `127.0.0.1:18081` behind tuns.sh,
-Cloudflare Tunnel, Tailscale Funnel or an own HTTPS address (live tunnel,
-Flatpak bundle and phone acceptance remain unproven). Independent sidecars do
-not require an embeddable CollieSocket API.
+Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address. Live tunnel and
+phone acceptance remain unproven. Independent sidecars do not require an
+embeddable CollieSocket API.
+Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
 ## Current priorities
 

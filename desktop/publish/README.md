@@ -5,6 +5,43 @@ HTML is the preview and has no install download. CSS tokens are in
 `site/assets/site.css`. The logo and OFL-licensed Manrope and Sora files match
 the existing Collie distribution page.
 
+## Publish on GitHub Pages
+
+In **Settings → Pages**, choose **GitHub Actions** as the source. Set the
+repository Actions variable `PACK_SIGNING_FINGERPRINT` to the approved
+OpenPGP fingerprint. If the `github-pages` environment restricts deployments
+by ref, allow the release tags and `main`. GitHub requires an eligible plan
+to serve Pages from a private repository. Choose the public Pages URL before
+the first release and keep it stable for installed clients.
+
+Build the app with the pinned sidecars, then sign the exported OSTree app
+commit and repository summary with the same release key used for previous
+builds. Publish the exact Pack source and complete corresponding source for
+the shipped build, including both sidecars, at the URLs in the manifest.
+Use publicly accessible HTTPS links that accept an anonymous HEAD request.
+
+Attach these three assets to a draft GitHub release before publishing it as
+the latest stable release. The tag must point to the Pack commit used to build
+the app.
+
+- `collie-pack-flatpak-repo.tar.gz` containing the signed `repo/` root
+  (`tar -C /path/to/export-parent -czf collie-pack-flatpak-repo.tar.gz repo`).
+- `collie-pack-release.json` with the fields below. Set `release_id` to the
+  release tag and `repository_url` to the Pages URL followed by `/repo/`.
+- `collie-pack.gpg` with the exported public key.
+
+Publishing the release triggers **Publish Flatpak repository**, which reads
+the latest stable release, validates the assets, installs the signed app in an
+isolated Flatpak installation, and deploys the page and repository together.
+Run the workflow manually from `main` to publish an existing latest release
+or retry after a configuration change. If release publication is automated,
+use a GitHub App or another credential that emits workflow events.
+
+Install once from the page's `.flatpakref`. Updates use the same remote and
+app branch in Discover or with `flatpak update --user dev.collie.Pack`.
+Verify the first deployment by installing from the public URL, then verify
+the next release by updating that installation.
+
 ## Stage a release
 
 Use a fresh directory containing only the signed, static Flatpak export in
@@ -35,10 +72,10 @@ links must be publicly accessible and approved for distribution.
 
 The stage step checks the exported key, verifies the repository summary signature,
 and matches the advertised ref, commit and runtime using an isolated local
-Flatpak remote. It checks that the commit and its signature metadata are present.
-Release approval includes an install test from the signed export to verify the
-commit signature and installability, and a check that the public sources are
-complete. Run the stage step on a fresh export again if staging fails.
+Flatpak remote. It installs the signed app without pulling its runtime and
+checks the installed commit. Release approval includes checking that the
+public sources are complete. Run the stage step on a fresh export again if
+staging fails.
 
 The output has `index.html`, `assets/`, an adjacent `dev.collie.Pack.flatpakref`,
 the public key, `.nojekyll` and `repo/`. A static host can serve the whole tree or

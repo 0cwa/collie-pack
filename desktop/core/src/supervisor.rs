@@ -255,11 +255,12 @@ impl Supervisor {
                     Ok(r) => r,
                     Err(e) => return Reply::err(e),
                 };
+                // Keep the saved route and the running sidecars in the same critical section.
+                let mut run = self.remote.lock().unwrap();
                 let files = self.dirs.remote();
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref()) {
                     return Reply::err(e);
                 }
-                let mut run = self.remote.lock().unwrap();
                 // Stop the old tunnel before the new one takes the port.
                 *run = None;
                 match start_remote(&self.dirs, &self.bins, &self.settings, route) {
@@ -274,10 +275,12 @@ impl Supervisor {
                 }
             }
             Request::ClearRoute => {
-                *self.remote.lock().unwrap() = None;
+                let mut run = self.remote.lock().unwrap();
+                *run = None;
                 if let Err(e) = self.dirs.remote().clear() {
                     return Reply::err(e);
                 }
+                drop(run);
                 Reply {
                     ok: true,
                     status: Some(self.status()),

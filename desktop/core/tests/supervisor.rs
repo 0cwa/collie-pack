@@ -10,6 +10,7 @@ use std::{
     fs,
     os::unix::fs::PermissionsExt,
     path::Path,
+    sync::Barrier,
     thread,
     time::{Duration, Instant},
 };
@@ -202,6 +203,40 @@ fn supervises_restarts_imports_and_stops() {
     assert!(r.ok && r.status.unwrap().remote.is_none());
     assert!(unsafe { libc::kill(tunnel_pid as i32, 0) } != 0);
     assert!(!dirs.remote().cloudflare_token().exists());
+
+    // Saving a route while clearing the previous one must leave matching live and saved settings.
+    for _ in 0..4 {
+        assert!(set(Some("cf-secret")).ok);
+        let start = Barrier::new(2);
+        thread::scope(|scope| {
+            let clear = scope.spawn(|| {
+                start.wait();
+                client::request(&dirs, &Request::ClearRoute, Duration::from_secs(10))
+                    .unwrap()
+                    .ok
+            });
+            start.wait();
+            let reply = client::request(
+                &dirs,
+                &Request::SetRoute {
+                    route: Route::Url {
+                        url: "https://another.example.org".into(),
+                    },
+                    cloudflare_token: None,
+                },
+                Duration::from_secs(10),
+            )
+            .unwrap();
+            assert!(reply.ok, "{:?}", reply.error);
+            assert!(clear.join().unwrap());
+        });
+        assert_eq!(
+            client::status(&dirs).unwrap().remote.map(|r| r.route),
+            dirs.remote().load(),
+            "the live route and the route restored after restart must agree"
+        );
+    }
+
     // Set again: it must come back after a restart of the supervisor.
     assert!(set(Some("cf-secret")).ok);
 

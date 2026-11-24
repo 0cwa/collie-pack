@@ -1,0 +1,70 @@
+name: Publish Flatpak repository
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: flatpak-pages
+  cancel-in-progress: false
+
+jobs:
+  stage:
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Install Flatpak and GnuPG
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak gnupg
+      - name: Download the latest stable release inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          [[ "$tag" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]{1,127}$ ]]
+          commit=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits" \
+            -f sha="refs/tags/$tag" -F per_page=1 --jq '.[0].sha')
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/release" \
+            --pattern collie-pack-flatpak-repo.tar.gz \
+            --pattern collie-pack-release.json \
+            --pattern collie-pack.gpg
+          printf 'PACK_RELEASE_TAG=%s\nPACK_SOURCE_COMMIT=%s\n' "$tag" "$commit" >> "$GITHUB_ENV"
+      - name: Verify and stage the signed repository
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          PACK_SIGNING_FINGERPRINT: ${{ vars.PACK_SIGNING_FINGERPRINT }}
+        run: |
+          python3 desktop/publish/pages.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/site" \
+            --tag "$PACK_RELEASE_TAG" --source-commit "$PACK_SOURCE_COMMIT" \
+            --pages-url "$PAGES_URL" --signing-fingerprint "$PACK_SIGNING_FINGERPRINT"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+
+  deploy:
+    needs: stage
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

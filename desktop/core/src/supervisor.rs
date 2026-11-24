@@ -136,7 +136,7 @@ impl Supervisor {
                 if !inside {
                     return Reply::err("the enrollment file must be a staged copy");
                 }
-                let r = enrollment::import(
+                let (r, cleanup_warning) = enrollment::import(
                     &self.bins.colliesocket,
                     &self.dirs.colliesocket_config(),
                     &copy,
@@ -145,17 +145,24 @@ impl Supervisor {
                 match r {
                     Ok(detail) => {
                         if let Err(e) = fs::write(self.dirs.enrolled_flag(), b"") {
-                            return Reply::err(format!("imported, but cannot record it: {e}"));
+                            return Reply {
+                                cleanup_warning,
+                                ..Reply::err(format!("imported, but cannot record it: {e}"))
+                            };
                         }
                         self.colliesocket.start();
                         Reply {
                             ok: true,
                             detail: Some(detail),
                             status: Some(self.status()),
+                            cleanup_warning,
                             ..Default::default()
                         }
                     }
-                    Err(e) => Reply::err(e),
+                    Err(e) => Reply {
+                        cleanup_warning,
+                        ..Reply::err(e)
+                    },
                 }
             }
         }

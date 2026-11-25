@@ -1,245 +1,501 @@
 'use strict';
-const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
+
+const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
 const $ = (id) => document.getElementById(id);
-const say = (el, text, cls) => { el.textContent = text; el.className = cls || ''; };
+const say = (el, value, cls = '') => {
+  if (el.textContent !== value) el.textContent = value;
+  if (el.className !== cls) el.className = cls;
+};
+const feedback = (id, value, cls) => {
+  say($(id), value, cls);
+  $(id).hidden = !value;
+};
+const views = ['hosting', 'remote', 'enroll', 'kup'];
+let view;
+function showView(focus) {
+  const requested = location.hash.slice(1);
+  view = views.includes(requested) ? requested : 'hosting';
+  for (const id of views) $(id).hidden = id !== view;
+  for (const link of document.querySelectorAll('nav a')) {
+    if (link.hash === '#' + view) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+  if (view !== 'remote') hidePassword();
+  if (focus) $(view + '-title').focus();
+}
+window.addEventListener('hashchange', () => showView(true));
+for (const link of document.querySelectorAll('nav a')) {
+  link.addEventListener('click', (event) => {
+    if (link.hash === location.hash) {
+      event.preventDefault();
+      showView(true);
+    }
+  });
+}
 
 function sidecarText(s) {
-  if (!s) return ['not available', 'bad'];
-  if (s.state === 'not-enrolled') return ['Waiting for phone setup', ''];
-  if (s.state === 'running') {
-    return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
+  if (!s || s.state === 'stopped') return ['Stopped', ''];
+  if (s.state === 'not-enrolled') return ['Waiting for device', ''];
+  if (s.state === 'running') return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
+  return s.last_exit ? ['Restarting…', 'bad'] : ['Starting…', ''];
+}
+
+function modeText(device) {
+  switch (device.mode) {
+    case 'legacy_unkeyed': return 'Legacy Unkeyed';
+    case 'encrypted_v3':
+      return device.has_control_key ? 'Encrypted v3 · RFC 8291 + Signal updates' : 'Encrypted v3 · RFC 8291';
+    case 'encrypted_v2': return 'Encrypted v2 · RFC 8291';
+    case 'encrypted_v1': return 'Encrypted v1 · RFC 8291';
+    default: return 'Mode unverified';
   }
-  if (s.state === 'restarting') return ['Restarting…', 'bad'];
-  return ['Stopped', ''];
+}
+
+let lastDevices;
+function showDevices(st) {
+  const devices = st?.devices || [];
+  const list = $('devices-list');
+  const empty = $('devices-empty');
+  empty.hidden = devices.length > 0;
+  const text = !st ? 'Start background services to read enrollments.'
+    : st.devices_verified ? 'No devices enrolled.'
+    : 'This relay cannot verify its enrollments yet.';
+  say(empty, text);
+  list.hidden = devices.length === 0;
+  const active = devices.filter(d => d.active === true || d.active == null);
+  const modes = [...new Set(active.map(modeText))];
+  $('relay-mode').hidden = modes.length === 0;
+  $('relay-mode').textContent = modes.length > 1 ? 'Mixed enrollment modes' : modes[0] || '';
+  const key = JSON.stringify(devices);
+  if (key === lastDevices) return;
+  lastDevices = key;
+  const endpoints = $('relay-endpoints');
+  const origins = [...new Set(active.map(d => d.endpoint_origin || 'Endpoint origin unverified'))];
+  endpoints.replaceChildren();
+  endpoints.hidden = origins.length === 0;
+  for (const origin of origins) {
+    const item = document.createElement('li');
+    item.textContent = origin;
+    endpoints.append(item);
+  }
+  list.replaceChildren();
+  for (const device of devices) {
+    const item = document.createElement('li');
+    const title = document.createElement('strong');
+    title.textContent = device.device_id == null ? 'Imported enrollment' : `Device ${device.device_id}`;
+    const badge = document.createElement('span');
+    badge.className = 'badge';
+    badge.textContent = modeText(device);
+    const endpoint = document.createElement('p');
+    const activity = device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Activity unverified';
+    endpoint.textContent = `${activity} · ${device.endpoint_origin || 'Endpoint origin unverified'}`;
+    item.append(title, badge, endpoint);
+    if (device.account_id) {
+      const account = document.createElement('p');
+      account.className = 'note';
+      account.textContent = `Account ${device.account_id}`;
+      item.append(account);
+    }
+    list.append(item);
+  }
+}
+
+let hosting;
+let hostingBusy = false;
+let hostingPoll = false;
+
+function showHosting(st) {
+  hosting = st;
+  const remote = st?.remote;
+  const local = st?.local_provider_enabled;
+  say($('colliesocket'), ...sidecarText(st?.colliesocket));
+  say($('whistle'), local ? sidecarText(st.whistle)[0] : 'Off');
+  const whistleStatuses = [];
+  if (remote) whistleStatuses.push(`Public on :18081${remote.provider.responding ? '' : ` · ${sidecarText(remote.provider)[0]}`}`);
+  if (local) whistleStatuses.push(`Local KDE on :18080${st.whistle.responding ? '' : ` · ${sidecarText(st.whistle)[0]}`}`);
+  say($('whistle-summary'), whistleStatuses.join(' / ') || 'Off');
+
+  const provider = {
+    this_computer: 'This computer',
+    external: 'External provider',
+    different_origin: 'Endpoint differs',
+    public_unavailable: 'Public server starting or unavailable',
+    no_active_device: 'Waiting for device',
+    unverified: 'Endpoint unverified'
+  };
+  $('provider-route').textContent = st ? provider[st.phone_provider] || 'Endpoint unverified' : 'Supervisor stopped';
+  const policyNote = remote?.endpoint_policy === 'allow_external'
+    ? 'The relay permits external providers subject to its configuration.'
+    : 'The current relay policy blocks sends to the other origin. Reconfigure ntfy and update the enrollment, or explicitly allow external providers.';
+  let warning = '';
+  if (remote && st.phone_provider === 'different_origin') {
+    warning = `An active device uses an endpoint outside ${remote.public_url}. ${policyNote}`;
+  } else if (remote && st.phone_provider === 'unverified' && st.enrolled) {
+    warning = `Pack cannot verify whether the enrolled endpoint matches ${remote.public_url}.`;
+  }
+  $('provider-warning').textContent = warning;
+  $('provider-warning').hidden = !warning;
+
+  const customize = (id, visible, label) => {
+    $(id).hidden = !visible;
+    $(id).textContent = label;
+  };
+  customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Enable relay');
+  customize('local-toggle', !!st, local ? 'Turn off local provider' : 'Turn on local provider');
+  customize('start-stop', true, st ? 'Stop background services' : 'Start background services');
+  $('background-state').textContent = st ? 'Hosting continues when you close this window.' : 'Background services are stopped.';
+  showDevices(st);
+  showRemote(remote, !!st);
+  showEnrollmentSetup(st);
+  updateKupControls();
 }
 
 async function refreshHosting() {
-  const startStop = $('start-stop');
+  if (hostingBusy || hostingPoll) return;
+  hostingPoll = true;
   try {
     const st = await invoke('supervisor_status');
-    const [w, wc] = sidecarText(st.whistle);
-    say($('whistle'), w, wc);
-    const [c, cc] = sidecarText(st.colliesocket);
-    say($('colliesocket'), c, cc);
-    startStop.textContent = 'Stop hosting';
-    startStop.dataset.action = 'stop';
-    showRemote(st.remote || null, true);
-    $('provider-route').textContent = st.remote ? `This computer, via ${new URL(st.remote.public_url).host}` : 'Chosen on your phone';
-  } catch (e) {
-    say($('whistle'), 'not running', 'bad');
-    say($('colliesocket'), 'not running', '');
-    startStop.textContent = 'Start hosting';
-    startStop.dataset.action = 'start';
-    showRemote(null, false);
-  }
-  startStop.hidden = false;
+    if (!hostingBusy) showHosting(st);
+  } catch {
+    if (!hostingBusy) showHosting(null);
+  } finally { hostingPoll = false; }
 }
 
+async function hostAction(button, message, command, args) {
+  if (hostingBusy) return;
+  hostingBusy = true;
+  button.disabled = true;
+  feedback(message, '');
+  try {
+    const st = await invoke(command, args);
+    if (st) showHosting(st);
+  } catch (error) {
+    feedback(message, String(error), 'bad');
+  } finally {
+    button.disabled = false;
+    hostingBusy = false;
+    refreshHosting();
+  }
+}
+$('relay-toggle').addEventListener('click', ({ currentTarget }) => {
+  if (hosting) hostAction(currentTarget, 'services-message', 'set_relay', { enabled: !hosting.relay_enabled });
+});
+$('local-toggle').addEventListener('click', ({ currentTarget }) => {
+  if (hosting) hostAction(currentTarget, 'kup-message', 'set_local_provider', { enabled: !hosting.local_provider_enabled });
+});
+$('start-stop').addEventListener('click', ({ currentTarget }) => {
+  hostAction(currentTarget, 'kup-message', hosting ? 'stop_hosting' : 'start_hosting');
+});
+
+let kup;
 let kupBusy = false;
-function showKup(k) {
-  const text = $('kup-text'), set = $('kup-set'), restore = $('kup-restore'), confirm = $('kup-confirm');
-  confirm.hidden = !k.needs_confirmation;
-  set.hidden = k.state === 'ours';
-  set.disabled = kupBusy || k.state === 'not_running';
-  restore.hidden = !k.can_restore;
-  restore.disabled = kupBusy || k.state === 'not_running';
-  switch (k.state) {
-    case 'ours':
-      say(text, k.can_restore ? 'KDE uses Collie Pack.' : 'KDE uses Collie Pack. Change it in System Settings.', 'ok');
-      break;
-    case 'unset': say(text, 'No KDE push provider is set.'); break;
-    case 'other': say(text, `Current provider: ${k.provider}`); break;
-    case 'not_running':
-      say(text, 'Enable Push notifications in KDE System Settings.', 'bad'); break;
-    default: say(text, 'KDE push status is unavailable.', 'bad');
-  }
+let kupPoll = false;
+function providerText(details) {
+  if (!details?.provider) return 'No provider selected';
+  const auth = `auth: ${details.auth_method || 'unknown'}`;
+  return `${details.provider} (${details.url ? details.url + ', ' : ''}${auth})`;
 }
-
+function updateKupControls() {
+  $('kup-local-warning').hidden = kup?.state !== 'ours' || !!hosting?.local_provider_enabled;
+}
+function showKup(k) {
+  kup = k;
+  const unavailable = k.state === 'not_running' || k.state === 'error';
+  const text = k.state === 'not_running' ? 'Enable Push notifications in KDE System Settings.'
+    : k.state === 'error' ? 'KDE provider status unavailable.'
+    : providerText(k.current);
+  say($('kup-text'), text, unavailable ? 'bad' : '');
+  $('kup-switch').hidden = unavailable || k.state === 'ours' || !!k.saved;
+  $('kup-set').textContent = `Switch from ${k.current?.url || k.current?.provider || 'no provider'} to http://127.0.0.1:18080`;
+  $('kup-restore').hidden = !k.saved;
+  $('kup-restore').disabled = unavailable || kupBusy;
+  $('kup-saved').hidden = !k.saved;
+  $('kup-saved').textContent = k.saved ? `Saved provider — ${providerText(k.saved)}` : '';
+  $('kup-restore').textContent = k.saved?.url ? `Restore ${k.saved.url}` : 'Restore previous provider';
+  updateKupControls();
+}
 async function refreshKup() {
-  if (kupBusy || !$('kup-confirm').hidden) return;
+  if (kupBusy || kupPoll || view !== 'kup') return;
+  kupPoll = true;
   try {
     const status = await invoke('kup_status');
-    if (!kupBusy && $('kup-confirm').hidden) showKup(status);
-  } catch (e) { if (!kupBusy && $('kup-confirm').hidden) showKup({ state: 'error' }); }
+    if (!kupBusy) {
+      showKup(status);
+      if (status.message) feedback('kup-message', status.message, 'bad');
+    }
+  } catch {
+    if (!kupBusy) showKup({ state: 'error' });
+  } finally { kupPoll = false; }
 }
-
 async function changeKup(command, args) {
   if (kupBusy) return;
   kupBusy = true;
-  const message = $('kup-message');
-  message.hidden = true;
-  const buttons = ['kup-set', 'kup-restore', 'kup-replace', 'kup-keep'].map($);
-  buttons.forEach(button => { button.disabled = true; });
-  let result;
-  try { result = await invoke(command, args); }
-  catch (e) { result = { state: 'error', message: String(e) }; }
-  finally {
+  feedback('kup-message', '');
+  $('kup-set').disabled = $('kup-restore').disabled = $('local-toggle').disabled = true;
+  try {
+    const result = await invoke(command, args);
+    showKup(result);
+    if (result.message) feedback('kup-message', result.message, 'bad');
+    else if (result.state === 'not_running') feedback('kup-message', 'KDE Push notifications are unavailable.', 'bad');
+    else feedback('kup-message', command === 'kup_restore' ? 'Previous provider restored.' : 'KDE switched to Pack.', 'ok');
+  } catch (e) {
+    feedback('kup-message', String(e), 'bad');
+  } finally {
     kupBusy = false;
-    buttons.forEach(button => { button.disabled = false; });
-  }
-  showKup(result);
-  if (result.needs_confirmation) $('kup-replace').focus();
-  if (result.message || (command === 'kup_restore' && result.state !== 'not_running')) {
-    say(message, result.message || 'Previous provider restored.', result.message ? 'bad' : 'ok');
-    message.hidden = false;
+    $('kup-set').disabled = $('local-toggle').disabled = false;
+    if (kup) showKup(kup);
+    refreshHosting();
   }
 }
+$('kup-set').addEventListener('click', () => changeKup('kup_apply', { revision: kup.revision }));
+$('kup-restore').addEventListener('click', () => changeKup('kup_restore'));
 
 async function refreshBackground() {
-  const b = await invoke('background_status');
-  let t;
-  if (b.error) t = `Could not ask the desktop: ${b.error}`;
-  else if (b.result && b.result.autostart) t = 'Hosting starts when you log in.';
-  else if (b.result) t = 'Start at login is off.';
-  else if (b.asked) t = 'Start at login status is unknown.';
-  else t = 'Asking the desktop...';
-  say($('bg-text'), t, b.result && b.result.autostart ? 'ok' : '');
+  if (view !== 'kup') return;
+  try {
+    const b = await invoke('background_status');
+    if (b.error) say($('bg-text'), `Could not ask the desktop: ${b.error}`, 'bad');
+    else if (b.result?.autostart) say($('bg-text'), 'Pack starts when you log in.', 'ok');
+    else if (b.result) say($('bg-text'), 'Start at login is off.');
+    else say($('bg-text'), 'Start at login status is unknown.');
+  } catch { say($('bg-text'), 'Desktop settings unavailable.', 'bad'); }
 }
-
-$('kup-set').addEventListener('click', () => changeKup('kup_apply', { confirmed: false }));
-$('kup-replace').addEventListener('click', () => changeKup('kup_apply', { confirmed: true }));
-$('kup-restore').addEventListener('click', () => changeKup('kup_restore'));
-$('kup-keep').addEventListener('click', () => { $('kup-confirm').hidden = true; $('kup-set').focus(); refreshKup(); });
-$('start-stop').addEventListener('click', async (ev) => {
-  ev.target.disabled = true;
-  try { await invoke(ev.target.dataset.action === 'stop' ? 'stop_hosting' : 'start_hosting'); } catch (e) { say($('whistle'), String(e), 'bad'); }
-  ev.target.disabled = false; refreshHosting();
+$('bg-ask').addEventListener('click', async ({ currentTarget }) => {
+  currentTarget.disabled = true;
+  say($('bg-text'), 'Asking the desktop…');
+  try { await invoke('request_background'); }
+  catch { /* Refresh the desktop's reported result. */ }
+  finally {
+    currentTarget.disabled = false;
+    refreshBackground();
+  }
 });
-// Reach from anywhere: the public route, its tunnel, and what the phone's ntfy app needs.
-let editingRoute = false, remoteBusy = false, shownRemoteUrl = null;
-const routeKind = () => document.querySelector('input[name="route"]:checked').value;
-function showRouteFields() {
-  for (const d of document.querySelectorAll('[data-route]')) d.hidden = d.dataset.route !== routeKind();
-  if (routeKind() === 'tuns') loadTunsKey();
-  tunsPreview();
-}
+
+let editingRoute = false;
+let shownRemoteUrl = null;
 let tunsKeyLoaded = false;
-async function loadTunsKey() {
-  if (tunsKeyLoaded) return;
-  try { $('tuns-key').textContent = await invoke('tuns_ssh_key'); tunsKeyLoaded = true; }
-  catch (e) { $('tuns-key').textContent = `No key yet: ${e}`; }
-}
+let tunsKeyLoading = false;
+const routeKind = () => document.querySelector('input[name="route"]:checked')?.value;
 function tunsPreview() {
-  const u = $('tuns-user').value.trim().toLowerCase() || 'user', n = $('tuns-name').value.trim().toLowerCase() || 'collie';
+  const u = $('tuns-user').value.trim().toLowerCase() || 'user';
+  const n = $('tuns-name').value.trim().toLowerCase() || 'collie';
   $('tuns-preview').textContent = `https://${u}-${n}.tuns.sh`;
 }
+async function loadTunsKey() {
+  if (tunsKeyLoaded || tunsKeyLoading) return;
+  tunsKeyLoading = true;
+  try {
+    $('tuns-key').textContent = await invoke('tuns_ssh_key');
+    tunsKeyLoaded = true;
+  } catch (e) { $('tuns-key').textContent = `Could not load the SSH key: ${e}`; }
+  finally { tunsKeyLoading = false; }
+}
+function showRouteFields() {
+  const kind = routeKind();
+  for (const panel of document.querySelectorAll('[data-route]')) panel.hidden = panel.dataset.route !== kind;
+  $('route-policy').hidden = !kind;
+  $('remote-save').disabled = !kind;
+  tunsPreview();
+  if (kind === 'tuns') loadTunsKey();
+}
 function tunnelText(r) {
-  if (!r.tunnel) return r.route.kind === 'funnel' ? ['Run by Tailscale on this computer', ''] : ['Run by your server', ''];
-  if (r.tunnel.state === 'running') return ['Connected', 'ok'];
-  if (r.tunnel.state === 'restarting') return [r.tunnel.last_exit ? `Reconnecting (last exit: ${r.tunnel.last_exit})` : 'Reconnecting…', 'bad'];
-  return ['Stopped', ''];
+  if (!r.tunnel) return r.route.kind === 'funnel' ? ['Managed by Tailscale on this computer', ''] : ['Managed outside Pack', ''];
+  if (r.tunnel.state === 'running') return ['Process running · check reachability below', ''];
+  return r.tunnel.last_exit ? [`Reconnecting · ${r.tunnel.last_exit}`, 'bad'] : ['Starting…', ''];
 }
 function showRemote(r, online) {
-  const cur = $('remote-current'), form = $('remote-form');
-  $('phone-server').hidden = !r;
-  if (!online) { cur.hidden = true; form.hidden = true; say($('remote-msg'), 'Start hosting to set this up.'); $('remote-msg').hidden = false; return; }
-  if (!remoteBusy && $('remote-msg').textContent === 'Start hosting to set this up.') $('remote-msg').hidden = true;
+  const changed = r?.public_url !== shownRemoteUrl;
+  if (changed) {
+    shownRemoteUrl = r?.public_url;
+    feedback('remote-check-msg', '');
+    hidePassword();
+  }
   if (r) {
     $('remote-url').textContent = r.public_url;
-    $('phone-server-url').textContent = r.public_url;
     $('remote-tls').textContent = r.tls_ends;
-    const [t, tc] = tunnelText(r);
-    say($('remote-tunnel'), t, tc);
-    if (r.public_url !== shownRemoteUrl) { shownRemoteUrl = r.public_url; $('remote-check-msg').hidden = true; hidePassword(); }
-  } else { shownRemoteUrl = null; }
-  cur.hidden = !r || editingRoute;
-  form.hidden = !!r && !editingRoute;
+    $('remote-policy').textContent = r.endpoint_policy === 'allow_external' ? 'External providers allowed by relay configuration' : 'This origin only · up=1 required';
+    say($('remote-provider'), ...sidecarText(r.provider));
+    say($('remote-tunnel'), ...tunnelText(r));
+  }
+  $('remote-current').hidden = !r || editingRoute;
+  $('remote-form').hidden = !online || (!!r && !editingRoute);
   $('remote-cancel').hidden = !r;
-  if (!form.hidden) showRouteFields();
+  $('remote-save').textContent = r ? 'Save public server settings' : 'Enable public server';
+  if (!online) feedback('remote-msg', 'Start background services in Desktop Push & System to configure public access.');
+  if (online && $('remote-msg').textContent.startsWith('Start background services')) feedback('remote-msg', '');
 }
 for (const radio of document.querySelectorAll('input[name="route"]')) radio.addEventListener('change', showRouteFields);
 $('tuns-user').addEventListener('input', tunsPreview);
 $('tuns-name').addEventListener('input', tunsPreview);
-$('remote-form').addEventListener('submit', async (ev) => {
-  ev.preventDefault();
+$('remote-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (hostingBusy) return;
   const kind = routeKind();
+  if (!kind) return;
   const route = { kind };
   let cloudflareToken = null;
   if (kind === 'tuns') { route.user = $('tuns-user').value; route.name = $('tuns-name').value; }
   if (kind === 'cloudflare') { route.hostname = $('cf-host').value; cloudflareToken = $('cf-token').value || null; }
   if (kind === 'funnel') route.hostname = $('funnel-host').value;
   if (kind === 'url') route.url = $('url-value').value;
-  remoteBusy = true; $('remote-save').disabled = true;
-  $('remote-msg').hidden = false; say($('remote-msg'), 'Starting the tunnel…');
+  const endpointPolicy = $('allow-external').checked ? 'allow_external' : 'self_hosted_only';
+  hostingBusy = true;
+  $('remote-save').disabled = true;
+  feedback('remote-msg', 'Saving public access settings…');
   try {
-    const st = await invoke('set_route', { route, cloudflareToken });
+    const st = await invoke('set_route', { route, cloudflareToken, endpointPolicy });
     $('cf-token').value = '';
     editingRoute = false;
-    say($('remote-msg'), 'Saved. Check it from outside once the tunnel is connected.', 'ok');
-    showRemote(st.remote || null, true);
-  } catch (e) { say($('remote-msg'), `Not saved: ${e}`, 'bad'); }
-  remoteBusy = false; $('remote-save').disabled = false;
+    showHosting(st);
+    feedback('remote-msg', 'Public server enabled. Check it from outside before configuring your phone.', 'ok');
+  } catch (e) { feedback('remote-msg', `Could not save settings: ${e}`, 'bad'); }
+  finally {
+    hostingBusy = false;
+    $('remote-save').disabled = false;
+    refreshHosting();
+  }
 });
-$('remote-check').addEventListener('click', async (ev) => {
-  ev.target.disabled = true; const m = $('remote-check-msg'); m.hidden = false; say(m, 'Checking from outside…');
+$('remote-check').addEventListener('click', async ({ currentTarget }) => {
+  currentTarget.disabled = true;
+  const url = shownRemoteUrl;
+  feedback('remote-check-msg', 'Checking from outside…');
   try {
-    const c = await invoke('check_route');
-    say(m, c.detail, c.reachable && c.subscribers_need_token ? 'ok' : 'bad');
-  } catch (e) { say(m, `Check failed: ${e}`, 'bad'); }
-  ev.target.disabled = false;
+    const check = await invoke('check_route');
+    if (url === shownRemoteUrl) feedback('remote-check-msg', check.detail, check.reachable && check.subscribers_need_token ? 'ok' : 'bad');
+  } catch (e) {
+    if (url === shownRemoteUrl) feedback('remote-check-msg', `Check failed: ${e}`, 'bad');
+  } finally { currentTarget.disabled = false; }
 });
-$('remote-change').addEventListener('click', () => { editingRoute = true; $('remote-msg').hidden = true; refreshHosting(); });
-$('remote-cancel').addEventListener('click', () => { editingRoute = false; $('remote-msg').hidden = true; refreshHosting(); });
-$('remote-clear').addEventListener('click', async (ev) => {
-  ev.target.disabled = true;
-  try {
-    const st = await invoke('clear_route');
-    $('remote-msg').hidden = false; say($('remote-msg'), 'Stopped. Set the phone’s ntfy back to a server it can reach.');
-    showRemote(st.remote || null, true);
-  } catch (e) { $('remote-msg').hidden = false; say($('remote-msg'), `Not stopped: ${e}`, 'bad'); }
-  ev.target.disabled = false;
+$('remote-change').addEventListener('click', () => {
+  const config = hosting?.remote;
+  if (!config) return;
+  const route = config.route;
+  document.querySelector(`input[name="route"][value="${route.kind}"]`).checked = true;
+  $('allow-external').checked = config.endpoint_policy === 'allow_external';
+  if (route.kind === 'tuns') { $('tuns-user').value = route.user; $('tuns-name').value = route.name; }
+  if (route.kind === 'cloudflare') $('cf-host').value = route.hostname;
+  if (route.kind === 'funnel') $('funnel-host').value = route.hostname;
+  if (route.kind === 'url') $('url-value').value = route.url;
+  editingRoute = true;
+  hidePassword();
+  feedback('remote-msg', '');
+  showRemote(config, true);
+  showRouteFields();
+  document.querySelector('input[name="route"]:checked').focus();
 });
-function hidePassword() { $('phone-password').textContent = '••••••'; $('phone-password-show').textContent = 'Show'; }
-$('phone-password-show').addEventListener('click', async (ev) => {
-  if (ev.target.textContent === 'Hide') { hidePassword(); return; }
-  try {
-    const l = await invoke('phone_login');
-    if (l) { $('phone-password').textContent = l.password; ev.target.textContent = 'Hide'; }
-  } catch (e) { /* the status refresh explains a stopped supervisor */ }
+$('remote-cancel').addEventListener('click', () => {
+  editingRoute = false;
+  $('cf-token').value = '';
+  feedback('remote-msg', '');
+  showRemote(hosting?.remote, !!hosting);
+  $('remote-change').focus();
+});
+$('remote-clear').addEventListener('click', async ({ currentTarget }) => {
+  await hostAction(currentTarget, 'remote-msg', 'clear_route');
+  if (hosting && !hosting.remote) {
+    $('allow-external').checked = false;
+    feedback('remote-msg', 'Public server is off. Configure ntfy with a reachable server if your phone was using it.');
+  }
 });
 
-let shownLink = null;
-let phoneLinkBusy = false;
-async function refreshPhoneLink() {
-  if (phoneLinkBusy) return;
-  phoneLinkBusy = true;
-  let l;
-  try { l = await invoke('get_phone_link'); }
-  catch (e) { l = null; say($('link-msg'), `Could not show the linking code: ${e}`, 'bad'); }
-  finally { phoneLinkBusy = false; }
-  $('link-box').hidden = !l;
-  $('link-msg').hidden = !!l;
-  if (!l || l.link === shownLink) return;
-  shownLink = l.link;
-  const svg = $('link-qr'), q = 4; // quiet zone, in modules
-  svg.setAttribute('viewBox', `${-q} ${-q} ${l.size + 2 * q} ${l.size + 2 * q}`);
-  svg.replaceChildren();
-  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-  path.setAttribute('d', l.path);
-  path.setAttribute('fill', '#000');
-  svg.append(path);
-  $('link-text').textContent = l.link;
+let passwordRequest = 0;
+function hidePassword() {
+  passwordRequest++;
+  $('phone-password').textContent = '••••••';
+  $('phone-password-show').textContent = 'Show';
+  $('phone-password-show').setAttribute('aria-label', 'Show subscriber password');
 }
+$('phone-password-show').addEventListener('click', async ({ currentTarget }) => {
+  if (currentTarget.textContent === 'Hide') { hidePassword(); return; }
+  const request = ++passwordRequest;
+  try {
+    const login = await invoke('phone_login');
+    if (login && request === passwordRequest && view === 'remote') {
+      $('phone-password').textContent = login.password;
+      currentTarget.textContent = 'Hide';
+      currentTarget.setAttribute('aria-label', 'Hide subscriber password');
+    }
+  } catch (e) { feedback('remote-msg', `Could not read the subscriber password: ${e}`, 'bad'); }
+});
+
+let setupRoute;
+let shownLink;
+let phoneLinkBusy = false;
 let importingEnrollment = false;
-$('enroll-consent').addEventListener('change', (ev) => { $('enroll-import').disabled = importingEnrollment || !ev.target.checked; });
-$('enroll-import').addEventListener('click', async (ev) => {
-  importingEnrollment = true; ev.target.disabled = true;
-  $('enroll-msg').hidden = false; say($('enroll-msg'), 'Choose the enrollment file…');
+function updateEnrollmentSteps() {
+  const configured = $('distributor-ready').checked && !!hosting;
+  $('enroll-link-step').hidden = !configured;
+  $('enroll-import-step').hidden = !configured;
+  $('enroll-import').disabled = importingEnrollment || !configured || !shownLink || !$('enroll-consent').checked;
+  if (configured && view === 'enroll') refreshPhoneLink();
+}
+function showEnrollmentSetup(st) {
+  const remote = st?.remote;
+  const key = JSON.stringify([!!st, remote?.public_url, remote?.endpoint_policy]);
+  if (setupRoute !== key) {
+    setupRoute = key;
+    $('distributor-ready').checked = false;
+    $('enroll-consent').checked = false;
+  }
+  $('distributor-ready').disabled = !st;
+  $('phone-server').hidden = !remote;
+  $('phone-server-external').hidden = !!remote;
+  if (remote) {
+    $('phone-server-url').textContent = remote.public_url;
+    $('phone-external-option').hidden = remote.endpoint_policy !== 'allow_external';
+  }
+  if (!st) {
+    shownLink = null;
+    $('link-box').hidden = true;
+  }
+  updateEnrollmentSteps();
+}
+async function refreshPhoneLink() {
+  if (phoneLinkBusy || shownLink || !hosting || !$('distributor-ready').checked) return;
+  phoneLinkBusy = true;
+  try {
+    const link = await invoke('get_phone_link');
+    const svg = $('link-qr');
+    const q = 4; // Quiet zone, in modules.
+    svg.setAttribute('viewBox', `${-q} ${-q} ${link.size + 2 * q} ${link.size + 2 * q}`);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', link.path);
+    path.setAttribute('fill', '#000');
+    svg.replaceChildren(path);
+    $('link-text').textContent = link.link;
+    shownLink = link.link;
+    $('link-box').hidden = false;
+    $('link-msg').hidden = true;
+    updateEnrollmentSteps();
+  } catch (error) { feedback('link-msg', `Could not show the relay code: ${error}`, 'bad'); }
+  finally { phoneLinkBusy = false; }
+}
+$('distributor-ready').addEventListener('change', updateEnrollmentSteps);
+$('enroll-consent').addEventListener('change', updateEnrollmentSteps);
+$('enroll-import').addEventListener('click', async () => {
+  importingEnrollment = true;
+  updateEnrollmentSteps();
+  feedback('enroll-msg', 'Choose the enrollment file…');
   try {
     const r = await invoke('import_enrollment');
-    const left = r.cleanup_warning ? ` Note: ${r.cleanup_warning}.` : '';
-    $('enroll-msg').hidden = r.outcome === 'cancelled';
-    if (r.outcome === 'imported') say($('enroll-msg'), `Imported. Starting the sender…${left}`, 'ok');
-    else if (r.outcome === 'failed') say($('enroll-msg'), `Import failed: ${r.error}${left}`, 'bad');
-  } catch (e) { say($('enroll-msg'), `Import failed: ${e}`, 'bad'); }
-  importingEnrollment = false; ev.target.disabled = !$('enroll-consent').checked; refreshHosting();
-});
-$('bg-ask').addEventListener('click', async (ev) => {
-  ev.target.disabled = true; say($('bg-text'), 'Asking the desktop...');
-  try { await invoke('request_background'); } catch (e) { /* shown by refreshBackground */ }
-  ev.target.disabled = false; refreshBackground();
+    const warning = r.cleanup_warning ? ` ${r.cleanup_warning}.` : '';
+    if (r.outcome === 'imported') feedback('enroll-msg', `Enrollment imported.${warning}`, 'ok');
+    else if (r.outcome === 'failed') feedback('enroll-msg', `Import failed: ${r.error}${warning}`, 'bad');
+    else feedback('enroll-msg', '');
+  } catch (e) { feedback('enroll-msg', `Import failed: ${e}`, 'bad'); }
+  finally {
+    importingEnrollment = false;
+    updateEnrollmentSteps();
+    refreshHosting();
+  }
 });
 
-function tick() { refreshHosting(); refreshKup(); refreshBackground(); refreshPhoneLink(); }
+function tick() {
+  refreshHosting();
+  refreshKup();
+  if (!$('bg-ask').disabled) refreshBackground();
+}
+window.addEventListener('hashchange', tick);
+showView(false);
 tick();
 setInterval(tick, 2000);

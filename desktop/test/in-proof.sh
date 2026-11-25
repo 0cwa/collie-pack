@@ -217,16 +217,17 @@ note "the isolated test config allows only the fixture's synthetic HTTPS endpoin
 # The Devices view gates the relay link and import on the distributor and privacy checkboxes.
 enrollment_consent_set=0
 open_enrollment_chooser() {
-  open_view 3
-  xdotool key --clearmodifiers Tab
-  if [[ "$enrollment_consent_set" == 0 ]]; then
-    xdotool key --clearmodifiers space
-    sleep 2
-    xdotool key --clearmodifiers Tab Tab space
-    enrollment_consent_set=1
-  else
-    xdotool key --clearmodifiers Tab Tab
+  if [[ "$enrollment_consent_set" == 1 ]]; then
+    # The first import returns focus to the import button in the same checklist.
+    xdotool windowfocus "$WID"
+    xdotool key --clearmodifiers Return
+    return
   fi
+  open_view 3
+  xdotool key --clearmodifiers Tab space
+  sleep 2
+  xdotool key --clearmodifiers Tab Tab space
+  enrollment_consent_set=1
   xdotool key --clearmodifiers Tab Return
 }
 

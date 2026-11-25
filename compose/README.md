@@ -1,6 +1,6 @@
 # Collie Pack with rootless Compose
 
-This Compose route runs CollieSocket on AMD64 or ARM64 Linux, including Raspberry Pi OS, Debian and Fedora IoT. It needs Podman with a Compose provider (or Docker Compose), Git, and the Rust build images. The relay connects outbound to Signal; it publishes no host ports. Its SQLite database and VAPID key live together under `compose/data/colliesocket`.
+This Compose route runs CollieSocket on AMD64 or ARM64 Linux, including Raspberry Pi OS, Debian and Fedora IoT. It needs Podman with a Compose provider (or Docker Compose), Git, and the Rust build images. The relay connects outbound to Signal; it publishes no host ports. Its SQLite database and VAPID key live together in the Compose-managed `colliesocket-data` volume.
 
 The optional Collie Whistle image is built as a `scratch` image from the pinned private source. It binds only to the Compose network as `whistle:8080`; a tiny static entrypoint exits before Whistle starts if `WHISTLE_TOKEN` is empty. It is started only with a provider or exposure profile. Set `PUSH_ORIGIN` to the phone's public HTTPS origin; the default relay policy permits only that origin and requires `up=1`, matching the desktop and hosted routes. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only when you intentionally want CollieSocket to use other provider origins.
 
@@ -11,19 +11,22 @@ Copy the example environment file and protect it. Set `PUSH_ORIGIN` to the HTTPS
 ```sh
 cd compose
 install -m 600 .env.example .env
-mkdir -p data/colliesocket
-podman unshare chown 65532:65532 data/colliesocket
-mkdir -p data/caddy data/caddy-config
-podman unshare chown -R 10001:10001 data/caddy data/caddy-config
 ```
+
+Replace `podman compose` with `docker compose` for rootless Docker. The images initialize service-owned directories in named volumes on first use.
 
 To use Whistle, extract the exact private source commit into the ignored `whistle-source` build context. This reads the local repository and does not change its checkout:
 
 ```sh
-mkdir -p whistle-source
-git -C /path/to/collie-whistle archive 04eef194746aaacc36e98807fe85e7497cf56f54 \
-  | tar -x -C whistle-source
-printf '%s\n' 04eef194746aaacc36e98807fe85e7497cf56f54 > whistle-source/.collie-pack-source-commit
+(
+  set -eu
+  pin=04eef194746aaacc36e98807fe85e7497cf56f54
+  mkdir -m 700 whistle-source
+  git -C /path/to/collie-whistle archive "$pin" -o "$PWD/whistle-source/source.tar"
+  tar -xf whistle-source/source.tar -C whistle-source
+  rm whistle-source/source.tar
+  printf '%s\n' "$pin" > whistle-source/.collie-pack-source-commit
+)
 ```
 
 Create a long random `WHISTLE_TOKEN` in `.env` and keep `.env` mode 0600. Do not put the token in a URL or enrollment. Build the base relay with:
@@ -38,7 +41,7 @@ For Whistle, use a Compose implementation with named additional build contexts (
 podman compose -f compose.yml --env-file .env --profile provider build whistle
 ```
 
-The `Containerfile.whistle` build checks the requested pin and compiles the source context for the selected host architecture. The runtime image is `scratch`, runs as UID 65532, and contains only the server binary.
+The `Containerfile.whistle` build checks the requested pin and compiles the source context for the selected host architecture. The runtime image is `scratch`, runs as UID 65532, and contains the server binary and its token guard.
 
 ## Run CollieSocket
 
@@ -49,24 +52,39 @@ podman compose -f compose.yml --env-file .env up -d colliesocket
 podman compose -f compose.yml --env-file .env ps
 ```
 
-The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. Keep `compose/data/colliesocket` backed up as one stopped-service unit so SQLite and `vapid.key` stay paired.
+The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. The first start creates a private VAPID key in the volume. Back up the stopped
+volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
+the volumes and relay identity.
 
 ## Import an enrollment privately
 
-Set the phone's distributor to the `PUSH_ORIGIN`, configure any subscriber credentials, and export the Collie IM enrollment. The example stages a private copy inside the persistent bind mount, imports that copy with the pinned CollieSocket executable, and removes it even if import fails. It never rewrites the source file:
+Set the phone's distributor to the `PUSH_ORIGIN` and configure its subscriber
+credentials. To get the link for the relay in this Compose project, run the
+following command and paste its output into Collie IM's link setup. It uses the
+public half of the persisted key. With `qrencode` installed, pipe the link to
+`qrencode -t ANSIUTF8` to scan it from the terminal.
 
 ```sh
-install -m 600 /private/path/enrollment.json data/colliesocket/enrollment.pending
-podman unshare chown 65532:65532 data/colliesocket/enrollment.pending
-trap 'rm -f data/colliesocket/enrollment.pending' EXIT HUP INT TERM
-podman compose -f compose.yml --env-file .env exec colliesocket \
-  /usr/local/bin/colliesocket -c /etc/collie-pack/colliesocket.toml \
-  enrollment import --file /var/lib/colliesocket/enrollment.pending
-rm -f data/colliesocket/enrollment.pending
-trap - EXIT HUP INT TERM
+header=$(podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint vapid test https://push.example.org)
+case "$header" in
+  *,k=*) printf 'mollysocket://link?vapid=%s&type=airgapped\n' "${header##*,k=}" ;;
+  *) printf 'Unable to read the relay public key\n' >&2 ;;
+esac
 ```
 
-The file must be a regular file no larger than 8 KiB, mode 0600, with one hard link. The import enforces the configured HTTPS origin and `?up=1` query unless `ALLOW_EXTERNAL_ENDPOINTS=true`. Do not put enrollment contents in commands, URLs or logs. Remove any leftover staged file after an interrupted import.
+Export the Collie IM enrollment and stream it into the container. The same
+entrypoint applies the relay's origin and `up=1` policy to imports and sends.
+The pinned sender limits the input to 8 KiB. The command leaves the original
+file in place and creates no second copy.
+
+```sh
+podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint enrollment import --stdin \
+  < /private/path/enrollment.json
+podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint enrollment status
+```
 
 ## Optional Collie Whistle and public routes
 
@@ -91,10 +109,9 @@ mkdir -p secrets
 chmod 700 secrets
 ssh-keygen -t ed25519 -N '' -f secrets/tuns_ed25519
 chmod 600 secrets/tuns_ed25519
-podman unshare chown 65532:65532 secrets/tuns_ed25519
 ```
 
-Set `TUNS_PRIVATE_KEY_FILE` to the private key path and `TUNS_NAME` to a stable tunnel label, set `PUSH_ORIGIN=https://<your-name>-<tunnel-name>.tuns.sh`, then run `--profile tuns`. The minimal OpenSSH client uses the pinned `tuns.sh` host key in [tuns_known_hosts](tuns_known_hosts), `StrictHostKeyChecking=yes`, an isolated ssh config, and no host-key discovery at startup.
+Set `TUNS_PRIVATE_KEY_FILE` to the private key path and `TUNS_NAME` to a stable tunnel label, set `PUSH_ORIGIN=https://<your-name>-<tunnel-name>.tuns.sh`, then run `--profile tuns`. The minimal OpenSSH client uses the pinned `tuns.sh` host key in [tuns_known_hosts](tuns_known_hosts), `StrictHostKeyChecking=yes`, and an isolated SSH config. The entrypoint copies the mounted key privately before dropping to the tunnel UID.
 
 For Tailscale Funnel, create an auth key with only the access needed for this node and save it as `TS_AUTHKEY`. Enable HTTPS and Funnel for the node in your tailnet, set `TS_HOSTNAME`, then run `--profile tailscale`. The service uses Tailscale's userspace networking and persisted state; it needs no privileged container, TUN device or added Linux capabilities. The included Serve config maps the Funnel HTTPS endpoint to `http://whistle:8080`. Set `PUSH_ORIGIN` to the node's stable `https://<hostname>.<tailnet>.ts.net` name before enrolling the phone. Tailscale requires HTTPS, MagicDNS and Funnel permission for the node.
 
@@ -118,21 +135,45 @@ Replace `cloudflare` with the profile you selected. Keep only one exposure profi
 
 To use ntfy.sh or another HTTPS provider, leave Collie Whistle and exposure profiles stopped. Set `PUSH_ORIGIN=https://ntfy.sh` (or the provider's origin), configure the phone's ntfy app with the same server and credentials, and leave `ALLOW_EXTERNAL_ENDPOINTS=false`. The default policy still validates the origin and `up=1`. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only if the enrollment intentionally uses another origin; this opts out of the single-origin restriction.
 
+For a disk-cached `binwiederhier/ntfy` replacement that reuses Pack's exposure
+profiles, replace the `whistle` service definition locally. Keep its name,
+profiles and `pack` network, remove `build` and the Whistle environment, and set
+`image: binwiederhier/ntfy` and `command: serve`. Set
+`NTFY_LISTEN_HTTP=:8080`, `NTFY_BASE_URL` to `PUSH_ORIGIN`,
+`NTFY_BEHIND_PROXY=true`, `NTFY_CACHE_FILE=/var/lib/ntfy/cache.db`,
+`NTFY_AUTH_FILE=/var/lib/ntfy/auth.db`, and `NTFY_AUTH_DEFAULT_ACCESS=deny-all`.
+Mount a named volume at `/var/lib/ntfy`. Create the subscriber user and grant it
+read access to the phone's UnifiedPush topic. Grant anonymous write access to
+that topic so CollieSocket can publish. Verify anonymous subscriptions are
+denied before sharing the hostname. [ntfy installation](https://docs.ntfy.sh/install/#docker)
+and the [UnifiedPush ACL example](https://docs.ntfy.sh/config/#example-unifiedpush)
+describe the ntfy commands.
+
 ## Rootless boot with Quadlet
 
-The [Quadlet example](quadlet/collie-pack.container) starts the already-built CollieSocket container at user login. Copy it to `~/.config/containers/systemd/collie-pack.container`, edit the image tag if needed, ensure the bind mount exists and is owned for container UID 65532, then enable it:
+The [Quadlet example](quadlet/collie-pack.container) starts the already-built CollieSocket container at user login. Copy it to `~/.config/containers/systemd/collie-pack.container`, edit the image tag if needed, ensure the bind mount exists and is owned for container UID 65532, then start the generated service:
 
 ```sh
 mkdir -p ~/.config/containers/systemd ~/.config/collie-pack ~/.local/share/collie-pack/colliesocket
+chmod 700 ~/.local/share/collie-pack/colliesocket
 podman unshare chown 65532:65532 ~/.local/share/collie-pack/colliesocket
 cp compose/quadlet/collie-pack.container ~/.config/containers/systemd/collie-pack.container
-install -m 600 compose/.env ~/.config/collie-pack/compose.env
+(
+  umask 077
+  cat > ~/.config/collie-pack/compose.env <<'ENV'
+PUSH_ORIGIN=https://push.example.org
+ALLOW_EXTERNAL_ENDPOINTS=false
+ENV
+)
 systemctl --user daemon-reload
-systemctl --user enable --now collie-pack.service
+systemctl --user start collie-pack.service
 ```
 
+Quadlet generates the boot dependency from the sample’s `[Install]` section.
 For boot without an interactive login, enable user lingering through the machine's normal administrator process. This Quadlet starts the outbound-only relay only; use rootless Compose when enabling Whistle or a tunnel profile.
 
 ## SELinux and storage
 
-The bind mounts in `compose.yml` use `:Z` so SELinux labels are private to this Compose project. Keep that on Fedora IoT and other enforcing SELinux systems. Do not share the same labeled data directory with another container. SQLite and the VAPID key are private persistent data; back them up together while CollieSocket is stopped. The Whistle provider keeps pending messages in memory, so provider restarts discard undelivered messages.
+Compose uses named data volumes. Config and secret bind mounts and the sample
+Quadlet state directory use `:Z` for private SELinux labeling on Fedora IoT
+and other enforcing SELinux systems. Keep these bind mounts dedicated to Pack. SQLite and the VAPID key are private persistent data; back them up together while CollieSocket is stopped. The Whistle provider keeps pending messages in memory, so provider restarts discard undelivered messages.

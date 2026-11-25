@@ -1,0 +1,6 @@
+*
+!Containerfile.*
+!colliesocket.toml
+!colliesocket-entrypoint.sh
+!tuns-entrypoint.sh
+!whistle-token-guard.c

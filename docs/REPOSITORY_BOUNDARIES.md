@@ -36,6 +36,7 @@ The executable pins are owned by each build route:
 
 - [Desktop sidecars](../desktop/test/build-sidecars.sh).
 - [Hosted sidecars](../hosted/build-sidecars.sh).
+- [Compose sidecars](../compose/compose.yml).
 
 The routes can select different revisions. Check the script for the route being
 built instead of copying pins into planning docs.

@@ -1,5 +1,5 @@
 [Unit]
-Description=Collie Pack Compose stack
+Description=Collie Pack outbound relay
 Wants=network-online.target
 After=network-online.target
 
@@ -8,7 +8,7 @@ ContainerName=collie-pack
 Image=localhost/collie-pack-colliesocket:47397033d415
 Pull=never
 EnvironmentFile=%h/.config/collie-pack/compose.env
-Volume=%h/.local/share/collie-pack/colliesocket:/var/lib/colliesocket:Z
+Volume=%h/.local/share/collie-pack/colliesocket:/var/lib/collie-pack/colliesocket:Z
 
 [Service]
 Restart=always

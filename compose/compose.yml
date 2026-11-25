@@ -4,8 +4,8 @@ services:
   colliesocket:
     image: localhost/collie-pack-colliesocket:47397033d415
     build:
-      context: ..
-      dockerfile: compose/Containerfile.colliesocket
+      context: .
+      dockerfile: Containerfile.colliesocket
       args:
         COLLIESOCKET_COMMIT: 47397033d415bd744518fbfb7643b30434ee5121
     restart: unless-stopped
@@ -14,7 +14,7 @@ services:
       ALLOW_EXTERNAL_ENDPOINTS: ${ALLOW_EXTERNAL_ENDPOINTS:-false}
       MOLLY_WEBSERVER: "false"
     volumes:
-      - ./data/colliesocket:/var/lib/colliesocket:Z
+      - colliesocket-data:/var/lib/collie-pack
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18021/readyz"]
       interval: 30s
@@ -27,8 +27,8 @@ services:
     image: localhost/collie-pack-whistle:04eef194746a
     profiles: [provider, cloudflare, caddy, tuns, tailscale]
     build:
-      context: ..
-      dockerfile: compose/Containerfile.whistle
+      context: .
+      dockerfile: Containerfile.whistle
       args:
         WHISTLE_COMMIT: 04eef194746aaacc36e98807fe85e7497cf56f54
       additional_contexts:
@@ -54,7 +54,10 @@ services:
     networks: [pack]
 
   caddy:
-    image: caddy:2.10-alpine
+    image: localhost/collie-pack-caddy:2.10
+    build:
+      context: .
+      dockerfile: Containerfile.caddy
     profiles: [caddy]
     container_name: collie-pack-exposure
     restart: unless-stopped
@@ -67,8 +70,7 @@ services:
       - "${HTTPS_PORT:-443}:8443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
-      - ./data/caddy:/data:Z
-      - ./data/caddy-config:/config:Z
+      - caddy-data:/var/lib/caddy
     networks: [pack]
     user: "10001:10001"
 
@@ -77,8 +79,8 @@ services:
     profiles: [tuns]
     container_name: collie-pack-exposure
     build:
-      context: ..
-      dockerfile: compose/Containerfile.tuns
+      context: .
+      dockerfile: Containerfile.tuns
     restart: unless-stopped
     depends_on: [whistle]
     command:
@@ -86,8 +88,6 @@ services:
       - /dev/null
       - -N
       - -T
-      - -i
-      - /run/secrets/tuns_ed25519
       - -o
       - IdentitiesOnly=yes
       - -o
@@ -124,9 +124,14 @@ services:
       TS_USERSPACE: "true"
       TS_SERVE_CONFIG: /config/serve.json
     volumes:
-      - ./data/tailscale:/var/lib/tailscale:Z
+      - tailscale-data:/var/lib/tailscale
       - ./tailscale:/config:ro,Z
     networks: [pack]
+
+volumes:
+  colliesocket-data:
+  caddy-data:
+  tailscale-data:
 
 networks:
   pack:

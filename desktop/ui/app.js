@@ -476,6 +476,125 @@ let setupRoute;
 let shownLink;
 let phoneLinkBusy = false;
 let importingEnrollment = false;
+let pairingSession = null;
+let pairingOfferJson = '';
+let pairingRequestBytes = null;
+let pairingPoll = false;
+function drawPairingQr(size, path) {
+  const svg = $('pair-qr');
+  const quiet = 4;
+  svg.setAttribute('viewBox', `${-quiet} ${-quiet} ${size + quiet * 2} ${size + quiet * 2}`);
+  const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  shape.setAttribute('d', path);
+  shape.setAttribute('fill', '#000');
+  svg.replaceChildren(shape);
+}
+function updatePairingControls() {
+  $('pair-new').disabled = !hosting || !$('pair-consent').checked;
+  $('pair-submit').disabled = !pairingSession || !pairingRequestBytes || pairingRequestBytes.length === 0 || pairingRequestBytes.length > 11264;
+  $('pair-cancel').hidden = !pairingSession;
+}
+async function newPairing() {
+  if (!hosting || !$('pair-consent').checked) return;
+  $('pair-new').disabled = true;
+  feedback('pair-msg', 'Creating a fresh single-use offer…');
+  try {
+    if (pairingSession) { try { await invoke('pairing_cancel', { sessionId: pairingSession }); } catch { /* Terminal sessions cannot be cancelled. */ } }
+    const detail = await invoke('pairing_create', { hostLabel: $('pair-host-label').value, ttlSeconds: 300 });
+    pairingRequestBytes = null;
+    $('pair-request').value = '';
+    $('pair-file').value = '';
+    pairingOfferJson = detail.offer_json;
+    $('pair-offer-json').textContent = pairingOfferJson;
+    const offer = detail.offer;
+    pairingSession = offer.session_id;
+    drawPairingQr(detail.size, detail.path);
+    $('pair-host').textContent = offer.host_label;
+    $('pair-provider').textContent = offer.provider_origin || 'Unspecified — chosen in ntfy on your phone';
+    $('pair-session').textContent = offer.session_id;
+    $('pair-box').hidden = false;
+    $('pair-receipt').hidden = $('pair-copy-receipt').hidden = true;
+    feedback('pair-msg', 'Scan this offer in Collie IM. The offer contains public pairing data only.', 'ok');
+    updatePairingControls();
+    updatePairingClock(offer.expires_at);
+  } catch (error) { feedback('pair-msg', `Could not create pairing offer: ${error}`, 'bad'); }
+  finally { updatePairingControls(); }
+}
+function updatePairingClock(expiresAt) {
+  if (!expiresAt) return;
+  const remaining = Math.max(0, Number(expiresAt) - Math.floor(Date.now() / 1000));
+  $('pair-countdown').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+  if (remaining === 0) feedback('pair-msg', 'This offer expired. Create a new QR before submitting.', 'bad');
+}
+async function refreshPairing() {
+  if (!pairingSession || pairingPoll || view !== 'enroll') return;
+  pairingPoll = true;
+  try {
+    const state = await invoke('pairing_status', { sessionId: pairingSession });
+    updatePairingClock(state.expires_at);
+    if (state.state && state.state !== 'active') feedback('pair-msg', `Pairing session ${state.state}. Create a new QR to continue.`, state.state === 'consumed' ? 'ok' : 'bad');
+  } catch { /* The active offer remains visible; the next poll can recover. */ }
+  finally { pairingPoll = false; }
+}
+$('pair-new').addEventListener('click', newPairing);
+$('pair-consent').addEventListener('change', updatePairingControls);
+$('pair-cancel').addEventListener('click', async () => {
+  if (!pairingSession) return;
+  try { await invoke('pairing_cancel', { sessionId: pairingSession }); }
+  catch (error) { feedback('pair-msg', `Could not cancel the pairing session: ${error}`, 'bad'); return; }
+  pairingSession = null;
+  pairingRequestBytes = null;
+  $('pair-request').value = '';
+  $('pair-file').value = '';
+  $('pair-box').hidden = true;
+  feedback('pair-msg', 'Pairing cancelled. Select New QR when ready.');
+  updatePairingControls();
+});
+$('pair-request').addEventListener('input', () => {
+  const text = $('pair-request').value;
+  pairingRequestBytes = text.length <= 11264 ? new TextEncoder().encode(text) : null;
+  if (pairingRequestBytes?.length > 11264) pairingRequestBytes = null;
+  $('pair-file').value = '';
+  if (text && !pairingRequestBytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
+  updatePairingControls();
+});
+$('pair-file').addEventListener('change', async ({ currentTarget }) => {
+  const file = currentTarget.files?.[0];
+  pairingRequestBytes = file && file.size <= 11264 ? new Uint8Array(await file.arrayBuffer()) : null;
+  $('pair-request').value = '';
+  if (file && !pairingRequestBytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
+  updatePairingControls();
+});
+$('pair-copy-offer').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(pairingOfferJson); feedback('pair-msg', 'Exact offer JSON copied.', 'ok'); }
+  catch { feedback('pair-msg', 'Clipboard unavailable; select the offer from the QR details.', 'bad'); }
+});
+$('pair-submit').addEventListener('click', async () => {
+  if (!pairingSession || !pairingRequestBytes || pairingRequestBytes.length > 11264) return;
+  $('pair-submit').disabled = true;
+  let binary = '';
+  for (const byte of pairingRequestBytes) binary += String.fromCharCode(byte);
+  feedback('pair-result', 'Verifying sealed request and importing encrypted v3 enrollment…');
+  try {
+    const result = await invoke('pairing_submit', { requestBase64: btoa(binary) });
+    const receipt = result.receipt_json;
+    if (typeof receipt !== 'string') throw new Error('CollieSocket returned no receipt.');
+    $('pair-receipt').textContent = receipt;
+    $('pair-receipt').hidden = $('pair-copy-receipt').hidden = false;
+    feedback('pair-result', 'Enrollment imported. Checking the verified device mode…', 'ok');
+    pairingRequestBytes = null;
+    $('pair-request').value = '';
+    $('pair-file').value = '';
+    await refreshHosting();
+    const verified = hosting?.devices_verified && hosting.devices?.some(d => d.active !== false && d.mode === 'encrypted_v3');
+    feedback('pair-result', verified ? 'Verified encrypted_v3 enrollment imported.' : 'Receipt authenticated and enrollment imported; device mode is not yet verifiable.', verified ? 'ok' : 'bad');
+    updatePairingControls();
+  } catch (error) { feedback('pair-result', `Pairing failed: ${error}`, 'bad'); updatePairingControls(); }
+});
+$('pair-copy-receipt').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('pair-receipt').textContent); feedback('pair-result', 'Exact receipt JSON copied.', 'ok'); }
+  catch { feedback('pair-result', 'Clipboard unavailable; select the receipt JSON above.', 'bad'); }
+});
 function updateEnrollmentSteps() {
   const configured = $('distributor-ready').checked && !!hosting;
   $('enroll-link-step').hidden = !configured;
@@ -546,6 +665,7 @@ $('enroll-import').addEventListener('click', async () => {
 
 function tick() {
   refreshHosting();
+  refreshPairing();
   if (desktopTransport) {
     refreshKup();
     if (!$('bg-ask').disabled) refreshBackground();

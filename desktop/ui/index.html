@@ -140,6 +140,22 @@
     <p id="devices-empty" role="status">Checking enrollment status…</p>
     <ul id="devices-list" class="device-list" hidden></ul>
     <h3>Enroll a device</h3>
+    <section class="pairing" aria-labelledby="pairing-title">
+      <h4 id="pairing-title">Single-use QR pairing <small>pairing/v1 · primary setup</small></h4>
+      <p>Configure ntfy on your phone first, then scan this fresh code in Collie IM. The phone asks you to approve this Pack before it seals an encrypted v3 enrollment.</p>
+      <div class="fields"><label>Host label<input id="pair-host-label" value="This Collie Pack" maxlength="64"></label></div>
+      <details><summary>What the push server can see</summary><p>The provider can see IP addresses, timing and the topic. The wake payload stays end-to-end encrypted. When no provider is advertised, choose and approve the provider in ntfy on your phone.</p></details>
+      <label class="check"><input id="pair-consent" type="checkbox"> I accept sharing IP addresses, timing and the topic with my provider.</label>
+      <p class="row"><button id="pair-new" type="button" disabled>New QR</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>
+      <p id="pair-msg" role="status"></p>
+      <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use encrypted enrollment QR code"></svg><figcaption><strong id="pair-host"></strong> · <span id="pair-provider"></span><br>Expires in <span id="pair-countdown"></span> · session <code id="pair-session"></code><pre class="key" id="pair-offer-json"></pre><button id="pair-copy-offer" class="link" type="button">Copy exact offer JSON</button></figcaption></figure>
+      <label>Paste sealed request JSON<textarea id="pair-request" rows="5" autocomplete="off" spellcheck="false"></textarea></label>
+      <label>Or choose request file<input id="pair-file" type="file" accept=".json,application/json"></label>
+      <p class="row"><button id="pair-submit" type="button" disabled>Verify and import enrollment</button></p>
+      <p id="pair-result" role="status"></p>
+      <pre class="key" id="pair-receipt" hidden></pre><button id="pair-copy-receipt" class="secondary" type="button" hidden>Copy exact receipt JSON</button>
+    </section>
+    <details id="manual-setup"><summary>Manual / air-gapped setup</summary>
     <ol class="setup">
       <li>
         <h4>Configure ntfy first</h4>
@@ -170,6 +186,7 @@
         <p id="enroll-msg" role="status" hidden></p>
       </li>
     </ol>
+    </details>
   </section>
 
   <section id="kup" aria-labelledby="kup-title" data-capability="desktop" hidden>

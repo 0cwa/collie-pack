@@ -221,6 +221,11 @@ h3 small { margin-top: .25rem; }
 .system h3 { margin-top: 0; }
 .fields label { min-width: 0; }
 .fields input { width: min(18rem, 100%); }
+.fields textarea, textarea, input[type="file"] { width: min(36rem, 100%); padding: .4rem .5rem; border: 1px solid var(--rule); border-radius: .375rem; background: transparent; color: var(--ink); font: inherit; }
+textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui-monospace, monospace; font-size: .8125rem; }
+.pairing { margin: 1rem 0; padding: .85rem 1rem; border: 2px solid var(--gold); border-radius: .8rem; background: var(--soft); }
+.pairing h4 { margin-top: 0; }
+.pairing .phone-link svg { width: min(20rem, 100%); }
 .facts > div { grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); }
 @media (max-width: 40rem) { .facts > div { grid-template-columns: 1fr; gap: .1rem; } }
 .facts dd { margin: 0; }

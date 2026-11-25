@@ -2,6 +2,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use pack_core::{
     client,
     enrollment::{self, ImportOutcome},
+    pairing,
     paths::{Bins, Dirs, Settings},
     phone_link::PhoneLink,
     proto::{PhoneProvider, Reply, Request, Status},
@@ -31,6 +32,10 @@ Usage:\n\
   collie-pack-headless link-qr\n\
   collie-pack-headless devices [--json]\n\
   collie-pack-headless enroll <file>\n\
+  collie-pack-headless pair start [--host-label <label>] [--ttl <seconds>] [--json]\n\
+  collie-pack-headless pair status <session_id>\n\
+  collie-pack-headless pair submit [--file <path> | --stdin]\n\
+  collie-pack-headless pair cancel <session_id>\n\
   collie-pack-headless route show|clear|check\n\
   collie-pack-headless route set tuns --user <name> [--name <tunnel>] [--allow-external]\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
@@ -109,10 +114,129 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
                 .ok_or("usage: collie-pack-headless enroll <file>")?;
             enroll(dirs, Path::new(path))
         }
+        "pair" => pair_command(dirs, &args[1..]),
         "route" => route_command(dirs, &args[1..]),
         "check-route" => route_check(dirs),
         "web" => web_command(dirs, &args[1..]),
         other => Err(format!("unknown command {other:?}\n{HELP}")),
+    }
+}
+
+fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    let action = args
+        .first()
+        .map(String::as_str)
+        .ok_or("usage: collie-pack-headless pair start|status|submit|cancel")?;
+    let _ = ensure_supervisor(dirs)?;
+    let request = match action {
+        "start" => {
+            let mut host = "This Collie Pack".to_string();
+            let mut ttl: u16 = 300;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--host-label" => {
+                        i += 1;
+                        host = args.get(i).ok_or("--host-label requires a value")?.clone();
+                    }
+                    "--ttl" => {
+                        i += 1;
+                        ttl = args
+                            .get(i)
+                            .ok_or("--ttl requires a value")?
+                            .parse()
+                            .map_err(|_| "--ttl must be an integer from 1 to 600")?;
+                    }
+                    "--json" => as_json = true,
+                    option => return Err(format!("unknown pair start option {option:?}")),
+                }
+                i += 1;
+            }
+            if !(1..=600).contains(&ttl) {
+                return Err("--ttl must be between 1 and 600 seconds".into());
+            }
+            let reply = client::request(
+                dirs,
+                &Request::PairingCreate {
+                    host_label: host,
+                    ttl_seconds: ttl,
+                },
+                Duration::from_secs(15),
+            )?;
+            let detail: Value = reply_detail(reply)?;
+            let offer = detail
+                .get("offer_json")
+                .and_then(Value::as_str)
+                .ok_or("pairing offer missing")?;
+            if as_json {
+                println!("{offer}");
+            } else {
+                terminal_qr(offer)?;
+                println!("Offer JSON: {offer}");
+                let o: Value = serde_json::from_str(offer).map_err(|_| "invalid pairing offer")?;
+                println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
+                println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
+            }
+            return Ok(());
+        }
+        "status" | "cancel" => {
+            let id = args
+                .get(1)
+                .ok_or("pair status/cancel requires a session id")?
+                .clone();
+            if action == "status" {
+                Request::PairingStatus { session_id: id }
+            } else {
+                Request::PairingCancel { session_id: id }
+            }
+        }
+        "submit" => {
+            let stdin = std::io::stdin();
+            let bytes = pair_submit_input(&args[1..], &mut stdin.lock())?;
+            Request::PairingSubmit {
+                request_base64: BASE64.encode(bytes),
+            }
+        }
+        _ => return Err(format!("unknown pair action {action:?}")),
+    };
+    let reply = client::request(dirs, &request, Duration::from_secs(60))?;
+    let detail: Value = reply_detail(reply)?;
+    if action == "submit" {
+        println!(
+            "{}",
+            detail["receipt_json"]
+                .as_str()
+                .ok_or("pairing receipt missing")?
+        );
+    } else {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&detail).map_err(|e| e.to_string())?
+        );
+    }
+    Ok(())
+}
+
+fn pair_submit_input(args: &[String], stdin: &mut impl Read) -> Result<Vec<u8>, String> {
+    let mut file = None;
+    let mut use_stdin = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--file" => {
+                i += 1;
+                file = Some(Path::new(args.get(i).ok_or("--file requires a path")?).to_path_buf());
+            }
+            "--stdin" => use_stdin = true,
+            option => return Err(format!("unknown pair submit option {option:?}")),
+        }
+        i += 1;
+    }
+    match (file, use_stdin) {
+        (Some(path), false) => pairing::read_request_file(&path),
+        (None, true) => pairing::read_request_stdin_from(stdin),
+        _ => Err("choose exactly one of --file <path> or --stdin".into()),
     }
 }
 
@@ -766,6 +890,68 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
             };
             serde_json::to_value(outcome).map_err(|e| e.to_string())
         }
+        ("POST", "/api/pairing_create") => {
+            let host_label = value
+                .get("hostLabel")
+                .and_then(Value::as_str)
+                .ok_or("hostLabel is required")?
+                .to_owned();
+            let ttl_seconds = match value.get("ttlSeconds") {
+                None | Some(Value::Null) => 300,
+                Some(value) => value
+                    .as_u64()
+                    .and_then(|seconds| u16::try_from(seconds).ok())
+                    .filter(|seconds| (1..=600).contains(seconds))
+                    .ok_or("ttlSeconds must be from 1 to 600")?,
+            };
+            let reply = client::request(
+                dirs,
+                &Request::PairingCreate {
+                    host_label,
+                    ttl_seconds,
+                },
+                Duration::from_secs(15),
+            )?;
+            reply_detail(reply)
+        }
+        ("POST", "/api/pairing_status") => {
+            let session_id = value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or("sessionId is required")?
+                .to_owned();
+            reply_detail(client::request(
+                dirs,
+                &Request::PairingStatus { session_id },
+                Duration::from_secs(10),
+            )?)
+        }
+        ("POST", "/api/pairing_cancel") => {
+            let session_id = value
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .ok_or("sessionId is required")?
+                .to_owned();
+            reply_detail(client::request(
+                dirs,
+                &Request::PairingCancel { session_id },
+                Duration::from_secs(10),
+            )?)
+        }
+        ("POST", "/api/pairing_submit") => {
+            let encoded = value
+                .get("requestBase64")
+                .and_then(Value::as_str)
+                .ok_or("requestBase64 is required")?;
+            let bytes = pairing::decode_request_base64(encoded)?;
+            reply_detail(client::request(
+                dirs,
+                &Request::PairingSubmit {
+                    request_base64: pairing::encode_request(&bytes),
+                },
+                Duration::from_secs(60),
+            )?)
+        }
         _ => Err("unknown API command".into()),
     })();
     match result {
@@ -1008,6 +1194,114 @@ mod tests {
     }
 
     #[test]
+    fn pair_cli_start_status_submit_and_cancel_use_the_supervisor() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let request_file = d.path().join("sealed-request.json");
+        let exact = br#"{"pairing_version":1,"ciphertext":"sealed"}"#;
+        fs::write(&request_file, exact).unwrap();
+        fs::set_permissions(&request_file, fs::Permissions::from_mode(0o600)).unwrap();
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let expected = exact.to_vec();
+        let server = thread::spawn(move || {
+            let mut pair_requests = Vec::new();
+            for index in 0..10 {
+                let (mut stream, request) = receive(&listener);
+                if index % 2 == 0 {
+                    assert!(matches!(request, Request::Status));
+                    send(&mut stream, ok_status());
+                    continue;
+                }
+                match (index, &request) {
+                    (
+                        1,
+                        Request::PairingCreate {
+                            host_label,
+                            ttl_seconds,
+                        },
+                    ) => {
+                        assert_eq!(host_label, "Lab Pack");
+                        assert_eq!(*ttl_seconds, 25);
+                    }
+                    (
+                        3,
+                        Request::PairingCreate {
+                            host_label,
+                            ttl_seconds,
+                        },
+                    ) => {
+                        assert_eq!(host_label, "This Collie Pack");
+                        assert_eq!(*ttl_seconds, 300);
+                    }
+                    (5, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-1"),
+                    (7, Request::PairingSubmit { request_base64 }) => {
+                        assert_eq!(BASE64.decode(request_base64).unwrap(), expected)
+                    }
+                    (9, Request::PairingCancel { session_id }) => assert_eq!(session_id, "s-1"),
+                    other => panic!("unexpected CLI request {other:?}"),
+                }
+                pair_requests.push(request);
+                let detail = if index == 1 || index == 3 {
+                    json!({"offer_json":"{}","offer":{},"size":21,"path":""})
+                } else if index == 7 {
+                    json!({"receipt_json":"{\"receipt\":true}"})
+                } else {
+                    json!({"state":"active"})
+                };
+                send(
+                    &mut stream,
+                    Reply {
+                        ok: true,
+                        detail: Some(detail),
+                        ..Reply::default()
+                    },
+                );
+            }
+            pair_requests
+        });
+        run_with_dirs(
+            vec![
+                "pair".into(),
+                "start".into(),
+                "--host-label".into(),
+                "Lab Pack".into(),
+                "--ttl".into(),
+                "25".into(),
+                "--json".into(),
+            ],
+            &dirs,
+        )
+        .unwrap();
+        run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
+        run_with_dirs(vec!["pair".into(), "status".into(), "s-1".into()], &dirs).unwrap();
+        run_with_dirs(
+            vec![
+                "pair".into(),
+                "submit".into(),
+                "--file".into(),
+                request_file.display().to_string(),
+            ],
+            &dirs,
+        )
+        .unwrap();
+        assert_eq!(
+            pair_submit_input(
+                &["--stdin".into()],
+                &mut std::io::Cursor::new(exact.to_vec())
+            )
+            .unwrap(),
+            exact.to_vec()
+        );
+        run_with_dirs(vec!["pair".into(), "cancel".into(), "s-1".into()], &dirs).unwrap();
+        let requests = server.join().unwrap();
+        assert!(matches!(requests[0], Request::PairingCreate { .. }));
+        assert!(matches!(requests[1], Request::PairingCreate { .. }));
+        assert!(matches!(requests[2], Request::PairingStatus { .. }));
+        assert!(matches!(requests[3], Request::PairingSubmit { .. }));
+        assert!(matches!(requests[4], Request::PairingCancel { .. }));
+    }
+
+    #[test]
     fn enroll_command_stages_private_copy_and_cleans_up_after_import() {
         let d = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(d.path());
@@ -1122,14 +1416,142 @@ mod tests {
     fn web_api_requires_bearer_auth_before_dispatch() {
         let d = tempfile::tempdir().unwrap();
         let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
-        let request = HttpRequest {
-            method: "POST".into(),
-            path: "/api/set_route".into(),
-            headers: HashMap::new(),
-            body: br#"{"route":{"kind":"url","url":"https://push.example.org"}}"#.to_vec(),
-        };
-        assert_eq!(dispatch_http(&request, &dirs, "expected").0, 401);
+        for path in [
+            "/api/pairing_create",
+            "/api/pairing_status",
+            "/api/pairing_cancel",
+            "/api/pairing_submit",
+        ] {
+            for authorization in [None, Some("Bearer wrong")] {
+                let mut headers = HashMap::new();
+                if let Some(value) = authorization {
+                    headers.insert("authorization".into(), value.into());
+                }
+                let request = HttpRequest {
+                    method: "POST".into(),
+                    path: path.into(),
+                    headers,
+                    body: b"{}".to_vec(),
+                };
+                assert_eq!(dispatch_http(&request, &dirs, "expected").0, 401, "{path}");
+            }
+        }
         assert!(!dirs.socket().exists());
+    }
+
+    #[test]
+    fn authenticated_pairing_routes_forward_all_four_commands_and_exact_submit_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(dir.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let exact = br#"{"pairing_version":1,"ciphertext":"abc"}"#.to_vec();
+        let encoded = BASE64.encode(&exact);
+        let bad_ttl = HttpRequest {
+            method: "POST".into(),
+            path: "/api/pairing_create".into(),
+            headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+            body: br#"{"hostLabel":"Test Pack","ttlSeconds":-1}"#.to_vec(),
+        };
+        assert_eq!(dispatch_http(&bad_ttl, &dirs, "expected").0, 400);
+        let too_long_ttl = HttpRequest {
+            method: "POST".into(),
+            path: "/api/pairing_create".into(),
+            headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+            body: br#"{"hostLabel":"Test Pack","ttlSeconds":601}"#.to_vec(),
+        };
+        assert_eq!(dispatch_http(&too_long_ttl, &dirs, "expected").0, 400);
+        let oversized = HttpRequest {
+            method: "POST".into(),
+            path: "/api/pairing_submit".into(),
+            headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+            body: serde_json::to_vec(&json!({
+                "requestBase64": BASE64.encode(vec![0; pairing::MAX_REQUEST_BYTES + 1])
+            }))
+            .unwrap(),
+        };
+        assert_eq!(dispatch_http(&oversized, &dirs, "expected").0, 400);
+        let server = thread::spawn(move || {
+            for expected in 0..5 {
+                let (mut stream, request) = receive(&listener);
+                match (expected, request) {
+                    (
+                        0,
+                        Request::PairingCreate {
+                            host_label,
+                            ttl_seconds,
+                        },
+                    ) => {
+                        assert_eq!(host_label, "Test Pack");
+                        assert_eq!(ttl_seconds, 45);
+                    }
+                    (
+                        1,
+                        Request::PairingCreate {
+                            host_label,
+                            ttl_seconds,
+                        },
+                    ) => {
+                        assert_eq!(host_label, "Default Pack");
+                        assert_eq!(ttl_seconds, 300);
+                    }
+                    (2, Request::PairingStatus { session_id }) => {
+                        assert_eq!(session_id, "session-1")
+                    }
+                    (3, Request::PairingCancel { session_id }) => {
+                        assert_eq!(session_id, "session-1")
+                    }
+                    (4, Request::PairingSubmit { request_base64 }) => {
+                        assert_eq!(BASE64.decode(request_base64).unwrap(), exact)
+                    }
+                    other => panic!("unexpected API request: {other:?}"),
+                }
+                let detail = if expected == 4 {
+                    json!({"receipt_json":"{\"receipt\":true}"})
+                } else {
+                    json!({"state":"active"})
+                };
+                send(
+                    &mut stream,
+                    Reply {
+                        ok: true,
+                        detail: Some(detail),
+                        ..Reply::default()
+                    },
+                );
+            }
+        });
+        let calls = [
+            (
+                "/api/pairing_create",
+                json!({"hostLabel":"Test Pack","ttlSeconds":45}),
+            ),
+            ("/api/pairing_create", json!({"hostLabel":"Default Pack"})),
+            ("/api/pairing_status", json!({"sessionId":"session-1"})),
+            ("/api/pairing_cancel", json!({"sessionId":"session-1"})),
+            ("/api/pairing_submit", json!({"requestBase64":encoded})),
+        ];
+        for (path, body) in calls {
+            let request = HttpRequest {
+                method: "POST".into(),
+                path: path.into(),
+                headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+                body: serde_json::to_vec(&body).unwrap(),
+            };
+            let (status, _, response) = dispatch_http(&request, &dirs, "expected");
+            assert_eq!(
+                status,
+                200,
+                "{path}: {}",
+                String::from_utf8_lossy(&response)
+            );
+            if path == "/api/pairing_submit" {
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&response).unwrap()["receipt_json"],
+                    "{\"receipt\":true}"
+                );
+            }
+        }
+        server.join().unwrap();
     }
 
     #[test]

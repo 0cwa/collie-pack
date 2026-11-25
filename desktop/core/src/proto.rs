@@ -12,6 +12,19 @@ pub enum Request {
     ImportEnrollment {
         path: String,
     },
+    PairingCreate {
+        host_label: String,
+        ttl_seconds: u16,
+    },
+    PairingStatus {
+        session_id: String,
+    },
+    PairingCancel {
+        session_id: String,
+    },
+    PairingSubmit {
+        request_base64: String,
+    },
     /// Use `route` to reach the public provider from anywhere. `cloudflare_token` is needed the first time.
     SetRoute {
         route: crate::remote::Route,

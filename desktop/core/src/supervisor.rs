@@ -3,7 +3,7 @@
 #[cfg(feature = "desktop")]
 use crate::kup::{Current, Kup};
 use crate::{
-    enrollment,
+    enrollment, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
     proto::{PhoneProvider, RemoteStatus, Reply, Request, Status},
@@ -403,6 +403,102 @@ impl Supervisor {
                 },
                 Err(error) => Reply::err(error),
             },
+            Request::PairingCreate {
+                host_label,
+                ttl_seconds,
+            } => {
+                if !(1..=600).contains(&ttl_seconds) {
+                    return Reply::err("pairing TTL must be between 1 and 600 seconds");
+                }
+                let _change = self.changes.lock().unwrap();
+                let services = self.services.lock().unwrap();
+                let origin = services.remote.as_ref().and_then(|r| {
+                    pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url()))
+                });
+                let result = pairing::create(
+                    &self.dirs,
+                    &self.bins.colliesocket,
+                    &services.relay_env,
+                    &host_label,
+                    ttl_seconds,
+                    origin.as_deref(),
+                );
+                match result {
+                    Ok(value) => Reply {
+                        ok: true,
+                        detail: Some(value),
+                        ..Default::default()
+                    },
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::PairingStatus { session_id } => {
+                let services = self.services.lock().unwrap();
+                match pairing::status(
+                    &self.dirs,
+                    &self.bins.colliesocket,
+                    &services.relay_env,
+                    &session_id,
+                ) {
+                    Ok(value) => Reply {
+                        ok: true,
+                        detail: Some(value),
+                        ..Default::default()
+                    },
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::PairingCancel { session_id } => {
+                let _change = self.changes.lock().unwrap();
+                let services = self.services.lock().unwrap();
+                match pairing::cancel(
+                    &self.dirs,
+                    &self.bins.colliesocket,
+                    &services.relay_env,
+                    &session_id,
+                ) {
+                    Ok(value) => Reply {
+                        ok: true,
+                        detail: Some(value),
+                        ..Default::default()
+                    },
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::PairingSubmit { request_base64 } => {
+                let bytes = match pairing::decode_request_base64(&request_base64) {
+                    Ok(bytes) => bytes,
+                    Err(_) => return Reply::err("invalid or oversized sealed pairing request"),
+                };
+                let _change = self.changes.lock().unwrap();
+                let services = self.services.lock().unwrap();
+                match pairing::submit(
+                    &self.dirs,
+                    &self.bins.colliesocket,
+                    &services.relay_env,
+                    &bytes,
+                ) {
+                    Ok(receipt_json) => {
+                        drop(services);
+                        if let Err(error) = fs::write(self.dirs.enrolled_flag(), b"") {
+                            return Reply::err(format!(
+                                "pairing imported, but cannot record enrollment: {error}"
+                            ));
+                        }
+                        *self.devices.lock().unwrap() = None;
+                        if !self.dirs.relay_paused().exists() {
+                            self.services.lock().unwrap().colliesocket.start();
+                        }
+                        Reply {
+                            ok: true,
+                            detail: Some(serde_json::json!({"receipt_json": receipt_json})),
+                            status: Some(self.status()),
+                            ..Default::default()
+                        }
+                    }
+                    Err(error) => Reply::err(error),
+                }
+            }
             Request::Stop => {
                 self.stop.store(true, Ordering::SeqCst);
                 Reply {

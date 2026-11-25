@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import secrets
 from pathlib import Path
 import shutil
 import stat
@@ -73,11 +74,18 @@ def install(args):
     config += required_query_config(url)
     write_new(DATA / 'config.toml', config)
     write_new(DATA / 'origin', url + '\n')
+    auth = ''
+    if not args.insecure_loopback_only:
+        write_new(DATA / 'provider.env', 'WHISTLE_TOKEN=' + secrets.token_hex(32) + '\n')
+        auth = ('EnvironmentFile=' + str(DATA / 'provider.env') + '\n'
+                """ExecStartPre=/bin/sh -ec 'test -n "$${WHISTLE_TOKEN}"'\n""")
+    else:
+        auth = 'UnsetEnvironment=WHISTLE_TOKEN\n'
     result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'migrate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
     common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
-    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\nEnvironmentFile=-' + str(DATA / 'provider.env') + '\nExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\n' + auth + 'ExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
     write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 
@@ -132,6 +140,8 @@ def main():
     p.add_argument('--origin', required=True, help='HTTPS provider origin, without a topic')
     p.add_argument('--provider', required=True, help='path to the pinned provider binary')
     p.add_argument('--socket', required=True, help='path to the pinned CollieSocket binary')
+    p.add_argument('--insecure-loopback-only', action='store_true',
+                   help='disable subscriber authentication for local testing; do not configure a proxy or tunnel')
     p.set_defaults(run=install)
     p = sub.add_parser('import')
     p.add_argument('file', help='private enrollment file copied to this server')

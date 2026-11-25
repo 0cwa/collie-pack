@@ -27,12 +27,13 @@ focus_from_top() {
   xdotool key --clearmodifiers ctrl+Home
   click 24 25
 }
-focus_main() {
+open_view() {
   focus_from_top
-  # Skip the four section links before reaching the hosting controls.
-  xdotool key --clearmodifiers Tab Tab Tab Tab
+  for _ in $(seq 1 "$1"); do xdotool key --clearmodifiers Tab; done
+  xdotool key --clearmodifiers Return
+  sleep 1
 }
-open_provider_action() { focus_main; xdotool key --clearmodifiers Tab Tab Return; sleep 1; }
+open_provider_action() { open_view 4; xdotool key --clearmodifiers Tab Return; sleep 1; }
 winpid() { pgrep -f '^collie-pack$' | head -1 || true; }  # window process; supervisor runs as "collie-pack daemon"
 provider_is() { mgmt pushProviderConfiguration Ntfy 2>/dev/null | grep -Fq "$1"; }
 connector_ready() { gdbus call --session -d org.freedesktop.DBus -o /org/freedesktop/DBus -m org.freedesktop.DBus.NameHasOwner org.example.kupapp1 | grep -Fq '(true,)'; }
@@ -110,17 +111,17 @@ sh_ "xdotool getwindowgeometry $WID"
 note "window process: $(winpid)"; shot 1-first-run
 sh_ "flatpak ps"
 sh_ "ps -eo pid,ppid,args | grep -E 'collie-pack|collie-whistle|colliesocket' | grep -v grep"
+if curl -fsS -m 2 "$OUR_URL/v1/health" >/dev/null 2>&1; then
+  fail "local Whistle started before KDE was switched"
+fi
+assert_provider 'https://unifiedpush.kde.org/'
+note "--- switching KDE to Pack in one click"
+open_provider_action
+waitfor 15 provider_is 18080 || fail "the app did not set KUnifiedPush to Collie Whistle in one click"
 health=$(curl -sS -m 3 -w ' %{http_code}' "$OUR_URL/v1/health") || fail "Whistle health endpoint did not respond"
 [[ "$health" == *' 200' ]] || fail "Whistle health check failed: $health"
 note "Whistle health: $health"
-assert_provider 'https://unifiedpush.kde.org/'
-note "--- opening 'Use Pack for KDE' in the window"
-open_provider_action; shot 1b-asks-before-replacing
-assert_provider 'https://unifiedpush.kde.org/'
-note "--- clicking 'Replace'"
-xdotool key --clearmodifiers Return
-waitfor 15 provider_is 18080 || fail "the app did not set KUnifiedPush to Collie Whistle after confirmation"
-note "KUnifiedPush after confirmation: id=$(mgmt pushProviderId) config=$(mgmt pushProviderConfiguration Ntfy)"
+note "KUnifiedPush after switching: id=$(mgmt pushProviderId) config=$(mgmt pushProviderConfiguration Ntfy)"
 sleep 2; shot 2-after-setup
 waitfor 20 test -f "$HOME/.config/autostart/$APP.desktop" || fail "Background portal did not create the login entry"
 grep -Fq "X-XDP-Autostart=$APP" "$HOME/.config/autostart/$APP.desktop" || fail "the login entry is missing its Background portal marker"
@@ -163,17 +164,12 @@ WID=$(xdotool search --name "Collie Pack" | head -1); xdotool windowmove "$WID" 
 open_provider_action
 waitfor 20 provider_is unifiedpush.kde.org || fail "the previous KDE provider was not restored"
 test ! -e "$DATA/previous-kde-provider.json" || fail "Pack retained the consumed provider record"
-say "P4b. the app still asks before replacing the restored provider"
+say "P4b. switching to Pack again starts local Whistle"
 shot 3-other-provider
-open_provider_action; shot 4-asks
 assert_provider unifiedpush.kde.org
-xdotool key --clearmodifiers Tab Return; sleep 1
-assert_provider unifiedpush.kde.org
-note "DECLINE: keeping the existing URL left KUnifiedPush unchanged"
-shot 5-declined
-open_provider_action; xdotool key --clearmodifiers Return
-waitfor 15 provider_is 18080 || fail "confirmed replacement did not restore Collie Whistle"
-note "confirmed replacement: $(mgmt pushProviderConfiguration Ntfy)"
+open_provider_action
+waitfor 15 provider_is 18080 || fail "switching again did not restore Collie Whistle"
+note "KDE configuration after switching: $(mgmt pushProviderConfiguration Ntfy)"
 
 say "P5. import separate-account legacy v2 and canonical v3 enrollments through the GTK portal"
 python3 - "$FIX_V2" "$FIX_V3" <<'PY'
@@ -218,15 +214,20 @@ if old not in text:
 config.write_text(text.replace(old, new, 1), encoding="utf-8")
 PY
 note "the isolated test config allows only the fixture's synthetic HTTPS endpoint host"
-# Start both imports from the top: hosting, restore, privacy, consent, import.
+# The Devices view gates the relay link and import on the distributor and privacy checkboxes.
 enrollment_consent_set=0
 open_enrollment_chooser() {
-  focus_main
-  xdotool key --clearmodifiers Tab Tab Tab Tab
-  if [[ "$enrollment_consent_set" == 0 ]]; then
-    xdotool key --clearmodifiers space
-    enrollment_consent_set=1
+  if [[ "$enrollment_consent_set" == 1 ]]; then
+    # The first import returns focus to the import button in the same checklist.
+    xdotool windowfocus "$WID"
+    xdotool key --clearmodifiers Return
+    return
   fi
+  open_view 3
+  xdotool key --clearmodifiers Tab space
+  sleep 2
+  xdotool key --clearmodifiers Tab Tab space
+  enrollment_consent_set=1
   xdotool key --clearmodifiers Tab Return
 }
 

@@ -1,7 +1,7 @@
 //! Reaching this computer's push provider from anywhere: the phone's ntfy app subscribes to a public HTTPS URL that
-//! leads back to a second Collie Whistle, which only answers subscribers holding its token.
+//! leads back to a dedicated Collie Whistle, which only answers subscribers holding its token.
 //!
-//! KDE keeps using the first Whistle on loopback, without a token; that one is never exposed. The public one
+//! KDE can use a separate Whistle on loopback, without a token. The public one
 //! listens on [`crate::paths::PUBLIC_WHISTLE_PORT`], and one of these routes carries it to the internet:
 //!
 //! * tuns.sh: `ssh -R` to pico.sh's hosted sish. TLS ends at tuns.sh. Pack holds its own SSH key and pins the host key.
@@ -35,6 +35,22 @@ pub enum Route {
     Funnel { hostname: String },
     /// Any HTTPS origin the user already serves.
     Url { url: String },
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EndpointPolicy {
+    #[default]
+    SelfHostedOnly,
+    AllowExternal,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PublicConfig {
+    #[serde(flatten)]
+    pub route: Route,
+    #[serde(default)]
+    pub endpoint_policy: EndpointPolicy,
 }
 
 fn label_ok(s: &str, max: usize) -> bool {
@@ -71,7 +87,13 @@ pub fn https_origin(url: &str) -> Result<String, String> {
             "give an HTTPS origin such as https://push.example.org, without a path or query".into(),
         );
     }
-    Ok(format!("https://{host}"))
+    let port = port
+        .and_then(|p| p.parse::<u16>().ok())
+        .filter(|p| *p != 443);
+    Ok(match port {
+        Some(p) => format!("https://{name}:{p}"),
+        None => format!("https://{name}"),
+    })
 }
 
 impl Route {
@@ -106,7 +128,10 @@ impl Route {
                 }
             }
             Route::Cloudflare { hostname } => {
-                if !hostname_ok(hostname) {
+                if !hostname_ok(hostname)
+                    || hostname.ends_with(".trycloudflare.com")
+                    || hostname == "trycloudflare.com"
+                {
                     return Err(
                         "enter the public hostname you gave the tunnel, such as push.example.org"
                             .into(),
@@ -176,7 +201,7 @@ fn private_dir(p: &Path) -> Result<(), String> {
 }
 
 /// Replace `path` with `data`, mode 0600, atomically.
-fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
     let mut f = OpenOptions::new()
@@ -200,14 +225,21 @@ fn random_hex(n: usize) -> Result<String, String> {
 }
 
 impl Files {
-    pub fn load(&self) -> Option<Route> {
+    pub fn load(&self) -> Option<PublicConfig> {
         let text = fs::read_to_string(self.route()).ok()?;
-        serde_json::from_str::<Route>(&text).ok()?.validated().ok()
+        let mut config: PublicConfig = serde_json::from_str(&text).ok()?;
+        config.route = config.route.validated().ok()?;
+        Some(config)
     }
 
     /// Save `route`, making the provider token (once) and what the route needs: tuns.sh's pinned host key, or the
     /// Cloudflare token (required the first time, kept when `None` later).
-    pub fn save(&self, route: &Route, cloudflare_token: Option<&str>) -> Result<(), String> {
+    pub fn save(
+        &self,
+        route: &Route,
+        cloudflare_token: Option<&str>,
+        endpoint_policy: EndpointPolicy,
+    ) -> Result<(), String> {
         private_dir(&self.dir)?;
         if let Route::Cloudflare { .. } = route {
             match cloudflare_token.map(str::trim).filter(|t| !t.is_empty()) {
@@ -224,12 +256,17 @@ impl Files {
         if let Route::Tuns { .. } = route {
             write_private(&self.known_hosts(), format!("{TUNS_HOST_KEY}\n").as_bytes())?;
         }
-        if !self.provider_token().is_file() {
+        if self.provider_token_value().is_none() {
             write_private(&self.provider_token(), random_hex(32)?.as_bytes())?;
         }
         write_private(
             &self.route(),
-            serde_json::to_string(route).unwrap().as_bytes(),
+            serde_json::to_string(&PublicConfig {
+                route: route.clone(),
+                endpoint_policy,
+            })
+            .unwrap()
+            .as_bytes(),
         )
     }
 
@@ -250,6 +287,7 @@ impl Files {
         fs::read_to_string(self.provider_token())
             .ok()
             .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
     }
 
     /// Pack's own SSH key for tuns.sh, created on first use. Returns the public key line to add to pico.sh.
@@ -485,8 +523,8 @@ mod tests {
             user: "alice".into(),
             name: "collie".into(),
         };
-        f.save(&tuns, None).unwrap();
-        assert_eq!(f.load(), Some(tuns.clone()));
+        f.save(&tuns, None, EndpointPolicy::SelfHostedOnly).unwrap();
+        assert_eq!(f.load().map(|c| c.route), Some(tuns.clone()));
         let token = f.provider_token_value().unwrap();
         assert_eq!(token.len(), 64);
         assert_eq!(
@@ -509,15 +547,26 @@ mod tests {
         let cf = Route::Cloudflare {
             hostname: "push.example.org".into(),
         };
-        assert!(f.save(&cf, None).is_err());
-        assert_eq!(f.load(), Some(tuns), "a failed save changes nothing");
-        assert!(f.save(&cf, Some("bad token with spaces")).is_err());
-        f.save(&cf, Some(" eyJhIjoiYiJ9 ")).unwrap();
+        assert!(f.save(&cf, None, EndpointPolicy::SelfHostedOnly).is_err());
+        assert_eq!(
+            f.load().map(|c| c.route),
+            Some(tuns),
+            "a failed save changes nothing"
+        );
+        assert!(f
+            .save(
+                &cf,
+                Some("bad token with spaces"),
+                EndpointPolicy::SelfHostedOnly
+            )
+            .is_err());
+        f.save(&cf, Some(" eyJhIjoiYiJ9 "), EndpointPolicy::SelfHostedOnly)
+            .unwrap();
         assert_eq!(
             fs::read_to_string(f.cloudflare_token()).unwrap(),
             "eyJhIjoiYiJ9"
         );
-        f.save(&cf, None).unwrap();
+        f.save(&cf, None, EndpointPolicy::SelfHostedOnly).unwrap();
         assert_eq!(
             f.provider_token_value().unwrap(),
             token,
@@ -525,7 +574,7 @@ mod tests {
         );
 
         f.clear().unwrap();
-        assert_eq!(f.load(), None);
+        assert!(f.load().is_none());
         assert!(!f.cloudflare_token().exists());
         assert_eq!(f.provider_token_value().unwrap(), token);
         f.clear().unwrap();
@@ -538,7 +587,7 @@ mod tests {
             user: "alice".into(),
             name: "collie".into(),
         };
-        f.save(&tuns, None).unwrap();
+        f.save(&tuns, None, EndpointPolicy::SelfHostedOnly).unwrap();
         let c = tunnel_command(&tuns, &f, Path::new("ssh"), Path::new("cf"), 18081)
             .unwrap()
             .unwrap();
@@ -555,7 +604,8 @@ mod tests {
         let cf = Route::Cloudflare {
             hostname: "push.example.org".into(),
         };
-        f.save(&cf, Some("tok")).unwrap();
+        f.save(&cf, Some("tok"), EndpointPolicy::SelfHostedOnly)
+            .unwrap();
         let c = tunnel_command(&cf, &f, Path::new("ssh"), Path::new("cf"), 18081)
             .unwrap()
             .unwrap();

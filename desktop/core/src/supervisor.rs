@@ -2,10 +2,11 @@
 //! the window does not stop hosting. At most one runs per user: it holds a lock file.
 use crate::{
     enrollment,
+    kup::{Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
-    proto::{RemoteStatus, Reply, Request, Status},
-    remote::{self, Route},
+    proto::{PhoneProvider, RemoteStatus, Reply, Request, Status},
+    remote::{self, EndpointPolicy, PublicConfig, Route},
     sidecar::{Sidecar, Spec},
 };
 use std::{
@@ -19,7 +20,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
     sync::{Arc, Mutex},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 static TERM: AtomicBool = AtomicBool::new(false);
@@ -121,14 +122,27 @@ pub struct Supervisor {
     bins: Bins,
     settings: Settings,
     whistle: Sidecar,
-    colliesocket: Sidecar,
-    /// The public provider and its tunnel, while a route is set.
-    remote: Mutex<Option<RemoteRun>>,
+    services: Mutex<Services>,
+    /// Serialize policy, service toggles and imports without blocking status during an import.
+    changes: Mutex<()>,
+    devices: Mutex<Option<DeviceSnapshot>>,
     stop: AtomicBool,
+}
+
+struct DeviceSnapshot {
+    checked_at: Instant,
+    reported: Option<Vec<enrollment::Device>>,
+}
+
+struct Services {
+    colliesocket: Sidecar,
+    relay_env: Vec<(String, String)>,
+    remote: Option<RemoteRun>,
 }
 
 struct RemoteRun {
     route: Route,
+    endpoint_policy: EndpointPolicy,
     provider: Sidecar,
     tunnel: Option<Sidecar>,
 }
@@ -136,13 +150,24 @@ struct RemoteRun {
 const BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
+fn has_enrollment(dirs: &Dirs, devices: Option<&[enrollment::Device]>) -> bool {
+    devices.map_or_else(
+        || dirs.enrolled_flag().exists(),
+        |devices| devices.iter().any(|device| device.active == Some(true)),
+    )
+}
+
 /// Start the public provider and the tunnel for `route` (already saved).
 fn start_remote(
     dirs: &Dirs,
     bins: &Bins,
     settings: &Settings,
-    route: Route,
+    config: PublicConfig,
 ) -> Result<RemoteRun, String> {
+    let PublicConfig {
+        route,
+        endpoint_policy,
+    } = config;
     let files = dirs.remote();
     let token = files
         .provider_token_value()
@@ -192,43 +217,176 @@ fn start_remote(
     });
     Ok(RemoteRun {
         route,
+        endpoint_policy,
         provider,
         tunnel,
     })
 }
 
+fn relay_env(public: Option<&PublicConfig>) -> Vec<(String, String)> {
+    let mut env = vec![("MOLLY_WEBSERVER".into(), "false".into())];
+    if let Some(public) = public.filter(|r| r.endpoint_policy == EndpointPolicy::SelfHostedOnly) {
+        let origin = public.route.public_url();
+        // CollieSocket applies the origin and query rules together, including on later Signal updates.
+        env.extend([
+            (
+                "MOLLY_ALLOWED_ENDPOINTS".into(),
+                serde_json::json!([&origin]).to_string(),
+            ),
+            (
+                "MOLLY_REQUIRED_ENDPOINT_QUERIES".into(),
+                serde_json::json!([format!("{origin}/?up=1")]).to_string(),
+            ),
+        ]);
+    }
+    env
+}
+
+fn relay(dirs: &Dirs, bins: &Bins, env: &[(String, String)], wanted: bool) -> Sidecar {
+    Sidecar::new(
+        Spec {
+            program: bins.colliesocket.clone(),
+            args: vec![
+                "-c".into(),
+                dirs.colliesocket_config().display().to_string(),
+                "server".into(),
+            ],
+            envs: env.to_vec(),
+            log: dirs.logs().join("colliesocket.log"),
+            backoff: BACKOFF,
+            max_backoff: MAX_BACKOFF,
+        },
+        wanted,
+    )
+}
+
+fn phone_provider(
+    devices: &[enrollment::Device],
+    verified: bool,
+    remote: Option<&RemoteStatus>,
+) -> PhoneProvider {
+    if !verified {
+        return PhoneProvider::Unverified;
+    }
+    let active: Vec<_> = devices.iter().filter(|d| d.active == Some(true)).collect();
+    let activity_known = devices.iter().all(|d| d.active.is_some());
+    if active.is_empty() {
+        return if activity_known {
+            PhoneProvider::NoActiveDevice
+        } else {
+            PhoneProvider::Unverified
+        };
+    }
+    if let Some(remote) = remote {
+        if active.iter().any(|d| {
+            d.endpoint_origin
+                .as_ref()
+                .is_some_and(|origin| origin != &remote.public_url)
+        }) {
+            return PhoneProvider::DifferentOrigin;
+        }
+        if activity_known && active.iter().all(|d| d.endpoint_origin.is_some()) {
+            return if remote.provider.responding {
+                PhoneProvider::ThisComputer
+            } else {
+                PhoneProvider::PublicUnavailable
+            };
+        }
+    } else if activity_known && active.iter().all(|d| d.endpoint_origin.is_some()) {
+        return PhoneProvider::External;
+    }
+    PhoneProvider::Unverified
+}
+
 impl Supervisor {
+    fn devices(&self, env: &[(String, String)]) -> (Vec<enrollment::Device>, bool) {
+        let mut cache = self.devices.lock().unwrap();
+        if cache
+            .as_ref()
+            .is_none_or(|snapshot| snapshot.checked_at.elapsed() >= Duration::from_secs(5))
+        {
+            let result = enrollment::status(
+                &self.bins.colliesocket,
+                &self.dirs.colliesocket_config(),
+                env,
+            );
+            *cache = Some(DeviceSnapshot {
+                checked_at: Instant::now(),
+                reported: result,
+            });
+        }
+        match cache
+            .as_ref()
+            .and_then(|snapshot| snapshot.reported.as_ref())
+        {
+            Some(devices) => (devices.clone(), true),
+            None if self.dirs.enrolled_flag().exists() => {
+                (vec![enrollment::Device::unverified()], false)
+            }
+            None => (vec![], false),
+        }
+    }
+
     fn status(&self) -> Status {
-        let enrolled = self.dirs.enrolled_flag().exists();
-        let mut colliesocket = self.colliesocket.status(ready(self.settings.ready_port));
-        if !enrolled && colliesocket.state == "stopped" {
+        let services = self.services.lock().unwrap();
+        let (devices, devices_verified) = self.devices(&services.relay_env);
+        let enrolled = has_enrollment(&self.dirs, devices_verified.then_some(&devices));
+        let relay_enabled = !self.dirs.relay_paused().exists();
+        let local_provider_enabled = self.whistle.wanted();
+        let mut colliesocket = services
+            .colliesocket
+            .status(services.colliesocket.wanted() && ready(self.settings.ready_port));
+        if relay_enabled && !enrolled && colliesocket.state == "stopped" {
             colliesocket.state = "not-enrolled".into();
         }
+        let remote = services.remote.as_ref().map(|r| RemoteStatus {
+            public_url: r.route.public_url(),
+            tls_ends: r.route.tls_ends().into(),
+            route: r.route.clone(),
+            endpoint_policy: r.endpoint_policy,
+            provider: r
+                .provider
+                .status(listening(self.settings.public_whistle_port)),
+            tunnel: r.tunnel.as_ref().map(|t| t.status(true)),
+        });
         Status {
             supervisor_pid: std::process::id(),
             whistle_url: whistle_url(self.settings.whistle_port),
-            whistle: self.whistle.status(listening(self.settings.whistle_port)),
+            whistle: self
+                .whistle
+                .status(local_provider_enabled && listening(self.settings.whistle_port)),
             colliesocket,
             enrolled,
-            remote: self.remote.lock().unwrap().as_ref().map(|r| RemoteStatus {
-                public_url: r.route.public_url(),
-                tls_ends: r.route.tls_ends().into(),
-                route: r.route.clone(),
-                provider: r
-                    .provider
-                    .status(listening(self.settings.public_whistle_port)),
-                tunnel: r.tunnel.as_ref().map(|t| t.status(true)),
-            }),
+            relay_enabled,
+            local_provider_enabled,
+            phone_provider: phone_provider(&devices, devices_verified, remote.as_ref()),
+            devices,
+            devices_verified,
+            remote,
+        }
+    }
+
+    fn status_reply(&self) -> Reply {
+        Reply {
+            ok: true,
+            status: Some(self.status()),
+            ..Default::default()
+        }
+    }
+
+    fn update_relay_policy(&self, services: &mut Services, config: Option<&PublicConfig>) {
+        let env = relay_env(config);
+        if services.relay_env != env {
+            let wanted = services.colliesocket.wanted();
+            services.colliesocket.stop();
+            services.colliesocket = relay(&self.dirs, &self.bins, &env, wanted);
+            services.relay_env = env;
         }
     }
 
     fn handle(&self, req: Request) -> Reply {
         match req {
-            Request::Status => Reply {
-                ok: true,
-                status: Some(self.status()),
-                ..Default::default()
-            },
+            Request::Status => self.status_reply(),
             Request::PhoneLink => match phone_link::configured_phone_link(
                 &self.bins.colliesocket,
                 &self.dirs.colliesocket_config(),
@@ -250,45 +408,81 @@ impl Supervisor {
             Request::SetRoute {
                 route,
                 cloudflare_token,
+                endpoint_policy,
             } => {
                 let route = match route.validated() {
                     Ok(r) => r,
                     Err(e) => return Reply::err(e),
                 };
                 // Keep the saved route and the running sidecars in the same critical section.
-                let mut run = self.remote.lock().unwrap();
+                let _change = self.changes.lock().unwrap();
+                let mut services = self.services.lock().unwrap();
                 let files = self.dirs.remote();
-                if let Err(e) = files.save(&route, cloudflare_token.as_deref()) {
+                if matches!(route, Route::Tuns { .. }) && !files.ssh_key().is_file() {
+                    return Reply::err("Pack's SSH key for tuns.sh is missing");
+                }
+                if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
                     return Reply::err(e);
                 }
                 // Stop the old tunnel before the new one takes the port.
-                *run = None;
-                match start_remote(&self.dirs, &self.bins, &self.settings, route) {
-                    Ok(r) => *run = Some(r),
+                services.remote = None;
+                let config = PublicConfig {
+                    route,
+                    endpoint_policy,
+                };
+                self.update_relay_policy(&mut services, Some(&config));
+                match start_remote(&self.dirs, &self.bins, &self.settings, config) {
+                    Ok(r) => services.remote = Some(r),
                     Err(e) => return Reply::err(e),
                 }
-                drop(run);
-                Reply {
-                    ok: true,
-                    status: Some(self.status()),
-                    ..Default::default()
-                }
+                drop(services);
+                self.status_reply()
             }
             Request::ClearRoute => {
-                let mut run = self.remote.lock().unwrap();
-                *run = None;
+                let _change = self.changes.lock().unwrap();
+                let mut services = self.services.lock().unwrap();
                 if let Err(e) = self.dirs.remote().clear() {
                     return Reply::err(e);
                 }
-                drop(run);
-                Reply {
-                    ok: true,
-                    status: Some(self.status()),
-                    ..Default::default()
+                services.remote = None;
+                self.update_relay_policy(&mut services, None);
+                drop(services);
+                self.status_reply()
+            }
+            Request::SetRelay { enabled } => {
+                let _change = self.changes.lock().unwrap();
+                let path = self.dirs.relay_paused();
+                let saved = if enabled {
+                    match fs::remove_file(path) {
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                        result => result,
+                    }
+                } else {
+                    fs::write(path, b"")
+                };
+                if let Err(e) = saved {
+                    return Reply::err(format!("cannot save relay preference: {e}"));
                 }
+                let services = self.services.lock().unwrap();
+                let (devices, verified) = self.devices(&services.relay_env);
+                let enrolled = has_enrollment(&self.dirs, verified.then_some(&devices));
+                services.colliesocket.set_wanted(enabled && enrolled);
+                drop(services);
+                self.status_reply()
+            }
+            Request::SetLocalProvider { enabled } => {
+                let _change = self.changes.lock().unwrap();
+                if let Err(e) = remote::write_private(
+                    &self.dirs.local_provider_preference(),
+                    if enabled { b"on\n" } else { b"off\n" },
+                ) {
+                    return Reply::err(e);
+                }
+                self.whistle.set_wanted(enabled);
+                self.status_reply()
             }
             Request::CheckRoute => {
-                let url = match self.remote.lock().unwrap().as_ref() {
+                let url = match self.services.lock().unwrap().remote.as_ref() {
                     Some(r) => r.route.public_url(),
                     None => return Reply::err("no public route is set"),
                 };
@@ -302,6 +496,7 @@ impl Supervisor {
                 }
             }
             Request::ImportEnrollment { path } => {
+                let _change = self.changes.lock().unwrap();
                 let copy = std::path::PathBuf::from(&path);
                 // Only files staged in our own incoming directory are accepted: a client cannot make us read anything else.
                 let inside = copy.parent().and_then(|p| p.canonicalize().ok())
@@ -309,11 +504,13 @@ impl Supervisor {
                 if !inside {
                     return Reply::err("the enrollment file must be a staged copy");
                 }
-                let (r, cleanup_warning) = enrollment::import(
+                let env = self.services.lock().unwrap().relay_env.clone();
+                let (r, cleanup_warning) = enrollment::import_with_env(
                     &self.bins.colliesocket,
                     &self.dirs.colliesocket_config(),
                     &copy,
                     Duration::from_secs(30),
+                    &env,
                 );
                 match r {
                     Ok(detail) => {
@@ -323,7 +520,10 @@ impl Supervisor {
                                 ..Reply::err(format!("imported, but cannot record it: {e}"))
                             };
                         }
-                        self.colliesocket.start();
+                        *self.devices.lock().unwrap() = None;
+                        if !self.dirs.relay_paused().exists() {
+                            self.services.lock().unwrap().colliesocket.start();
+                        }
                         Reply {
                             ok: true,
                             detail: Some(detail),
@@ -412,40 +612,69 @@ pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
             backoff: base,
             max_backoff: max,
         },
-        true,
+        fs::read_to_string(dirs.local_provider_preference()).is_ok_and(|s| s.trim() == "on"),
     );
-    let colliesocket = Sidecar::new(
-        Spec {
-            program: bins.colliesocket.clone(),
-            args: vec!["-c".into(), cfg.display().to_string(), "server".into()],
-            envs: vec![],
-            log: dirs.logs().join("colliesocket.log"),
-            backoff: base,
-            max_backoff: max,
+    let public = dirs.remote().load();
+    let env = relay_env(public.as_ref());
+    let devices = enrollment::status(&bins.colliesocket, &cfg, &env);
+    let colliesocket = relay(
+        &dirs,
+        &bins,
+        &env,
+        !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
+    );
+    let remote = public.and_then(
+        |config| match start_remote(&dirs, &bins, &settings, config) {
+            Ok(r) => Some(r),
+            Err(e) => {
+                log(&dirs, &format!("public route not started: {e}"));
+                None
+            }
         },
-        dirs.enrolled_flag().exists(),
     );
     let sup = Arc::new(Supervisor {
         dirs: dirs.clone(),
         bins,
         settings,
         whistle,
-        colliesocket,
-        remote: Mutex::new(None),
+        services: Mutex::new(Services {
+            colliesocket,
+            relay_env: env,
+            remote,
+        }),
+        changes: Mutex::new(()),
+        devices: Mutex::new(Some(DeviceSnapshot {
+            checked_at: Instant::now(),
+            reported: devices,
+        })),
         stop: AtomicBool::new(false),
     });
-    if let Some(route) = dirs.remote().load() {
-        match start_remote(&dirs, &sup.bins, &sup.settings, route) {
-            Ok(r) => *sup.remote.lock().unwrap() = Some(r),
-            Err(e) => log(&dirs, &format!("public route not started: {e}")),
-        }
-    }
 
     let sock = dirs.socket();
     let _ = fs::remove_file(&sock); // stale from a crash: we hold the lock, so nobody is serving it
     let listener = UnixListener::bind(&sock)?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
+    // Existing installs may already point KDE at Pack. Follow that setting until explicitly toggled.
+    let weak = Arc::downgrade(&sup);
+    thread::spawn(move || {
+        while let Some(sup) = weak.upgrade() {
+            let preference = sup.dirs.local_provider_preference();
+            if preference.exists() || sup.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Ok(current) =
+                Kup::session().and_then(|k| k.current(&whistle_url(sup.settings.whistle_port)))
+            {
+                let _change = sup.changes.lock().unwrap();
+                if !preference.exists() && !sup.stop.load(Ordering::SeqCst) {
+                    sup.whistle.set_wanted(current == Current::Ours);
+                }
+            }
+            drop(sup);
+            thread::sleep(Duration::from_secs(5));
+        }
+    });
     log(
         &dirs,
         &format!("supervisor started, pid {}", std::process::id()),
@@ -470,9 +699,11 @@ pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
         }
     }
     log(&dirs, "supervisor stopping");
-    *sup.remote.lock().unwrap() = None;
+    let _change = sup.changes.lock().unwrap();
+    let mut services = sup.services.lock().unwrap();
+    services.remote = None;
     sup.whistle.stop();
-    sup.colliesocket.stop();
+    services.colliesocket.stop();
     let _ = fs::remove_file(&sock);
     drop(lock);
     Ok(())

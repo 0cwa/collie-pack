@@ -124,6 +124,7 @@ def main():
                 raise RuntimeError('Socket binary lacks the test-only Signal override; refusing to start it')
             subprocess.run([str(HERE / 'pack-host'), 'install', '--origin', origin, '--provider', PROVIDER, '--socket', SENDER], env=env, check=True)
             data = home / '.local/share/collie-pack-host'
+            token = (data / 'provider.env').read_text().strip().removeprefix('WHISTLE_TOKEN=')
             config = data / 'config.toml'
             with config.open('a') as output:
                 output.write('test_signal_url = ' + json.dumps(signal.url) + '\n')
@@ -143,7 +144,9 @@ def main():
                 with sqlite3.connect(data / 'state/db.sqlite') as db:
                     return {row[0] for row in db.execute('SELECT event_id FROM encrypted_push_event_ids')}
             def messages(topic):
-                with urllib.request.urlopen(origin + '/' + topic + '/json?poll=1', context=client_tls, timeout=5) as response:
+                req = urllib.request.Request(origin + '/' + topic + '/json?poll=1',
+                                             headers={'Authorization': 'Bearer ' + token})
+                with urllib.request.urlopen(req, context=client_tls, timeout=5) as response:
                     events = [json.loads(line) for line in response.read().splitlines()]
                 result = []
                 for event in events:
@@ -166,7 +169,7 @@ def main():
             def signal_frame(content):
                 signal.wait_ack(signal.send_envelope(fake.signal_envelope(urgent=False, content=content)))
                 signal.wait_ack(signal.send_envelope(fake.signal_envelope(urgent=False)))
-            provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080'), stdout=subprocess.DEVNULL)
+            provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080', WHISTLE_TOKEN=token), stdout=subprocess.DEVNULL)
             integration.wait_port(18080)
             with logs.open('wb') as log:
                 sender = subprocess.Popen(command + ['server'], env=env, stdout=log, stderr=log)

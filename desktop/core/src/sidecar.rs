@@ -64,7 +64,11 @@ impl Sidecar {
 
     /// Start it (if stopped) and keep it running.
     pub fn start(&self) {
-        self.shared.state.lock().unwrap().wanted = true;
+        self.set_wanted(true);
+    }
+
+    pub fn set_wanted(&self, wanted: bool) {
+        self.shared.state.lock().unwrap().wanted = wanted;
         self.shared.wake.notify_all();
     }
 
@@ -79,19 +83,19 @@ impl Sidecar {
 
     pub fn status(&self, responding: bool) -> SidecarStatus {
         let (pid, restarts, last_exit, wanted) = self.snapshot();
-        let state = if pid.is_some() {
-            "running"
-        } else if wanted {
-            "restarting"
-        } else {
+        let state = if !wanted {
             "stopped"
+        } else if pid.is_some() {
+            "running"
+        } else {
+            "restarting"
         };
         SidecarStatus {
             state: state.into(),
             pid,
             restarts,
             last_exit,
-            responding: responding && pid.is_some(),
+            responding: responding && wanted && pid.is_some(),
         }
     }
 
@@ -122,6 +126,8 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .open(&spec.log)?;
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
+        // A provider gets a subscriber token only from its explicit sidecar configuration.
+        .env_remove("WHISTLE_TOKEN")
         .envs(spec.envs.iter().cloned())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
@@ -183,24 +189,28 @@ fn run(shared: Arc<Shared>, spec: Spec) {
         // Poll for exit so a stop request can interrupt.
         let exit = loop {
             match child.try_wait() {
-                Ok(Some(st)) => break describe(st),
+                Ok(Some(st)) => break Some(describe(st)),
                 Ok(None) => {}
-                Err(e) => break format!("wait failed: {e}"),
+                Err(e) => break Some(format!("wait failed: {e}")),
             }
             let s = shared.state.lock().unwrap();
-            if s.shutdown {
+            if s.shutdown || !s.wanted {
                 drop(s);
                 terminate(&mut child);
                 let mut s = shared.state.lock().unwrap();
                 s.pid = None;
                 s.last_exit = Some("stopped".into());
-                return;
+                break None;
             }
             let (guard, _) = shared
                 .wake
                 .wait_timeout(s, Duration::from_millis(100))
                 .unwrap();
             drop(guard);
+        };
+        let Some(exit) = exit else {
+            backoff = spec.backoff;
+            continue;
         };
         {
             let mut s = shared.state.lock().unwrap();
@@ -222,7 +232,7 @@ fn run(shared: Arc<Shared>, spec: Spec) {
 fn sleep_or_shutdown(shared: &Shared, d: Duration) -> bool {
     let deadline = Instant::now() + d;
     let mut s = shared.state.lock().unwrap();
-    while !s.shutdown {
+    while !s.shutdown && s.wanted {
         let now = Instant::now();
         if now >= deadline {
             break;

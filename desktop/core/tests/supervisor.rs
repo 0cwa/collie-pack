@@ -3,7 +3,7 @@ use pack_core::{
     client, enrollment,
     paths::{Bins, Dirs, Settings},
     proto::Request,
-    remote::Route,
+    remote::{EndpointPolicy, Route},
     supervisor,
 };
 use std::{
@@ -38,7 +38,7 @@ fn supervises_restarts_imports_and_stops() {
     fs::create_dir(&bin).unwrap();
     script(&bin.join("collie-whistle"), "exec sleep 600");
     // Fake CollieSocket: `-c cfg enrollment import --file F` requires a 0600 file; `-c cfg server` runs.
-    script(&bin.join("colliesocket"), "if [ \"$3\" = vapid ]; then printf 'vapid t=signature,k=BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI\\n'; exit 0; fi\nif [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
+    script(&bin.join("colliesocket"), "if [ \"$3\" = vapid ]; then printf 'vapid t=signature,k=BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI\\n'; exit 0; fi\nif [ \"$3:$4\" = enrollment:status ]; then cat \"$(dirname \"$2\")/test-status.json\"; exit $?; fi\nif [ \"$3\" = enrollment ]; then [ \"$(stat -c %a \"$6\")\" = 600 ] && echo '{\"status\":\"accepted\"}' && exit 0; exit 1; fi\nexec sleep 600");
     let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
     // Fake cloudflared: records its arguments and token, then stays up like a connected tunnel.
     let seen = tmp.path().join("cloudflared.seen");
@@ -80,7 +80,22 @@ fn supervises_restarts_imports_and_stops() {
     ));
 
     let st = client::status(&dirs).unwrap();
-    assert_eq!(st.whistle.state, "running");
+    assert_eq!(st.whistle.state, "stopped");
+    assert!(!st.local_provider_enabled);
+    assert!(st.remote.is_none());
+    let set_local = |enabled| {
+        client::request(
+            &dirs,
+            &Request::SetLocalProvider { enabled },
+            Duration::from_secs(10),
+        )
+        .unwrap()
+    };
+    assert!(set_local(true).ok);
+    wait_for("explicit local provider start", || {
+        client::status(&dirs).unwrap().whistle.pid.is_some()
+    });
+    let st = client::status(&dirs).unwrap();
     assert_eq!(st.colliesocket.state, "not-enrolled");
     assert!(!st.enrolled);
     assert_eq!(st.whistle_url, "http://127.0.0.1:18080");
@@ -171,6 +186,7 @@ fn supervises_restarts_imports_and_stops() {
                     hostname: "Push.Example.org".into(),
                 },
                 cloudflare_token: token.map(String::from),
+                endpoint_policy: EndpointPolicy::SelfHostedOnly,
             },
             Duration::from_secs(10),
         )
@@ -183,7 +199,16 @@ fn supervises_restarts_imports_and_stops() {
     );
     let r = set(Some("cf-secret"));
     assert!(r.ok, "{:?}", r.error);
-    let remote = r.status.unwrap().remote.unwrap();
+    let st = r.status.unwrap();
+    assert!(!st.devices_verified);
+    assert_eq!(st.devices[0].mode, "unverified");
+    assert_eq!(st.devices[0].endpoint_origin, None);
+    assert_eq!(
+        st.phone_provider,
+        pack_core::proto::PhoneProvider::Unverified
+    );
+    let remote = st.remote.unwrap();
+    assert_eq!(remote.endpoint_policy, EndpointPolicy::SelfHostedOnly);
     assert_eq!(remote.public_url, "https://push.example.org");
     assert_eq!(remote.tls_ends, "Cloudflare");
     wait_for("tunnel", || {
@@ -198,6 +223,35 @@ fn supervises_restarts_imports_and_stops() {
         .unwrap()
         .pid
         .unwrap();
+    let pause = client::request(
+        &dirs,
+        &Request::SetRelay { enabled: false },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    let st = pause.status.unwrap();
+    assert!(!st.relay_enabled);
+    assert_eq!(st.colliesocket.state, "stopped");
+    assert!(st.local_provider_enabled && st.remote.is_some());
+    assert!(set_local(false).ok);
+    assert!(client::status(&dirs).unwrap().remote.is_some());
+    assert!(
+        client::request(
+            &dirs,
+            &Request::SetRelay { enabled: true },
+            Duration::from_secs(10)
+        )
+        .unwrap()
+        .ok
+    );
+    fs::write(dirs.colliesocket_dir().join("test-status.json"), r#"{"enrollments":[{"device_id":2,"account_id":"account","mode":"encrypted_v3","selected_event_version":3,"has_control_key":true,"endpoint_origin":"https://EXTERNAL.example:443/","active":true},{"device_id":3,"mode":"legacy_unkeyed","endpoint_origin":"https://push.example.org","active":false}]}"#).unwrap();
+    wait_for("both receiver records and endpoint mismatch", || {
+        let st = client::status(&dirs).unwrap();
+        st.devices_verified
+            && st.devices.len() == 2
+            && st.devices[0].endpoint_origin.as_deref() == Some("https://external.example")
+            && st.phone_provider == pack_core::proto::PhoneProvider::DifferentOrigin
+    });
     // Clearing stops both and forgets the Cloudflare token.
     let r = client::request(&dirs, &Request::ClearRoute, Duration::from_secs(10)).unwrap();
     assert!(r.ok && r.status.unwrap().remote.is_none());
@@ -223,6 +277,7 @@ fn supervises_restarts_imports_and_stops() {
                         url: "https://another.example.org".into(),
                     },
                     cloudflare_token: None,
+                    endpoint_policy: EndpointPolicy::AllowExternal,
                 },
                 Duration::from_secs(10),
             )
@@ -232,7 +287,7 @@ fn supervises_restarts_imports_and_stops() {
         });
         assert_eq!(
             client::status(&dirs).unwrap().remote.map(|r| r.route),
-            dirs.remote().load(),
+            dirs.remote().load().map(|c| c.route),
             "the live route and the route restored after restart must agree"
         );
     }

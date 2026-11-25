@@ -11,14 +11,17 @@ COLLIESOCKET_COMMIT=47397033d415bd744518fbfb7643b30434ee5121
 RUST_TOOLCHAIN=$HOME/.rustup/toolchains/1.90.0-x86_64-unknown-linux-gnu/bin
 OPENSSL_DIR=${OPENSSL_DIR:-}
 mkdir -p "$OUT" "$T"
-mkdir -p "$T/src-whistle" "$T/src-colliesocket"
-git -C "$WHISTLE_SRC" archive "$WHISTLE_COMMIT" | tar -x -C "$T/src-whistle"
-git -C "$COLLIESOCKET_SRC" archive "$COLLIESOCKET_COMMIT" | tar -x -C "$T/src-colliesocket"
-(cd "$T/src-whistle" && CARGO_TARGET_DIR=$T/target-whistle RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+T=$(cd "$T" && pwd)
+work=$(mktemp -d "$T/source.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/whistle" "$work/socket"
+git -C "$WHISTLE_SRC" archive "$WHISTLE_COMMIT" | tar -x -C "$work/whistle"
+git -C "$COLLIESOCKET_SRC" archive "$COLLIESOCKET_COMMIT" | tar -x -C "$work/socket"
+(cd "$work/whistle" && CARGO_TARGET_DIR=$T/target-whistle RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
 if [ -n "$OPENSSL_DIR" ]; then
-  (cd "$T/src-colliesocket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc OPENSSL_DIR=$OPENSSL_DIR "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+  (cd "$work/socket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc OPENSSL_DIR=$OPENSSL_DIR "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
 else
-  (cd "$T/src-colliesocket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+  (cd "$work/socket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
 fi
 install -m755 "$T/target-whistle/release/collie-whistle" "$OUT/collie-whistle"
 # The CollieSocket crate still builds a binary called mollysocket.

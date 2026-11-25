@@ -80,9 +80,6 @@ pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> O
 
 /// Copy `src` (typically a path from the file chooser portal) to a new 0600 file in `incoming`.
 pub fn stage_copy(src: &Path, incoming: &Path) -> Result<PathBuf, String> {
-    fs::create_dir_all(incoming)
-        .map_err(|e| format!("cannot create {}: {e}", incoming.display()))?;
-    fs::set_permissions(incoming, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let mut data = Vec::new();
     fs::File::open(src)
         .map_err(|e| format!("cannot open {}: {e}", src.display()))?
@@ -92,6 +89,17 @@ pub fn stage_copy(src: &Path, incoming: &Path) -> Result<PathBuf, String> {
     if data.len() as u64 > MAX_BYTES {
         return Err("the file is too large to be an enrollment".into());
     }
+    stage_bytes(&data, incoming)
+}
+
+/// Stage bytes received through an authenticated local transport using the same private-copy rules as a file import.
+pub fn stage_bytes(data: &[u8], incoming: &Path) -> Result<PathBuf, String> {
+    if data.len() as u64 > MAX_BYTES {
+        return Err("the file is too large to be an enrollment".into());
+    }
+    fs::create_dir_all(incoming)
+        .map_err(|e| format!("cannot create {}: {e}", incoming.display()))?;
+    fs::set_permissions(incoming, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
@@ -103,7 +111,7 @@ pub fn stage_copy(src: &Path, incoming: &Path) -> Result<PathBuf, String> {
         .mode(0o600)
         .open(&dest)
         .map_err(|e| e.to_string())?;
-    let written = out.write_all(&data).and_then(|_| out.sync_all());
+    let written = out.write_all(data).and_then(|_| out.sync_all());
     if let Err(e) = written {
         let _ = fs::remove_file(&dest);
         return Err(e.to_string());

@@ -16,7 +16,7 @@
   <a href="#hosting" aria-current="page">Overview</a>
   <a href="#remote">Push Server &amp; Public Access</a>
   <a href="#enroll">Devices</a>
-  <a href="#kup">Desktop Push &amp; System</a>
+  <a href="#kup" data-capability="desktop">Desktop Push &amp; System</a>
 </nav>
 <main>
   <section id="hosting" aria-labelledby="hosting-title">
@@ -39,7 +39,7 @@
       <article class="service">
         <h3>Collie Whistle <small>Self-hosted push server</small></h3>
         <p id="whistle-summary" role="status">Checking…</p>
-        <p class="row"><a href="#remote">Manage public access</a> <a href="#kup">Manage Desktop Push</a></p>
+        <p class="row"><a href="#remote">Manage public access</a> <a href="#kup" data-capability="desktop">Manage Desktop Push</a></p>
       </article>
     </div>
     <p id="services-message" role="status" hidden></p>
@@ -169,7 +169,7 @@
     </ol>
   </section>
 
-  <section id="kup" aria-labelledby="kup-title" hidden>
+  <section id="kup" aria-labelledby="kup-title" data-capability="desktop" hidden>
     <h2 id="kup-title" tabindex="-1">Desktop Push &amp; System</h2>
     <h3>KDE push notifications</h3>
     <dl class="facts">

@@ -12,9 +12,11 @@
 
 pub mod client;
 pub mod enrollment;
+#[cfg(feature = "desktop")]
 pub mod kup;
 pub mod paths;
 pub mod phone_link;
+#[cfg(feature = "desktop")]
 pub mod portal;
 pub mod proto;
 pub mod remote;

@@ -1,6 +1,45 @@
 'use strict';
 
-const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+const desktopTransport = !!window.__TAURI__;
+let webToken = null;
+if (!desktopTransport) {
+  document.body.classList.add('headless');
+  for (const node of document.querySelectorAll('[data-capability="desktop"]')) node.hidden = true;
+  webToken = sessionStorage.getItem('collie-pack-token');
+}
+async function invoke(command, args) {
+  if (desktopTransport) return window.__TAURI__.core.invoke(command, args);
+  if (!webToken) {
+    webToken = window.prompt('Enter the Collie Pack web session token');
+    if (!webToken) throw new Error('A web session token is required.');
+    sessionStorage.setItem('collie-pack-token', webToken);
+  }
+  let payload = args || {};
+  if (command === 'import_enrollment') {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.json,application/json';
+    const file = await new Promise((resolve) => {
+      picker.addEventListener('change', () => resolve(picker.files?.[0] || null), { once: true });
+      picker.click();
+    });
+    if (!file) return { outcome: 'cancelled' };
+    if (file.size > 8192) throw new Error('The file is too large to be an enrollment.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    payload = { contents_base64: btoa(binary) };
+  }
+  const response = await fetch(`/api/${encodeURIComponent(command)}`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${webToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    cache: 'no-store'
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
+  return result;
+}
 const $ = (id) => document.getElementById(id);
 const say = (el, value, cls = '') => {
   if (el.textContent !== value) el.textContent = value;
@@ -10,7 +49,7 @@ const feedback = (id, value, cls) => {
   say($(id), value, cls);
   $(id).hidden = !value;
 };
-const views = ['hosting', 'remote', 'enroll', 'kup'];
+const views = desktopTransport ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
 function showView(focus) {
   const requested = location.hash.slice(1);
@@ -267,7 +306,7 @@ $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
   catch { /* Refresh the desktop's reported result. */ }
   finally {
     currentTarget.disabled = false;
-    refreshBackground();
+    if (desktopTransport) refreshBackground();
   }
 });
 
@@ -492,8 +531,10 @@ $('enroll-import').addEventListener('click', async () => {
 
 function tick() {
   refreshHosting();
-  refreshKup();
-  if (!$('bg-ask').disabled) refreshBackground();
+  if (desktopTransport) {
+    refreshKup();
+    if (!$('bg-ask').disabled) refreshBackground();
+  }
 }
 window.addEventListener('hashchange', tick);
 showView(false);

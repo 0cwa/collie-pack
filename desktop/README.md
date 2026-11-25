@@ -6,6 +6,29 @@ A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.co
 
 Follow the path from Signal through CollieSocket and a push server to the phone. The service cards show relay and Whistle status separately. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
 
+## Headless CLI and web UI
+
+Build the standalone Linux CLI without Tauri, GTK, KUnifiedPush D-Bus code, or Flatpak portal code:
+
+```sh
+cargo build --locked --release -p pack-core --no-default-features --features headless --bin collie-pack-headless
+```
+
+Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI or set `COLLIE_PACK_BIN_DIR`. The CLI uses the same per-user data and supervisor as the desktop app:
+
+```sh
+collie-pack-headless status --json
+collie-pack-headless link-qr
+collie-pack-headless devices
+collie-pack-headless enroll /private/path/enrollment.json
+collie-pack-headless route show
+collie-pack-headless route check
+```
+
+`route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
+
+Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. The page prompts for it and stores it in the current tab's session storage. The API requires that token for every command. Binding to another address requires `--allow-non-loopback`, and the API remains authenticated; use a trusted TLS proxy for non-loopback access because the built-in server uses HTTP. The browser transport hides KDE and Start-at-login controls while shared hosting, route, enrollment and device controls use the same supervisor.
+
 ## Push Server & Public Access
 
 Optional. Saving a route turns on token-guarded Collie Whistle at `127.0.0.1:18081`. CollieSocket connects outbound to Signal and needs no tunnel. The separate KDE provider is loopback-only.

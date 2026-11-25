@@ -1,0 +1,1109 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use pack_core::{
+    client,
+    enrollment::{self, ImportOutcome},
+    paths::{Bins, Dirs, Settings},
+    phone_link::PhoneLink,
+    proto::{PhoneProvider, Reply, Request, Status},
+    remote::{Check, EndpointPolicy, Route},
+    supervisor,
+};
+use qrcodegen::{QrCode, QrCodeEcc};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    fs,
+    io::{Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    os::unix::fs::PermissionsExt,
+    os::unix::process::CommandExt,
+    path::Path,
+    process::{Command, Stdio},
+    time::Duration,
+};
+
+const HELP: &str = "Collie Pack headless\n\
+Usage:\n\
+  collie-pack-headless daemon\n\
+  collie-pack-headless status [--json]\n\
+  collie-pack-headless link-qr\n\
+  collie-pack-headless devices [--json]\n\
+  collie-pack-headless enroll <file>\n\
+  collie-pack-headless route show|clear|check\n\
+  collie-pack-headless route set tuns --user <name> [--name <tunnel>] [--allow-external]\n\
+  collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
+  collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
+  collie-pack-headless route set url --url https://<host> [--allow-external]\n\
+  collie-pack-headless web [--listen 127.0.0.1:18090] [--allow-non-loopback]\n";
+
+fn main() {
+    if let Err(error) = run(std::env::args().skip(1).collect()) {
+        eprintln!("collie-pack-headless: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn run(args: Vec<String>) -> Result<(), String> {
+    if args.is_empty()
+        || args
+            .first()
+            .is_some_and(|c| matches!(c.as_str(), "--help" | "-h" | "help"))
+    {
+        print!("{HELP}");
+        return Ok(());
+    }
+    let dirs = Dirs::from_env_headless()?;
+    run_with_dirs(args, &dirs)
+}
+
+fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
+    let Some(command) = args.first().map(String::as_str) else {
+        print!("{HELP}");
+        return Ok(());
+    };
+    if matches!(command, "--help" | "-h" | "help") {
+        print!("{HELP}");
+        return Ok(());
+    }
+    match command {
+        "daemon" => {
+            match supervisor::run_headless(dirs.clone(), Bins::locate(), Settings::default()) {
+                Ok(()) => Ok(()),
+                Err(supervisor::Error::AlreadyRunning) => {
+                    Err("the supervisor is already running".into())
+                }
+                Err(error) => Err(error.to_string()),
+            }
+        }
+        "status" => {
+            let status = status(dirs)?;
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", status_json(&status)?);
+            } else {
+                print_status(&status);
+            }
+            Ok(())
+        }
+        "devices" => {
+            let status = status(dirs)?;
+            if args.iter().any(|a| a == "--json") {
+                println!("{}", devices_json(&status)?);
+            } else {
+                print_devices(&status);
+            }
+            Ok(())
+        }
+        "link-qr" => {
+            let _ = ensure_supervisor(dirs)?;
+            let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
+            let link: PhoneLink = reply_detail(reply)?;
+            println!("{}", link.link);
+            terminal_qr(&link.link)?;
+            Ok(())
+        }
+        "enroll" => {
+            let path = args
+                .get(1)
+                .ok_or("usage: collie-pack-headless enroll <file>")?;
+            enroll(dirs, Path::new(path))
+        }
+        "route" => route_command(dirs, &args[1..]),
+        "check-route" => route_check(dirs),
+        "web" => web_command(dirs, &args[1..]),
+        other => Err(format!("unknown command {other:?}\n{HELP}")),
+    }
+}
+
+fn enroll(dirs: &Dirs, path: &Path) -> Result<(), String> {
+    let _ = ensure_supervisor(dirs)?;
+    let copy = enrollment::stage_copy(path, &dirs.incoming())?;
+    let reply = client::request(
+        dirs,
+        &Request::ImportEnrollment {
+            path: copy.display().to_string(),
+        },
+        Duration::from_secs(60),
+    );
+    match reply {
+        Ok(reply) if reply.ok => {
+            println!("Enrollment imported.");
+            if let Some(warning) = reply.cleanup_warning {
+                eprintln!("warning: {warning}");
+            }
+            Ok(())
+        }
+        Ok(reply) => {
+            if let Some(warning) = reply.cleanup_warning {
+                eprintln!("warning: {warning}");
+            }
+            let _ = enrollment::remove_copy(&copy);
+            Err(reply.error.unwrap_or_else(|| "import failed".into()))
+        }
+        Err(error) => {
+            let cleanup = enrollment::remove_copy(&copy);
+            if let Some(warning) = cleanup {
+                eprintln!("warning: {warning}");
+            }
+            Err(error)
+        }
+    }
+}
+
+fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
+    if client::status(dirs).is_ok() {
+        return Ok(());
+    }
+    fs::create_dir_all(&dirs.runtime).map_err(|e| e.to_string())?;
+    fs::set_permissions(&dirs.runtime, fs::Permissions::from_mode(0o700))
+        .map_err(|e| e.to_string())?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    Command::new(exe)
+        .arg("daemon")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("cannot start the supervisor: {e}"))?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while std::time::Instant::now() < deadline {
+        if client::status(dirs).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err("the supervisor did not start".into())
+}
+
+fn status(dirs: &Dirs) -> Result<Status, String> {
+    ensure_supervisor(dirs)?;
+    client::status(dirs)
+}
+
+fn sidecar_label(s: &pack_core::proto::SidecarStatus) -> String {
+    let responding = if s.responding { ", ready" } else { "" };
+    format!("{}{} (restarts: {})", s.state, responding, s.restarts)
+}
+
+fn status_lines(status: &Status) -> Vec<String> {
+    let active: Vec<_> = status
+        .devices
+        .iter()
+        .filter(|d| d.active != Some(false))
+        .collect();
+    let relay_summary = if !status.devices_verified {
+        "mode unverified"
+    } else if active.is_empty() {
+        "no active enrollment"
+    } else {
+        "enrollment mode verified"
+    };
+    let mut lines = vec![format!("Relay: {relay_summary}")];
+    if status.devices_verified && active.is_empty() {
+        lines.push("Endpoint origin: no active enrollment".into());
+    } else if status.devices_verified {
+        for device in active {
+            let mode = &device.mode;
+            let origin = device.endpoint_origin.as_deref().unwrap_or("unverified");
+            let mismatch = status.phone_provider == PhoneProvider::DifferentOrigin;
+            lines.push(format!("Enrollment mode: {mode}"));
+            lines.push(format!(
+                "Endpoint origin: {origin}{}",
+                if mismatch {
+                    " (mismatch with configured public origin)"
+                } else {
+                    ""
+                }
+            ));
+        }
+    } else {
+        lines.push("Endpoint origin: unverified".into());
+    }
+    lines.push(format!(
+        "CollieSocket: {}",
+        sidecar_label(&status.colliesocket)
+    ));
+    lines.push(format!(
+        "Collie Whistle: {}",
+        sidecar_label(&status.whistle)
+    ));
+    lines.push(format!(
+        "Public route: {}",
+        status
+            .remote
+            .as_ref()
+            .map(|r| r.public_url.as_str())
+            .unwrap_or("off")
+    ));
+    lines
+}
+
+fn print_status(status: &Status) {
+    for line in status_lines(status) {
+        println!("{line}");
+    }
+}
+
+fn status_json(status: &Status) -> Result<String, String> {
+    serde_json::to_string_pretty(status).map_err(|e| e.to_string())
+}
+
+fn devices_json(status: &Status) -> Result<String, String> {
+    serde_json::to_string_pretty(
+        &json!({"verified": status.devices_verified, "devices": status.devices}),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn print_devices(status: &Status) {
+    if !status.devices_verified {
+        println!("Enrollment status: unverified");
+        return;
+    }
+    if status.devices.is_empty() {
+        println!("No devices enrolled.");
+        return;
+    }
+    for d in &status.devices {
+        println!(
+            "device={} active={} mode={} origin={}",
+            d.device_id
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "imported".into()),
+            d.active
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            d.mode,
+            d.endpoint_origin.as_deref().unwrap_or("unverified")
+        );
+    }
+}
+
+fn reply_detail<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, String> {
+    if !reply.ok {
+        return Err(reply.error.unwrap_or_else(|| "request failed".into()));
+    }
+    serde_json::from_value(reply.detail.ok_or("supervisor returned no result")?)
+        .map_err(|e| e.to_string())
+}
+
+fn terminal_qr(text: &str) -> Result<(), String> {
+    let qr = QrCode::encode_text(text, QrCodeEcc::Medium)
+        .map_err(|e| format!("QR encoding failed: {e:?}"))?;
+    let quiet = 2;
+    for y in -quiet..qr.size() + quiet {
+        for x in -quiet..qr.size() + quiet {
+            print!(
+                "{}",
+                if x >= 0 && y >= 0 && x < qr.size() && y < qr.size() && qr.get_module(x, y) {
+                    "██"
+                } else {
+                    "  "
+                }
+            );
+        }
+        println!();
+    }
+    Ok(())
+}
+
+fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("show") => {
+            let status = status(dirs)?;
+            match status.remote {
+                Some(r) => println!(
+                    "{}\nTLS ends at {}; endpoint policy: {}",
+                    r.public_url,
+                    r.tls_ends,
+                    if r.endpoint_policy == EndpointPolicy::AllowExternal {
+                        "allow_external"
+                    } else {
+                        "origin + up=1 only"
+                    }
+                ),
+                None => println!("Public route is off."),
+            }
+            Ok(())
+        }
+        Some("clear") => {
+            route_request(dirs, Request::ClearRoute).map(|_| println!("Public route cleared."))
+        }
+        Some("check") => route_check(dirs),
+        Some("set") => route_set(dirs, &args[1..]),
+        _ => Err("usage: collie-pack-headless route show|set|clear|check".into()),
+    }
+}
+
+fn route_set(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    let kind = args
+        .first()
+        .ok_or("route set requires tuns, cloudflare, funnel or url")?;
+    let mut opts = HashMap::new();
+    let mut allow_external = false;
+    let mut token_stdin = false;
+    let mut i = 1;
+    while i < args.len() {
+        let key = &args[i];
+        if key == "--allow-external" {
+            allow_external = true;
+            i += 1;
+            continue;
+        }
+        if key == "--token-stdin" {
+            token_stdin = true;
+            i += 1;
+            continue;
+        }
+        let value = args
+            .get(i + 1)
+            .ok_or_else(|| format!("missing value for {key}"))?;
+        if opts.insert(key.as_str(), value.as_str()).is_some() {
+            return Err(format!("duplicate option {key}"));
+        }
+        i += 2;
+    }
+    let route = match kind.as_str() {
+        "tuns" => Route::Tuns {
+            user: opt(&opts, "--user")?,
+            name: opts.get("--name").copied().unwrap_or("collie").into(),
+        },
+        "cloudflare" => Route::Cloudflare {
+            hostname: opt(&opts, "--hostname")?,
+        },
+        "funnel" => Route::Funnel {
+            hostname: opt(&opts, "--hostname")?,
+        },
+        "url" => Route::Url {
+            url: opt(&opts, "--url")?,
+        },
+        _ => return Err(format!("unknown route kind {kind:?}")),
+    };
+    let token = if matches!(&route, Route::Cloudflare { .. }) {
+        if token_stdin {
+            let mut value = String::new();
+            std::io::stdin()
+                .read_to_string(&mut value)
+                .map_err(|e| e.to_string())?;
+            Some(value.trim().to_string())
+        } else {
+            std::env::var("COLLIE_PACK_CLOUDFLARE_TOKEN").ok()
+        }
+    } else {
+        None
+    };
+    if matches!(&route, Route::Tuns { .. }) {
+        dirs.remote()
+            .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+    }
+    let _ = ensure_supervisor(dirs)?;
+    route_request(
+        dirs,
+        Request::SetRoute {
+            route,
+            cloudflare_token: token,
+            endpoint_policy: if allow_external {
+                EndpointPolicy::AllowExternal
+            } else {
+                EndpointPolicy::SelfHostedOnly
+            },
+        },
+    )?;
+    println!("Public route saved.");
+    Ok(())
+}
+
+fn opt<'a>(opts: &HashMap<&'a str, &'a str>, name: &str) -> Result<String, String> {
+    opts.get(name)
+        .map(|v| (*v).to_string())
+        .ok_or_else(|| format!("route set requires {name}"))
+}
+
+fn route_request(dirs: &Dirs, req: Request) -> Result<Status, String> {
+    ensure_supervisor(dirs)?;
+    let reply = client::request(dirs, &req, Duration::from_secs(25))?;
+    if reply.ok {
+        reply.status.ok_or("supervisor returned no status".into())
+    } else {
+        Err(reply.error.unwrap_or_else(|| "route request failed".into()))
+    }
+}
+
+fn route_check(dirs: &Dirs) -> Result<(), String> {
+    ensure_supervisor(dirs)?;
+    let reply = client::request(dirs, &Request::CheckRoute, Duration::from_secs(45))?;
+    let check: Check = reply_detail(reply)?;
+    println!("{}", check.detail);
+    if check.reachable && check.subscribers_need_token {
+        Ok(())
+    } else {
+        Err("route check did not verify provider reachability and subscriber authentication".into())
+    }
+}
+
+fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    let mut addr: SocketAddr = "127.0.0.1:18090".parse().unwrap();
+    let mut allow_non_loopback = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--listen" => {
+                addr = args
+                    .get(i + 1)
+                    .ok_or("--listen needs an address")?
+                    .parse()
+                    .map_err(|_| "invalid listen address")?;
+                i += 2;
+            }
+            "--allow-non-loopback" => {
+                allow_non_loopback = true;
+                i += 1;
+            }
+            other => return Err(format!("unknown web option {other:?}")),
+        }
+    }
+    if !addr.ip().is_loopback() && !allow_non_loopback {
+        return Err("non-loopback web binding requires --allow-non-loopback".into());
+    }
+    ensure_supervisor(dirs)?;
+    let token = make_token()?;
+    let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    println!("Web UI: http://{addr}/");
+    println!("Session token: {token}");
+    println!("Keep this session open. The token grants control of this Pack instance.");
+    std::io::stdout().flush().ok();
+    for stream in listener.incoming() {
+        match stream {
+            Ok(mut stream) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = serve_http(&mut stream, dirs, &token);
+            }
+            Err(e) => eprintln!("web connection failed: {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn make_token() -> Result<String, String> {
+    let mut bytes = [0u8; 32];
+    fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    Ok(BASE64
+        .encode(bytes)
+        .replace('+', "-")
+        .replace('/', "_")
+        .trim_end_matches('=')
+        .to_string())
+}
+
+struct HttpRequest {
+    method: String,
+    path: String,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn read_http(stream: &mut TcpStream) -> Result<HttpRequest, String> {
+    let mut head = Vec::new();
+    let mut byte = [0u8; 1];
+    while head.len() < 32 * 1024 {
+        stream.read_exact(&mut byte).map_err(|e| e.to_string())?;
+        head.push(byte[0]);
+        if head.ends_with(b"\r\n\r\n") {
+            break;
+        }
+    }
+    if !head.ends_with(b"\r\n\r\n") {
+        return Err("HTTP headers too large".into());
+    }
+    let head = std::str::from_utf8(&head).map_err(|_| "invalid HTTP headers")?;
+    let mut lines = head.split("\r\n");
+    let mut request = lines.next().ok_or("empty request")?.split_whitespace();
+    let method = request.next().ok_or("invalid request")?.to_string();
+    let path = request.next().ok_or("invalid request")?.to_string();
+    let mut headers = HashMap::new();
+    for line in lines.filter(|l| !l.is_empty()) {
+        if let Some((key, value)) = line.split_once(':') {
+            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+    if headers.get("transfer-encoding").is_some() {
+        return Err("transfer encoding is unsupported".into());
+    }
+    let len = headers
+        .get("content-length")
+        .map(|l| l.parse::<usize>().map_err(|_| "invalid Content-Length"))
+        .transpose()?
+        .unwrap_or(0);
+    if len > 64 * 1024 {
+        return Err("request body too large".into());
+    }
+    let mut body = vec![0; len];
+    stream.read_exact(&mut body).map_err(|e| e.to_string())?;
+    Ok(HttpRequest {
+        method,
+        path,
+        headers,
+        body,
+    })
+}
+
+fn serve_http(stream: &mut TcpStream, dirs: &Dirs, token: &str) -> Result<(), String> {
+    match read_http(stream) {
+        Ok(req) => {
+            let result = dispatch_http(&req, dirs, token);
+            respond(stream, result.0, result.1, &result.2)
+        }
+        Err(error) => respond(stream, 400, "text/plain; charset=utf-8", error.as_bytes()),
+    }
+}
+
+fn dispatch_http(req: &HttpRequest, dirs: &Dirs, token: &str) -> (u16, &'static str, Vec<u8>) {
+    if req.path.starts_with("/api/") {
+        let auth = req
+            .headers
+            .get("authorization")
+            .map(String::as_str)
+            .unwrap_or("");
+        if !constant_eq(auth.strip_prefix("Bearer ").unwrap_or(""), token) {
+            return (
+                401,
+                "application/json; charset=utf-8",
+                br#"{"error":"unauthorized"}"#.to_vec(),
+            );
+        }
+        api_request(req, dirs)
+    } else if req.method != "GET" {
+        (
+            405,
+            "text/plain; charset=utf-8",
+            b"method not allowed".to_vec(),
+        )
+    } else {
+        static_file(&req.path).unwrap_or((404, "text/plain; charset=utf-8", b"not found".to_vec()))
+    }
+}
+
+fn constant_eq(a: &str, b: &str) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= a.as_bytes().get(i).copied().unwrap_or(0) as usize
+            ^ b.as_bytes().get(i).copied().unwrap_or(0) as usize;
+    }
+    diff == 0
+}
+
+fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
+    let value = match serde_json::from_slice::<Value>(&req.body) {
+        Ok(v) => v,
+        Err(_) => Value::Null,
+    };
+    let result: Result<Value, String> = (|| match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/api/status") | ("POST", "/api/supervisor_status") => {
+            serde_json::to_value(status(dirs)?).map_err(|e| e.to_string())
+        }
+        ("POST", "/api/start_hosting") => {
+            ensure_supervisor(dirs)?;
+            Ok(Value::Null)
+        }
+        ("POST", "/api/stop_hosting") => {
+            client::request(dirs, &Request::Stop, Duration::from_secs(5))?;
+            Ok(Value::Null)
+        }
+        ("POST", "/api/set_relay") => serde_json::to_value(route_request(
+            dirs,
+            Request::SetRelay {
+                enabled: value
+                    .get("enabled")
+                    .and_then(Value::as_bool)
+                    .ok_or("enabled is required")?,
+            },
+        )?)
+        .map_err(|e| e.to_string()),
+        ("POST", "/api/clear_route") => {
+            serde_json::to_value(route_request(dirs, Request::ClearRoute)?)
+                .map_err(|e| e.to_string())
+        }
+        ("POST", "/api/set_route") => {
+            let route: Route =
+                serde_json::from_value(value.get("route").cloned().ok_or("route is required")?)
+                    .map_err(|e| e.to_string())?;
+            let token = value
+                .get("cloudflareToken")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let policy = value
+                .get("endpointPolicy")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| e.to_string())?
+                .unwrap_or_default();
+            if matches!(&route, Route::Tuns { .. }) {
+                dirs.remote()
+                    .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+            }
+            serde_json::to_value(route_request(
+                dirs,
+                Request::SetRoute {
+                    route,
+                    cloudflare_token: token,
+                    endpoint_policy: policy,
+                },
+            )?)
+            .map_err(|e| e.to_string())
+        }
+        ("POST", "/api/check_route") => {
+            let reply = client::request(dirs, &Request::CheckRoute, Duration::from_secs(45))?;
+            let check: Check = reply_detail(reply)?;
+            serde_json::to_value(check).map_err(|e| e.to_string())
+        }
+        ("POST", "/api/get_phone_link") => {
+            let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
+            serde_json::to_value(reply_detail::<PhoneLink>(reply)?).map_err(|e| e.to_string())
+        }
+        ("POST", "/api/tuns_ssh_key") => serde_json::to_value(
+            dirs.remote()
+                .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?,
+        )
+        .map_err(|e| e.to_string()),
+        ("POST", "/api/phone_login") => {
+            let files = dirs.remote();
+            let result = files
+                .load()
+                .and_then(|_| files.provider_token_value())
+                .map(|password| json!({"user":"collie","password":password}));
+            Ok(result.unwrap_or(Value::Null))
+        }
+        ("POST", "/api/import_enrollment") => {
+            let encoded = value
+                .get("contents_base64")
+                .and_then(Value::as_str)
+                .ok_or("enrollment content is required")?;
+            let data = BASE64
+                .decode(encoded)
+                .map_err(|_| "invalid enrollment upload")?;
+            let copy = enrollment::stage_bytes(&data, &dirs.incoming())?;
+            let reply = client::request(
+                dirs,
+                &Request::ImportEnrollment {
+                    path: copy.display().to_string(),
+                },
+                Duration::from_secs(60),
+            );
+            let outcome = match reply {
+                Ok(r) if r.ok => ImportOutcome::Imported {
+                    cleanup_warning: r.cleanup_warning,
+                },
+                Ok(r) => {
+                    let _ = enrollment::remove_copy(&copy);
+                    ImportOutcome::Failed {
+                        error: r.error.unwrap_or_else(|| "import failed".into()),
+                        cleanup_warning: r.cleanup_warning,
+                    }
+                }
+                Err(e) => ImportOutcome::Failed {
+                    error: e,
+                    cleanup_warning: enrollment::remove_copy(&copy),
+                },
+            };
+            serde_json::to_value(outcome).map_err(|e| e.to_string())
+        }
+        _ => Err("unknown API command".into()),
+    })();
+    match result {
+        Ok(value) => (
+            200,
+            "application/json; charset=utf-8",
+            serde_json::to_vec(&value).unwrap_or_else(|_| b"null".to_vec()),
+        ),
+        Err(error) if error == "unknown API command" => (
+            404,
+            "application/json; charset=utf-8",
+            br#"{"error":"unknown API command"}"#.to_vec(),
+        ),
+        Err(error) => (
+            400,
+            "application/json; charset=utf-8",
+            serde_json::to_vec(&json!({"error":error})).unwrap_or_default(),
+        ),
+    }
+}
+
+fn static_file(path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
+    let (mime, body): (&str, &[u8]) = match path.split('?').next()? {
+        "/" | "/index.html" => (
+            "text/html; charset=utf-8",
+            include_bytes!("../../../ui/index.html"),
+        ),
+        "/style.css" => (
+            "text/css; charset=utf-8",
+            include_bytes!("../../../ui/style.css"),
+        ),
+        "/app.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/app.js"),
+        ),
+        "/assets/collie-icon.svg" => (
+            "image/svg+xml",
+            include_bytes!("../../../ui/assets/collie-icon.svg"),
+        ),
+        "/assets/manrope.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/manrope.ttf")),
+        "/assets/sora.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/sora.ttf")),
+        _ => return None,
+    };
+    Some((200, mime, body.to_vec()))
+}
+
+fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> Result<(), String> {
+    let reason = match status {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        _ => "Error",
+    };
+    write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
+    stream.write_all(body).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader},
+        net::{IpAddr, Ipv4Addr},
+        os::unix::net::{UnixListener, UnixStream},
+        path::PathBuf,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        thread,
+    };
+
+    fn test_status() -> Status {
+        let sidecar = pack_core::proto::SidecarStatus {
+            state: "stopped".into(),
+            pid: None,
+            restarts: 0,
+            last_exit: None,
+            responding: false,
+        };
+        Status {
+            supervisor_pid: 10,
+            whistle_url: "http://127.0.0.1:18080".into(),
+            whistle: sidecar.clone(),
+            colliesocket: sidecar,
+            enrolled: false,
+            relay_enabled: false,
+            local_provider_enabled: false,
+            devices: vec![],
+            devices_verified: true,
+            phone_provider: PhoneProvider::NoActiveDevice,
+            remote: None,
+        }
+    }
+
+    fn receive(listener: &UnixListener) -> (UnixStream, Request) {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(stream.try_clone().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let request = serde_json::from_str(line.trim()).unwrap();
+        (stream, request)
+    }
+
+    fn send(stream: &mut UnixStream, reply: Reply) {
+        writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+    }
+
+    fn ok_status() -> Reply {
+        Reply {
+            ok: true,
+            status: Some(test_status()),
+            ..Reply::default()
+        }
+    }
+
+    fn dirs_for_test(root: &Path) -> Dirs {
+        let dirs = Dirs::new(root.join("data"), root.join("runtime"));
+        fs::create_dir_all(&dirs.runtime).unwrap();
+        dirs
+    }
+
+    #[test]
+    fn status_formats_verified_mode_origin_mismatch_and_services() {
+        let mut status = test_status();
+        status.colliesocket.state = "running".into();
+        status.colliesocket.responding = true;
+        status.phone_provider = PhoneProvider::DifferentOrigin;
+        status.devices.push(pack_core::enrollment::Device {
+            account_id: None,
+            device_id: Some(3),
+            mode: "encrypted_v3".into(),
+            enrollment_version: Some(3),
+            selected_event_version: Some(3),
+            has_control_key: Some(true),
+            subscription_epoch: Some(1),
+            instance: None,
+            endpoint_origin: Some("https://ntfy.example.org".into()),
+            active: Some(true),
+        });
+        status.remote = Some(pack_core::proto::RemoteStatus {
+            route: Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+            public_url: "https://push.example.org".into(),
+            tls_ends: "reverse proxy".into(),
+            provider: status.whistle.clone(),
+            tunnel: None,
+        });
+
+        let text = status_lines(&status).join("\n");
+        assert!(text.contains("enrollment mode verified"));
+        assert!(text.contains("Enrollment mode: encrypted_v3"));
+        assert!(text.contains("https://ntfy.example.org (mismatch with configured public origin)"));
+        assert!(text.contains("CollieSocket: running, ready"));
+        assert!(text.contains("Collie Whistle: stopped"));
+
+        let json: Value = serde_json::from_str(&status_json(&status).unwrap()).unwrap();
+        assert_eq!(
+            json["devices"][0]["endpoint_origin"],
+            "https://ntfy.example.org"
+        );
+        let devices: Value = serde_json::from_str(&devices_json(&status).unwrap()).unwrap();
+        assert_eq!(devices["verified"], true);
+        assert_eq!(devices["devices"][0]["mode"], "encrypted_v3");
+    }
+
+    #[test]
+    fn status_without_active_device_does_not_claim_an_enrollment_mode() {
+        let text = status_lines(&test_status()).join("\n");
+        assert!(text.contains("Relay: no active enrollment"));
+        assert!(text.contains("Endpoint origin: no active enrollment"));
+    }
+
+    #[test]
+    fn route_set_command_parses_policy_and_reaches_supervisor() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..3 {
+                let (mut stream, request) = receive(&listener);
+                requests.push(request);
+                send(&mut stream, ok_status());
+            }
+            requests
+        });
+
+        run_with_dirs(
+            [
+                "route",
+                "set",
+                "url",
+                "--url",
+                "https://push.example.org",
+                "--allow-external",
+            ]
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+            &dirs,
+        )
+        .unwrap();
+        let requests = server.join().unwrap();
+        assert!(matches!(&requests[0], Request::Status));
+        assert!(matches!(&requests[1], Request::Status));
+        assert!(matches!(
+            &requests[2],
+            Request::SetRoute {
+                route: Route::Url { url },
+                endpoint_policy: EndpointPolicy::AllowExternal,
+                ..
+            } if url == "https://push.example.org"
+        ));
+    }
+
+    #[test]
+    fn route_clear_command_reaches_the_supervisor() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, request) = receive(&listener);
+                requests.push(request);
+                send(&mut stream, ok_status());
+            }
+            requests
+        });
+
+        run_with_dirs(vec!["route".into(), "clear".into()], &dirs).unwrap();
+        let requests = server.join().unwrap();
+        assert!(matches!(&requests[0], Request::Status));
+        assert!(matches!(&requests[1], Request::ClearRoute));
+    }
+
+    #[test]
+    fn enroll_command_stages_private_copy_and_cleans_up_after_import() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let source = d.path().join("source-enrollment.json");
+        let contents = br#"{"subscription":{"endpoint":"https://push.example.org/topic?up=1"}}"#;
+        fs::write(&source, contents).unwrap();
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, request) = receive(&listener);
+            assert!(matches!(request, Request::Status));
+            send(&mut stream, ok_status());
+
+            let (mut stream, request) = receive(&listener);
+            let Request::ImportEnrollment { path } = request else {
+                panic!("expected enrollment import request");
+            };
+            let staged = Path::new(&path);
+            assert_eq!(fs::read(staged).unwrap(), contents);
+            assert_eq!(
+                fs::metadata(staged).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            fs::remove_file(staged).unwrap();
+            send(
+                &mut stream,
+                Reply {
+                    ok: true,
+                    ..Reply::default()
+                },
+            );
+            PathBuf::from(path)
+        });
+
+        run_with_dirs(vec!["enroll".into(), source.display().to_string()], &dirs).unwrap();
+        assert!(!server.join().unwrap().exists());
+        assert!(fs::read_dir(dirs.incoming()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn check_route_command_reports_only_verified_reachability() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, request) = receive(&listener);
+            assert!(matches!(request, Request::Status));
+            send(&mut stream, ok_status());
+            let (mut stream, request) = receive(&listener);
+            assert!(matches!(request, Request::CheckRoute));
+            send(
+                &mut stream,
+                Reply {
+                    ok: true,
+                    detail: Some(
+                        serde_json::to_value(Check {
+                            reachable: true,
+                            subscribers_need_token: true,
+                            detail: "health passed; anonymous subscription rejected".into(),
+                        })
+                        .unwrap(),
+                    ),
+                    ..Reply::default()
+                },
+            );
+        });
+        run_with_dirs(vec!["check-route".into()], &dirs).unwrap();
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn web_rejects_non_loopback_binding_without_opt_in() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let error = web_command(&dirs, &["--listen".into(), "0.0.0.0:18090".into()]).unwrap_err();
+        assert!(error.contains("requires --allow-non-loopback"));
+        assert!(!dirs.socket().exists());
+    }
+    #[test]
+    fn auth_comparison_requires_exact_token() {
+        assert!(constant_eq("secret", "secret"));
+        assert!(!constant_eq("secret", "secreT"));
+        assert!(!constant_eq("secret", "secretx"));
+    }
+    #[test]
+    fn static_server_contains_same_ui_assets() {
+        assert_eq!(
+            static_file("/index.html").unwrap().2,
+            include_bytes!("../../../ui/index.html")
+        );
+        assert!(static_file("/../Cargo.toml").is_none());
+        let html = std::str::from_utf8(&static_file("/").unwrap().2)
+            .unwrap()
+            .to_string();
+        let js = std::str::from_utf8(include_bytes!("../../../ui/app.js")).unwrap();
+        assert!(html.contains("data-capability=\"desktop\""));
+        assert!(js.contains("document.body.classList.add('headless')"));
+    }
+    #[test]
+    fn web_api_requires_bearer_auth_before_dispatch() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
+        let request = HttpRequest {
+            method: "POST".into(),
+            path: "/api/set_route".into(),
+            headers: HashMap::new(),
+            body: br#"{"route":{"kind":"url","url":"https://push.example.org"}}"#.to_vec(),
+        };
+        assert_eq!(dispatch_http(&request, &dirs, "expected").0, 401);
+        assert!(!dirs.socket().exists());
+    }
+
+    #[test]
+    fn authenticated_route_mutation_reaches_the_supervisor() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
+        fs::create_dir_all(&dirs.runtime).unwrap();
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let saw_mutation = Arc::new(AtomicBool::new(false));
+        let observed = saw_mutation.clone();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(stream.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                let request: Request = serde_json::from_str(line.trim()).unwrap();
+                if matches!(request, Request::SetRoute { .. }) {
+                    observed.store(true, Ordering::SeqCst);
+                }
+                let reply = Reply {
+                    ok: true,
+                    status: Some(test_status()),
+                    ..Reply::default()
+                };
+                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+            }
+        });
+        let request = HttpRequest {
+            method: "POST".into(),
+            path: "/api/set_route".into(),
+            headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+            body: br#"{"route":{"kind":"url","url":"https://push.example.org"},"endpointPolicy":"self_hosted_only"}"#.to_vec(),
+        };
+        assert_eq!(dispatch_http(&request, &dirs, "expected").0, 200);
+        server.join().unwrap();
+        assert!(saw_mutation.load(Ordering::SeqCst));
+    }
+    #[test]
+    fn loopback_guard_covers_both_address_families() {
+        assert!(IpAddr::V4(Ipv4Addr::LOCALHOST).is_loopback());
+        assert!("::1".parse::<IpAddr>().unwrap().is_loopback());
+    }
+}

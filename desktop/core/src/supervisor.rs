@@ -1,8 +1,9 @@
 //! The supervisor: a process of its own (the app binary run as `daemon`) that owns the sidecars, so closing
 //! the window does not stop hosting. At most one runs per user: it holds a lock file.
+#[cfg(feature = "desktop")]
+use crate::kup::{Current, Kup};
 use crate::{
     enrollment,
-    kup::{Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
     proto::{PhoneProvider, RemoteStatus, Reply, Request, Status},
@@ -54,7 +55,11 @@ pub fn default_colliesocket_config(dirs: &Dirs, s: &Settings) -> String {
          db = {db:?}\nallowed_endpoints = [\"*\"]\nallowed_uuids = [\"*\"]\n\
          webserver = false\nport = {port}\npush_only = false\nready_port = {ready}\nlegacy_wake_until = 0\n\
          {vapid}",
-        db = dirs.colliesocket_dir().join("mollysocket.db").display().to_string(),
+        db = dirs
+            .colliesocket_dir()
+            .join("mollysocket.db")
+            .display()
+            .to_string(),
         vapid = vapid_line(dirs),
         port = s.colliesocket_port,
         ready = s.ready_port,
@@ -558,6 +563,20 @@ impl Supervisor {
 
 /// Run until asked to stop (a `stop` request, SIGTERM or SIGINT). Returns `AlreadyRunning` if another one holds the lock.
 pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
+    run_impl(dirs, bins, settings, cfg!(feature = "desktop"))
+}
+
+/// Run the same sidecar supervisor without probing KDE's D-Bus provider.
+pub fn run_headless(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
+    run_impl(dirs, bins, settings, false)
+}
+
+fn run_impl(
+    dirs: Dirs,
+    bins: Bins,
+    settings: Settings,
+    desktop_integration: bool,
+) -> Result<(), Error> {
     private_dir(&dirs.runtime)?;
     let lock = OpenOptions::new()
         .create(true)
@@ -655,26 +674,31 @@ pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
     let listener = UnixListener::bind(&sock)?;
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    // Existing installs may already point KDE at Pack. Follow that setting until explicitly toggled.
-    let weak = Arc::downgrade(&sup);
-    thread::spawn(move || {
-        while let Some(sup) = weak.upgrade() {
-            let preference = sup.dirs.local_provider_preference();
-            if preference.exists() || sup.stop.load(Ordering::SeqCst) {
-                break;
-            }
-            if let Ok(current) =
-                Kup::session().and_then(|k| k.current(&whistle_url(sup.settings.whistle_port)))
-            {
-                let _change = sup.changes.lock().unwrap();
-                if !preference.exists() && !sup.stop.load(Ordering::SeqCst) {
-                    sup.whistle.set_wanted(current == Current::Ours);
+    #[cfg(feature = "desktop")]
+    if desktop_integration {
+        // Existing installs may already point KDE at Pack. Follow that setting until explicitly toggled.
+        let weak = Arc::downgrade(&sup);
+        thread::spawn(move || {
+            while let Some(sup) = weak.upgrade() {
+                let preference = sup.dirs.local_provider_preference();
+                if preference.exists() || sup.stop.load(Ordering::SeqCst) {
+                    break;
                 }
+                if let Ok(current) =
+                    Kup::session().and_then(|k| k.current(&whistle_url(sup.settings.whistle_port)))
+                {
+                    let _change = sup.changes.lock().unwrap();
+                    if !preference.exists() && !sup.stop.load(Ordering::SeqCst) {
+                        sup.whistle.set_wanted(current == Current::Ours);
+                    }
+                }
+                drop(sup);
+                thread::sleep(Duration::from_secs(5));
             }
-            drop(sup);
-            thread::sleep(Duration::from_secs(5));
-        }
-    });
+        });
+    }
+    #[cfg(not(feature = "desktop"))]
+    let _ = desktop_integration;
     log(
         &dirs,
         &format!("supervisor started, pid {}", std::process::id()),

@@ -101,7 +101,7 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
             check("provider_origin" not in unbound, "external offer advertised a configured origin")
             cli("pair", "cancel", unbound["session_id"])
 
-            cli("route", "set", "url", origin)
+            cli("route", "set", "url", "--url", origin)
             bound = json.loads(cli("pair", "start", "--host-label", "Pack proof",
                                    "--ttl", "60", "--json").stdout)
             session = bound["session_id"]

@@ -85,6 +85,8 @@ fn command(
         .arg(config)
         .args(args)
         .envs(env.iter().cloned())
+        // Keep stderr limited to the pairing command's structured error.
+        .env("RUST_LOG", "off")
         .stdin(if input.is_some() {
             Stdio::piped()
         } else {
@@ -409,9 +411,10 @@ mod tests {
         let capture = dir.path().join("stdin.bin");
         crate::test_script(
             &binary,
-            &format!(
-                "cat > \"$PAIR_CAPTURE\"\nprintf '{{\"pairing_version\":1}}'\nprintf 'PRIVATE-DIAGNOSTIC' >&2"
-            ),
+            r#"test "$RUST_LOG" = off || exit 1
+cat > "$PAIR_CAPTURE"
+printf '{"pairing_version":1}'
+printf 'PRIVATE-DIAGNOSTIC' >&2"#,
         );
         let secret_request = b"{\"ciphertext\":\"synthetic-sealed-bytes\"}";
         let receipt = submit(

@@ -56,7 +56,37 @@ The container exposes no ports. `/readyz` is bound internally for its health che
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
 
-## Import an enrollment privately
+## Single-use QR pairing (primary)
+
+Configure ntfy on the phone first. Create a fresh offer inside the running
+CollieSocket container. The entrypoint supplies the configured `PUSH_ORIGIN`
+and endpoint policy; the QR and JSON are produced by the pinned Socket binary.
+Keep the offer and session ID private. Offers expire after 300 seconds by
+default (1–600 seconds) and are single-use.
+
+```sh
+podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint pairing create \
+  --host-label "My Compose Pack" --ttl-seconds 300 --qr
+```
+
+After Collie IM approves the host and seals an encrypted v3 request, submit
+the exact request bytes through stdin and retain the authenticated receipt.
+Pairing has no public listener; use trusted local access to the container.
+
+```sh
+podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint pairing submit --stdin \
+  < /private/path/sealed-request.json
+podman compose -f compose.yml --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
+```
+
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/9e69698761aaa3a17d668790c9493fe7ce49a212/contracts/pairing/v1/README.md)
+defines offer trust, receipt verification, expiry, cancellation and input
+bounds. This Compose flow uses its CollieSocket container directly.
+
+## Manual / air-gapped setup
 
 Set the phone's distributor to the `PUSH_ORIGIN` and configure its subscriber
 credentials. To get the link for the relay in this Compose project, run the

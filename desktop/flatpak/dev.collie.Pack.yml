@@ -20,7 +20,7 @@ finish-args:
   # No --filesystem: enrollment files come through the file chooser portal.
 modules:
   # Prebuilt sidecars (desktop/test/build-sidecars.sh): Collie Whistle is in a private repository, so it cannot be
-  # fetched here. Pins: Whistle 04eef194746aaacc36e98807fe85e7497cf56f54, Socket 47397033d415bd744518fbfb7643b30434ee5121.
+  # fetched here. Pins: Whistle 04eef194746aaacc36e98807fe85e7497cf56f54, Socket 9e69698761aaa3a17d668790c9493fe7ce49a212.
   # Installed as /app/bin/collie-whistle and /app/bin/colliesocket, next to the app.
   - name: sidecars
     buildsystem: simple

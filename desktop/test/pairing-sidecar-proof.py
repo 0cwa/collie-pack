@@ -14,6 +14,7 @@ from pathlib import Path
 import secrets
 import signal
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -90,8 +91,8 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                       f"{args[:2]} did not return {error!r}")
             return result
 
-        def start_pair(ttl=60):
-            process = subprocess.Popen([str(pack), "pair", "start", "--ttl", str(ttl), "--json"],
+        def start_pair(ttl=60, *options):
+            process = subprocess.Popen([str(pack), "pair", "start", "--ttl", str(ttl), "--json", *options],
                                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             line = process.stdout.readline()
             check(line, f"pair start emitted no QR payload: {process.poll()}")
@@ -111,18 +112,13 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
         def expect_closed(url):
             target = urlsplit(url)
             for _ in range(30):
-                connection = http.client.HTTPConnection(target.hostname, target.port, timeout=2)
                 try:
-                    connection.request("POST", target.path, body=b"{}",
-                                       headers={"Content-Type": "application/json"})
-                    response = connection.getresponse()
-                    response.read()
-                except OSError:
+                    with socket.create_connection((target.hostname, target.port), timeout=1):
+                        pass
+                except ConnectionRefusedError:
                     return
-                finally:
-                    connection.close()
                 time.sleep(0.1)
-            check(False, "pairing listener accepted a post-terminal request")
+            check(False, "pairing listener accepted a connection after the session closed")
 
         try:
             socket_path = Path(runtime) / "app/dev.collie.Pack/supervisor.sock"
@@ -134,17 +130,20 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                 time.sleep(0.05)
             check(socket_path.is_socket(), "Pack daemon did not open its private socket")
 
-            offline_process, offline_payload, unbound = start_pair()
+            offline_process, offline_payload, unbound = start_pair(60, "--listen", "127.0.0.1:0")
             check("provider_origin" not in unbound, "external offer advertised a configured origin")
-            if "collie_pairing_transport" in offline_payload:
-                offline_url = offline_payload["submit_url"]
+            check(offline_payload.get("collie_pairing_transport") == 1 and
+                  urlsplit(offline_payload["submit_url"]).hostname == "127.0.0.1",
+                  "the explicit loopback listen address was not advertised")
+            offline_url = offline_payload["submit_url"]
+            target = urlsplit(offline_url)
+            with socket.create_connection((target.hostname, target.port), timeout=1) as slow:
+                slow.sendall(b"POST /pairing/v1/submit HTTP/1.1\r\n")
+                time.sleep(0.1)
                 offline_process.send_signal(signal.SIGINT)
                 stdout, stderr = offline_process.communicate(timeout=15)
                 check(b"Pairing cancelled" in stderr, "Ctrl-C did not cancel the active pairing session")
                 expect_closed(offline_url)
-            else:
-                offline_process.send_signal(signal.SIGINT)
-                offline_process.communicate(timeout=15)
             check(json.loads(cli("pair", "status", unbound["session_id"]).stdout)["state"] == "cancelled",
                   "Ctrl-C cancellation did not persist")
 
@@ -184,10 +183,11 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                   "Pack lost the authenticated receipt")
             expect_closed(url)
             stdout, stderr = process.communicate(timeout=20)
-            check(process.returncode == 0 and b"Phone paired!" in stderr,
-                  "CLI did not observe the successful HTTP pairing")
-            check(json.loads(cli("pair", "status", session).stdout)["state"] == "consumed",
-                  "Pack did not report session consumption")
+            check(process.returncode == 0 and b"Verified encrypted_v3 enrollment" in stderr
+                  and origin.encode() in stderr, "CLI did not verify the successful HTTP pairing")
+            consumed = json.loads(cli("pair", "status", session).stdout)
+            check(consumed["state"] == "consumed" and consumed["enrollment"]["endpoint_origin"] == origin,
+                  "Pack did not report the consumed session's verified enrollment")
             cli("pair", "submit", "--stdin", input=exact, error=b"session_consumed")
             cli("pair", "submit", "--stdin", input=b"x" * 11265, error=b"11264")
             status = json.loads(cli("status", "--json").stdout)

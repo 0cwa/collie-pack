@@ -176,7 +176,18 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             if !(1..=600).contains(&ttl) {
                 return Err("--ttl must be between 1 and 600 seconds".into());
             }
+            PAIRING_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
+            unsafe {
+                libc::signal(
+                    libc::SIGINT,
+                    pairing_interrupt as *const () as libc::sighandler_t,
+                );
+            }
             ensure_supervisor(dirs)?;
+            if PAIRING_INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
+                eprintln!("Pairing cancelled.");
+                return Ok(());
+            }
             let reply = client::request(
                 dirs,
                 &Request::PairingCreate {
@@ -201,10 +212,6 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let expires_at = offer_value["expires_at"]
                 .as_i64()
                 .ok_or("pairing expiry missing")?;
-            PAIRING_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
-            unsafe {
-                libc::signal(libc::SIGINT, pairing_interrupt as libc::sighandler_t);
-            }
             if as_json {
                 println!("{offer}");
             } else {
@@ -225,10 +232,6 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                         Duration::from_secs(10),
                     );
                     eprintln!("Pairing cancelled.");
-                    return Ok(());
-                }
-                if pairing::unix_now() >= expires_at {
-                    eprintln!("Pairing offer expired.");
                     return Ok(());
                 }
                 let reply = client::request(
@@ -254,10 +257,24 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 let state = status["state"].as_str().unwrap_or("unknown").to_owned();
                 match state.as_str() {
                     "consumed" => {
-                        eprintln!("Phone paired!");
+                        let device = &status["enrollment"];
+                        if device["mode"] == "encrypted_v3" {
+                            let origin = device["endpoint_origin"]
+                                .as_str()
+                                .unwrap_or("origin unverified");
+                            eprintln!("Phone paired! Verified encrypted_v3 enrollment · {origin}.");
+                        } else {
+                            eprintln!("Phone paired! Device status could not yet be verified.");
+                        }
                         return Ok(());
                     }
-                    "active" => thread::sleep(Duration::from_millis(500)),
+                    "active" if pairing::unix_now() < expires_at => {
+                        thread::sleep(Duration::from_millis(500))
+                    }
+                    "active" | "expired" => {
+                        eprintln!("Pairing offer expired.");
+                        return Ok(());
+                    }
                     other => {
                         eprintln!("Pairing session {other}.");
                         return Ok(());

@@ -131,6 +131,11 @@ install the contract's Python requirements. The proof checks receipt
 authentication, replay rejection, provider-origin binding, cancellation and
 input bounds without using a Signal account.
 
+The Rust HTTP integration test uses the same pinned conformance tooling to
+seal a request and verify the receipt. Set `COLLIESOCKET_BIN`,
+`COLLIESOCKET_SOURCE`, `PACK_PAIRING_PYTHON` and `PACK_TEST_SCRATCH`, then run
+`cargo test --locked -p pack-core --test pairing_http -- --ignored` from `desktop/`.
+
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>
 agent-heavy -- podman build -t localhost/collie-pack-app-test:1 test/container

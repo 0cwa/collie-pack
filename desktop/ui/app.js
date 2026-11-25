@@ -206,15 +206,13 @@ function showHosting(st) {
 }
 
 async function refreshHosting() {
-  if (hostingBusy || hostingPoll) return hosting;
+  if (hostingBusy || hostingPoll) return;
   hostingPoll = true;
   try {
     const st = await invoke('supervisor_status');
     if (!hostingBusy) showHosting(st);
-    return st;
   } catch {
     if (!hostingBusy) showHosting(null);
-    return null;
   } finally { hostingPoll = false; }
 }
 
@@ -510,8 +508,7 @@ function retirePairing() {
   $('pair-request').value = '';
   $('pair-file').value = '';
   $('pair-offer-json').textContent = '';
-  $('pair-receipt').textContent = '';
-  $('pair-receipt').hidden = $('pair-copy-receipt').hidden = true;
+  $('pair-offer-json').hidden = $('pair-copy-offer').hidden = true;
   $('pair-qr').replaceChildren();
   $('pair-box').hidden = true;
 }
@@ -530,7 +527,9 @@ async function newPairing() {
       hostLabel: label.value.trim() || hosting.pairing_host_label || label.placeholder,
       ttlSeconds: 300
     });
-    $('pair-offer-json').textContent = detail.payload_json || detail.offer_json;
+    const payload = detail.payload_json || detail.offer_json;
+    $('pair-offer-json').textContent = payload;
+    $('pair-offer-json').hidden = $('pair-copy-offer').hidden = false;
     const offer = detail.offer;
     pairingSession = offer;
     drawPairingQr(detail.size, detail.path);
@@ -539,7 +538,9 @@ async function newPairing() {
     $('pair-session').textContent = offer.session_id;
     $('pair-box').hidden = false;
     feedback('pair-result', '');
-    feedback('pair-msg', 'Waiting for phone to scan and approve…', 'ok');
+    const automatic = JSON.parse(payload).collie_pairing_transport === 1;
+    feedback('pair-msg', automatic ? 'Waiting for phone to scan and approve…'
+      : 'Scan in Collie IM, then share the encrypted request using the option below.', 'ok');
     updatePairingClock();
   } catch (error) { feedback('pair-msg', `Could not create pairing offer: ${error}`, 'bad'); }
   finally { pairingBusy = false; updatePairingControls(); }
@@ -548,26 +549,23 @@ function updatePairingClock() {
   if (!pairingSession) return;
   const remaining = Math.max(0, pairingSession.expires_at - Math.floor(Date.now() / 1000));
   $('pair-countdown').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
-  if (remaining === 0 && !pairingBusy) {
-    retirePairing();
-    updatePairingControls();
-    feedback('pair-msg', 'This offer expired. Create a new QR before submitting.', 'bad');
-  }
 }
 async function refreshPairing() {
   if (!pairingSession || pairingBusy || pairingPoll || view !== 'enroll') return;
   const session = pairingSession;
   pairingPoll = true;
   try {
-    const { state } = await invoke('pairing_status', { sessionId: session.session_id });
+    const { state, enrollment: device } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session === pairingSession && !pairingBusy && state === 'consumed') {
-      const st = await invoke('supervisor_status');
-      showHosting(st);
-      const device = st?.devices_verified && st.devices.find(d => d.active === true && d.mode === 'encrypted_v3');
-      if (device) feedback('pair-result', `Phone paired! Verified encrypted_v3 enrollment · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
-      else feedback('pair-result', 'Pairing completed; the imported enrollment is not verified yet.', 'bad');
-      retirePairing(); updatePairingControls();
+      if (device?.mode === 'encrypted_v3') {
+        feedback('pair-result', `Phone paired! Verified encrypted_v3 enrollment · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
+      } else {
+        feedback('pair-result', 'Phone paired! Device status could not yet be verified.', 'ok');
+      }
+      retirePairing();
+      updatePairingControls();
       feedback('pair-msg', '');
+      void refreshHosting();
     } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
       retirePairing();
       updatePairingControls();
@@ -616,11 +614,7 @@ $('pair-file').addEventListener('change', async ({ currentTarget }) => {
 });
 $('pair-copy-offer').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('pair-offer-json').textContent); feedback('pair-msg', 'Exact QR payload copied.', 'ok'); }
-  catch { feedback('pair-msg', 'Clipboard unavailable; select the offer from the QR details.', 'bad'); }
-});
-$('pair-copy-receipt').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('pair-receipt').textContent); feedback('pair-result', 'Exact receipt JSON copied.', 'ok'); }
-  catch { feedback('pair-result', 'Clipboard unavailable; select the offline receipt JSON above.', 'bad'); }
+  catch { feedback('pair-msg', 'Clipboard unavailable; select the payload in the offline setup details.', 'bad'); }
 });
 $('pair-submit').addEventListener('click', async () => {
   if (pairingBusy || !pairingSession || !pairingRequestBytes?.length) return;
@@ -643,8 +637,6 @@ $('pair-submit').addEventListener('click', async () => {
     const result = await invoke('pairing_submit', { requestBase64: btoa(binary) });
     if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no receipt.');
     retirePairing();
-    $('pair-receipt').textContent = result.receipt_json;
-    $('pair-receipt').hidden = $('pair-copy-receipt').hidden = false;
     feedback('pair-msg', '');
     const device = result.enrollment;
     const summary = device?.mode === 'encrypted_v3'

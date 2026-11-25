@@ -11,7 +11,7 @@ use pack_core::{
     phone_link::PhoneLink,
     portal,
     proto::{Request, Status},
-    remote::{Check, Route},
+    remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
 use serde::Serialize;
@@ -53,7 +53,7 @@ struct Background {
 struct App {
     dirs: Dirs,
     background: Mutex<Background>,
-    kup_confirmation: Mutex<Option<Current>>,
+    kup_review: Mutex<(u32, Option<Current>)>,
 }
 
 fn ask_background(app: &App) {
@@ -107,6 +107,7 @@ fn set_route(
     app: tauri::State<App>,
     route: Route,
     cloudflare_token: Option<String>,
+    endpoint_policy: EndpointPolicy,
 ) -> Result<Status, String> {
     if let Route::Tuns { .. } = route {
         app.dirs
@@ -118,6 +119,7 @@ fn set_route(
         Request::SetRoute {
             route,
             cloudflare_token,
+            endpoint_policy,
         },
     )
 }
@@ -125,6 +127,16 @@ fn set_route(
 #[tauri::command]
 fn clear_route(app: tauri::State<App>) -> Result<Status, String> {
     route_request(&app, Request::ClearRoute)
+}
+
+#[tauri::command]
+fn set_relay(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
+    route_request(&app, Request::SetRelay { enabled })
+}
+
+#[tauri::command]
+fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
+    route_request(&app, Request::SetLocalProvider { enabled })
 }
 
 #[tauri::command]
@@ -164,34 +176,39 @@ fn phone_login(app: tauri::State<App>) -> Option<PhoneLogin> {
 #[derive(Serialize)]
 struct KupView {
     state: &'static str,
-    provider: Option<String>,
-    needs_confirmation: bool,
-    can_restore: bool,
+    current: Option<kup::ProviderDetails>,
+    saved: Option<kup::ProviderDetails>,
+    revision: u32,
     message: Option<String>,
 }
 
-fn kup_view(r: Result<Current, kup::Error>, can_restore: bool) -> KupView {
+fn kup_view(app: &App, r: Result<Current, kup::Error>, message: Option<String>) -> KupView {
+    let mut review = app.kup_review.lock().unwrap();
+    if review.1.as_ref() != r.as_ref().ok() {
+        review.0 = review.0.wrapping_add(1);
+        review.1 = r.as_ref().ok().cloned();
+    }
+    let saved = kup::saved_details(&saved_provider(app));
     let mut v = KupView {
         state: "error",
-        provider: None,
-        needs_confirmation: false,
-        can_restore,
-        message: None,
+        current: r
+            .as_ref()
+            .ok()
+            .and_then(|current| current.details(&local_url())),
+        saved: saved.as_ref().ok().cloned().flatten(),
+        revision: review.0,
+        message: message.or_else(|| saved.err().map(|e| e.to_string())),
     };
     match r {
         Ok(Current::Unset) => v.state = "unset",
         Ok(Current::Ours) => v.state = "ours",
-        Ok(Current::Other { provider, .. }) => {
-            v.state = "other";
-            v.provider = Some(provider);
-        }
+        Ok(Current::Other { .. }) => v.state = "other",
         Err(kup::Error::NotRunning) => v.state = "not_running",
-        Err(kup::Error::NeedsConfirmation(Current::Other { provider, .. })) => {
-            v.state = "other";
-            v.provider = Some(provider);
-            v.needs_confirmation = true;
+        Err(e) => {
+            if v.message.is_none() {
+                v.message = Some(e.to_string());
+            }
         }
-        Err(e) => v.message = Some(e.to_string()),
     }
     v
 }
@@ -207,40 +224,68 @@ fn saved_provider(app: &App) -> std::path::PathBuf {
 /// Read-only: what KUnifiedPush uses now.
 #[tauri::command]
 fn kup_status(app: tauri::State<App>) -> KupView {
-    let saved = saved_provider(&app);
     kup_view(
+        &app,
         Kup::session().and_then(|k| k.current(&local_url())),
-        saved.is_file(),
+        None,
     )
 }
 
-/// Keep the exact confirmed settings in Rust so provider credentials stay out of the window.
+/// Compare with the settings displayed by the window without transferring credentials.
 #[tauri::command]
-fn kup_apply(app: tauri::State<App>, confirmed: bool) -> KupView {
-    let saved = saved_provider(&app);
-    let mut pending = app.kup_confirmation.lock().unwrap();
-    let confirmation = pending.take();
-    let result = if confirmed && confirmation.is_none() {
-        Err(kup::Error::Restore(
-            "Review the current KDE provider before switching.",
-        ))
-    } else {
-        Kup::session()
-            .and_then(|k| k.apply(&local_url(), confirmation.filter(|_| confirmed), &saved))
+fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
+    let expected = {
+        let review = app.kup_review.lock().unwrap();
+        (review.0 == revision).then(|| review.1.clone()).flatten()
     };
-    if let Err(kup::Error::NeedsConfirmation(current)) = &result {
-        *pending = Some(current.clone());
-    }
-    kup_view(result, saved.is_file())
+    let review_again = "KDE settings changed. Review the current provider before switching.";
+    let result = (|| -> Result<(), String> {
+        let kup = Kup::session().map_err(|e| e.to_string())?;
+        let url = local_url();
+        let current = kup.current(&url).map_err(|e| e.to_string())?;
+        if Some(&current) != expected.as_ref() {
+            return Err(review_again.into());
+        }
+        client::ensure_supervisor(&app.dirs)?;
+        let status = route_request(&app, Request::SetLocalProvider { enabled: true })?;
+        // Give the new loopback listener time to bind before KDE reconnects its apps.
+        if !status.whistle.responding {
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                if client::status(&app.dirs)?.whistle.responding {
+                    break;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return Err("Pack’s local provider did not start. Check its status before switching KDE.".into());
+                }
+            }
+        }
+        if kup
+            .apply(&url, expected, &saved_provider(&app))
+            .map_err(|e| e.to_string())?
+            != Current::Ours
+        {
+            return Err(review_again.into());
+        }
+        Ok(())
+    })();
+    kup_view(
+        &app,
+        Kup::session().and_then(|k| k.current(&local_url())),
+        result.err(),
+    )
 }
 
 #[tauri::command]
 fn kup_restore(app: tauri::State<App>) -> KupView {
-    let saved = saved_provider(&app);
-    let mut pending = app.kup_confirmation.lock().unwrap();
-    *pending = None;
-    let result = Kup::session().and_then(|k| k.restore(&local_url(), &saved));
-    kup_view(result, saved.is_file())
+    let result = Kup::session().and_then(|k| k.restore(&local_url(), &saved_provider(&app)));
+    let message = if result.is_ok() && client::status(&app.dirs).is_ok() {
+        route_request(&app, Request::SetLocalProvider { enabled: false }).err()
+    } else {
+        None
+    };
+    kup_view(&app, result, message)
 }
 
 #[tauri::command]
@@ -325,7 +370,7 @@ fn window() {
         .manage(App {
             dirs,
             background: Mutex::new(Background::default()),
-            kup_confirmation: Mutex::new(None),
+            kup_review: Mutex::new((0, None)),
         })
         .setup(move |tauri_app| {
             use tauri::Manager;
@@ -354,6 +399,8 @@ fn window() {
             get_phone_link,
             set_route,
             clear_route,
+            set_relay,
+            set_local_provider,
             check_route,
             tuns_ssh_key,
             phone_login,

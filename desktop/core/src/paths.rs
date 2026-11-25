@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 pub const APP_ID: &str = "dev.collie.Pack";
 /// Collie Whistle listens here. KUnifiedPush runs on the same machine, so plain HTTP on loopback is enough.
 pub const WHISTLE_PORT: u16 = 18080;
-/// CollieSocket's webserver is off; these two are its configured (unused) web port and its `/readyz` port.
-/// The second Collie Whistle, the only one a tunnel exposes: subscribing to it needs a token.
+/// The public Collie Whistle, the only one a tunnel exposes: subscribing to it needs a token.
 pub const PUBLIC_WHISTLE_PORT: u16 = 18081;
+/// CollieSocket's webserver is off. Only its loopback readiness probe is available.
 pub const COLLIESOCKET_PORT: u16 = 18020;
 pub const COLLIESOCKET_READY_PORT: u16 = 18021;
 
@@ -71,6 +71,12 @@ impl Dirs {
     /// Present once an enrollment has been imported: CollieSocket then runs as a sidecar.
     pub fn enrolled_flag(&self) -> PathBuf {
         self.data.join("enrolled")
+    }
+    pub fn relay_paused(&self) -> PathBuf {
+        self.data.join("relay-paused")
+    }
+    pub fn local_provider_preference(&self) -> PathBuf {
+        self.data.join("local-provider")
     }
     /// The public route: its choice, the public provider's token and the tunnel's credentials.
     pub fn remote(&self) -> crate::remote::Files {

@@ -16,9 +16,17 @@ pub enum Request {
     SetRoute {
         route: crate::remote::Route,
         cloudflare_token: Option<String>,
+        #[serde(default)]
+        endpoint_policy: crate::remote::EndpointPolicy,
     },
     /// Stop the public provider and its tunnel.
     ClearRoute,
+    SetRelay {
+        enabled: bool,
+    },
+    SetLocalProvider {
+        enabled: bool,
+    },
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
     /// Stop the sidecars and exit.
@@ -44,6 +52,16 @@ pub struct Status {
     pub whistle: SidecarStatus,
     pub colliesocket: SidecarStatus,
     pub enrolled: bool,
+    #[serde(default)]
+    pub relay_enabled: bool,
+    #[serde(default)]
+    pub local_provider_enabled: bool,
+    #[serde(default)]
+    pub devices: Vec<crate::enrollment::Device>,
+    #[serde(default)]
+    pub devices_verified: bool,
+    #[serde(default)]
+    pub phone_provider: PhoneProvider,
     /// The public route, when one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteStatus>,
@@ -52,6 +70,8 @@ pub struct Status {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct RemoteStatus {
     pub route: crate::remote::Route,
+    #[serde(default)]
+    pub endpoint_policy: crate::remote::EndpointPolicy,
     /// The server URL for the phone's ntfy app.
     pub public_url: String,
     /// Where TLS ends between the phone and the provider.
@@ -59,6 +79,18 @@ pub struct RemoteStatus {
     pub provider: SidecarStatus,
     /// The tunnel process, when Pack runs one (tuns.sh, Cloudflare).
     pub tunnel: Option<SidecarStatus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PhoneProvider {
+    NoActiveDevice,
+    #[default]
+    Unverified,
+    External,
+    DifferentOrigin,
+    PublicUnavailable,
+    ThisComputer,
 }
 
 #[derive(Serialize, Deserialize, Debug, Default)]

@@ -13,6 +13,71 @@ use std::{
 /// CollieSocket rejects files over 8 KiB; so do we, before copying.
 pub const MAX_BYTES: u64 = 8192;
 
+/// The sender's public enrollment metadata. Endpoint topics and key material never enter Pack's status.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct Device {
+    pub account_id: Option<String>,
+    pub device_id: Option<u32>,
+    pub mode: String,
+    pub enrollment_version: Option<u32>,
+    pub selected_event_version: Option<u32>,
+    pub has_control_key: Option<bool>,
+    pub subscription_epoch: Option<u64>,
+    pub instance: Option<String>,
+    pub endpoint_origin: Option<String>,
+    pub active: Option<bool>,
+}
+
+impl Device {
+    pub fn unverified() -> Self {
+        Self {
+            account_id: None,
+            device_id: None,
+            mode: "unverified".into(),
+            enrollment_version: None,
+            selected_event_version: None,
+            has_control_key: None,
+            subscription_epoch: None,
+            instance: None,
+            endpoint_origin: None,
+            active: None,
+        }
+    }
+}
+
+pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> Option<Vec<Device>> {
+    #[derive(Deserialize)]
+    struct Status {
+        enrollments: Vec<Device>,
+    }
+    let (status, out, _) = run_cli(
+        Command::new(colliesocket)
+            .arg("-c")
+            .arg(config)
+            .args(["enrollment", "status"])
+            .envs(env.iter().cloned()),
+        Duration::from_secs(1),
+    )
+    .ok()?;
+    if !status.success() {
+        return None;
+    }
+    let mut result: Status = serde_json::from_str(&out).ok()?;
+    for device in &mut result.enrollments {
+        device.endpoint_origin = device.endpoint_origin.as_deref().and_then(|s| {
+            let url = url::Url::parse(s).ok()?;
+            (matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.path() == "/"
+                && url.query().is_none()
+                && url.fragment().is_none())
+            .then(|| url.origin().ascii_serialization())
+        });
+    }
+    Some(result.enrollments)
+}
+
 /// Copy `src` (typically a path from the file chooser portal) to a new 0600 file in `incoming`.
 pub fn stage_copy(src: &Path, incoming: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(incoming)
@@ -81,26 +146,52 @@ pub fn import(
     copy: &Path,
     timeout: Duration,
 ) -> (Result<serde_json::Value, String>, Option<String>) {
-    let result = run_import(colliesocket, config, copy, timeout);
-    (result, remove_copy(copy))
+    import_with_env(colliesocket, config, copy, timeout, &[])
 }
 
-fn run_import(
+pub(crate) fn import_with_env(
     colliesocket: &Path,
     config: &Path,
     copy: &Path,
     timeout: Duration,
-) -> Result<serde_json::Value, String> {
-    let mut child = Command::new(colliesocket)
-        .arg("-c")
-        .arg(config)
-        .args(["enrollment", "import", "--file"])
-        .arg(copy)
+    env: &[(String, String)],
+) -> (Result<serde_json::Value, String>, Option<String>) {
+    let result = run_cli(
+        Command::new(colliesocket)
+            .arg("-c")
+            .arg(config)
+            .args(["enrollment", "import", "--file"])
+            .arg(copy)
+            .envs(env.iter().cloned()),
+        timeout,
+    )
+    .and_then(|(status, out, err)| {
+        // CollieSocket prints a short error code (never the file's content).
+        if status.success() {
+            serde_json::from_str(out.trim())
+                .or_else(|_| Ok(serde_json::Value::String(out.trim().to_string())))
+        } else {
+            let msg = format!("{} {}", out.trim(), err.trim()).trim().to_string();
+            Err(if msg.is_empty() {
+                format!("import failed ({status})")
+            } else {
+                msg
+            })
+        }
+    });
+    (result, remove_copy(copy))
+}
+
+fn run_cli(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<(std::process::ExitStatus, String, String), String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("cannot run {}: {e}", colliesocket.display()))?;
+        .map_err(|e| format!("cannot run CollieSocket: {e}"))?;
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let out = std::thread::spawn(move || {
@@ -120,7 +211,7 @@ fn run_import(
             None if Instant::now() > deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("CollieSocket did not finish the import in time".into());
+                return Err("CollieSocket did not finish in time".into());
             }
             None => std::thread::sleep(Duration::from_millis(50)),
         }
@@ -129,18 +220,7 @@ fn run_import(
         out.join().unwrap_or_default(),
         err.join().unwrap_or_default(),
     );
-    // CollieSocket prints a short error code (never the file's content); pass it on as is.
-    if status.success() {
-        serde_json::from_str(out.trim())
-            .or_else(|_| Ok(serde_json::Value::String(out.trim().to_string())))
-    } else {
-        let msg = format!("{} {}", out.trim(), err.trim()).trim().to_string();
-        Err(if msg.is_empty() {
-            format!("import failed ({status})")
-        } else {
-            msg
-        })
-    }
+    Ok((status, out, err))
 }
 
 #[cfg(test)]

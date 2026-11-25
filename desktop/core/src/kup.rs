@@ -118,6 +118,57 @@ pub enum Current {
     },
 }
 
+#[derive(Clone, serde::Serialize)]
+pub struct ProviderDetails {
+    pub provider: String,
+    pub url: Option<String>,
+    pub auth_method: Option<String>,
+}
+
+impl ProviderDetails {
+    fn new(provider: &str, url: Option<&String>, auth: Option<&String>) -> Self {
+        Self {
+            provider: provider.into(),
+            url: url.and_then(|value| {
+                let mut url = url::Url::parse(value).ok()?;
+                if !matches!(url.scheme(), "http" | "https") {
+                    return None;
+                }
+                url.set_username("").ok()?;
+                url.set_password(None).ok()?;
+                url.set_query(None);
+                url.set_fragment(None);
+                Some(url.as_str().trim_end_matches('/').into())
+            }),
+            auth_method: auth.cloned(),
+        }
+    }
+}
+
+impl Current {
+    pub fn details(&self, pack_url: &str) -> Option<ProviderDetails> {
+        match self {
+            Self::Unset => None,
+            Self::Ours => Some(ProviderDetails {
+                provider: TYPE.into(),
+                url: Some(pack_url.into()),
+                auth_method: Some("None".into()),
+            }),
+            Self::Other { provider, config } => Some(ProviderDetails::new(
+                provider,
+                config.get("Url"),
+                config.get("AuthMethod"),
+            )),
+        }
+    }
+}
+
+pub fn saved_details(path: &Path) -> Result<Option<ProviderDetails>, Error> {
+    Ok(RestorePoint::read(path)?.map(|point| {
+        ProviderDetails::new(&point.provider, point.url.as_ref(), point.auth.as_ref())
+    }))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
     /// The distributor is not on the bus. The app cannot start it from the sandbox.

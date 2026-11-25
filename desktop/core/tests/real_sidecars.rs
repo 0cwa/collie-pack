@@ -106,6 +106,7 @@ fn public_provider_passes_the_route_check() {
                 url: "https://push.example.org".into(),
             },
             None,
+            remote::EndpointPolicy::SelfHostedOnly,
         )
         .unwrap();
     let token = files.provider_token_value().unwrap();

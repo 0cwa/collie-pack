@@ -14,6 +14,24 @@ use std::{
 pub const MAX_REQUEST_BYTES: usize = 11_264;
 pub const MAX_REQUEST_BASE64_BYTES: usize = MAX_REQUEST_BYTES.div_ceil(3) * 4;
 
+pub fn default_host_label() -> String {
+    std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .and_then(|hostname| {
+            let label = hostname.trim();
+            let bytes = label.as_bytes();
+            (!bytes.is_empty()
+                && bytes.len() <= 64
+                && bytes[0].is_ascii_alphanumeric()
+                && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+                && bytes
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric() || b" ._:-".contains(b)))
+            .then(|| label.to_owned())
+        })
+        .unwrap_or_else(|| "This Collie Pack".into())
+}
+
 pub fn decode_request_base64(encoded: &str) -> Result<Vec<u8>, String> {
     if encoded.len() > MAX_REQUEST_BASE64_BYTES {
         return Err("sealed pairing request exceeds 11264 bytes".to_string());

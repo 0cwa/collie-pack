@@ -61,6 +61,8 @@ pub struct SidecarStatus {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Status {
     pub supervisor_pid: u32,
+    #[serde(default)]
+    pub pairing_host_label: String,
     pub whistle_url: String,
     pub whistle: SidecarStatus,
     pub colliesocket: SidecarStatus,

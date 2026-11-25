@@ -143,7 +143,7 @@
     <section class="pairing" aria-labelledby="pairing-title">
       <h4 id="pairing-title">Single-use QR pairing <small>pairing/v1 · primary setup</small></h4>
       <p>Configure ntfy on your phone first, then scan this fresh code in Collie IM. The phone asks you to approve this Pack before it seals an encrypted v3 enrollment.</p>
-      <div class="fields"><label>Host label<input id="pair-host-label" value="This Collie Pack" maxlength="64"></label></div>
+      <div class="fields"><label>Host label<input id="pair-host-label" placeholder="This Collie Pack" maxlength="64"></label></div>
       <details><summary>What the push server can see</summary><p>The provider can see IP addresses, timing and the topic. The wake payload stays end-to-end encrypted. When no provider is advertised, choose and approve the provider in ntfy on your phone.</p></details>
       <label class="check"><input id="pair-consent" type="checkbox"> I accept sharing IP addresses, timing and the topic with my provider.</label>
       <p class="row"><button id="pair-new" type="button" disabled>New QR</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>

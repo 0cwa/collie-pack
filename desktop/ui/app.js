@@ -491,6 +491,11 @@ function drawPairingQr(size, path) {
   svg.replaceChildren(shape);
 }
 function updatePairingControls() {
+  const label = $('pair-host-label');
+  if (hosting && !label.dataset.initialized) {
+    if (!label.value) label.value = hosting.pairing_host_label || label.placeholder;
+    label.dataset.initialized = 'true';
+  }
   $('pair-new').disabled = pairingBusy || !hosting || !$('pair-consent').checked;
   $('pair-submit').disabled = pairingBusy || !pairingSession || !pairingRequestBytes?.length;
   $('pair-cancel').hidden = !pairingSession;
@@ -516,7 +521,11 @@ async function newPairing() {
       await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
       retirePairing();
     }
-    const detail = await invoke('pairing_create', { hostLabel: $('pair-host-label').value.trim(), ttlSeconds: 300 });
+    const label = $('pair-host-label');
+    const detail = await invoke('pairing_create', {
+      hostLabel: label.value.trim() || hosting.pairing_host_label || label.placeholder,
+      ttlSeconds: 300
+    });
     $('pair-offer-json').textContent = detail.offer_json;
     const offer = detail.offer;
     pairingSession = offer;

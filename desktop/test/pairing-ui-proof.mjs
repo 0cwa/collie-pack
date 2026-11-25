@@ -11,7 +11,7 @@ const root = path.resolve(import.meta.dirname, '../..');
 const browserBin = process.argv[2] || '/usr/lib64/trivalent/trivalent';
 const token = 'pairing-ui-test-token';
 const expectedRequest = Buffer.from('{"pairing_version":1,"session_id":"22222222-2222-4222-8222-222222222222","ciphertext":"synthetic"}');
-const offerJson = (sessionId, withOrigin) => ` { "pairing_version":1,"session_id":"${sessionId}","intent":"pair_bridge","expires_at":${Math.floor(Date.now() / 1000) + 300},"host_label":"Browser Pack"${withOrigin ? ',"provider_origin":"https://push.example.test"' : ''},"vapid_public_key":"public","server_public_key":"server" } `;
+const offerJson = (sessionId, label, withOrigin) => ` { "pairing_version":1,"session_id":"${sessionId}","intent":"pair_bridge","expires_at":${Math.floor(Date.now() / 1000) + 300},"host_label":${JSON.stringify(label)}${withOrigin ? ',"provider_origin":"https://push.example.test"' : ''},"vapid_public_key":"public","server_public_key":"server" } `;
 const firstSessionId = '11111111-1111-4111-8111-111111111111';
 let expectedOffer = '';
 let offer = { session_id: firstSessionId };
@@ -24,7 +24,7 @@ let imported = false;
 let receivedRequest;
 
 const status = () => ({
-  supervisor_pid: 42, whistle_url: 'http://127.0.0.1:18080',
+  supervisor_pid: 42, pairing_host_label: 'Browser Pack', whistle_url: 'http://127.0.0.1:18080',
   whistle: { state: 'running', responding: true, restarts: 0 },
   colliesocket: { state: imported ? 'running' : 'not-enrolled', responding: imported, restarts: 0 },
   enrolled: imported, relay_enabled: true, local_provider_enabled: false,
@@ -48,7 +48,7 @@ const server = http.createServer(async (req, res) => {
     else if (route === 'pairing_create') {
       offerCount++;
       const sessionId = offerCount === 1 ? firstSessionId : '22222222-2222-4222-8222-222222222222';
-      currentOfferJson = offerJson(sessionId, offerCount === 1);
+      currentOfferJson = offerJson(sessionId, JSON.parse(body).hostLabel, offerCount === 1);
       if (offerCount === 1) expectedOffer = currentOfferJson;
       offer = JSON.parse(currentOfferJson);
       cancelled = false;
@@ -174,6 +174,7 @@ try {
   }
   assert.equal(await evaluate("document.querySelector('#pair-offer-json').textContent"), expectedOffer, 'QR and displayed offer must preserve exact JSON bytes');
   assert.equal(await evaluate("document.querySelector('#pair-qr path').getAttribute('d')"), 'M0 0h1v1z', 'QR must render');
+  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
   assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'https://push.example.test');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   for (let i = 0; i < 50 && !apiCalls.includes('pairing_status'); i++) {
@@ -182,12 +183,13 @@ try {
   await evaluate("document.querySelector('#pair-cancel').click()");
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/i);
-  await evaluate("document.querySelector('#pair-consent').click(); document.querySelector('#pair-consent').dispatchEvent(new Event('change', {bubbles:true})); document.querySelector('#pair-new').click()");
+  await evaluate("document.querySelector('#pair-host-label').value = 'Edited Pack'; document.querySelector('#pair-consent').click(); document.querySelector('#pair-consent').dispatchEvent(new Event('change', {bubbles:true})); document.querySelector('#pair-new').click()");
   for (let i = 0; i < 100; i++) {
     if (await evaluate("document.querySelector('#pair-session').textContent.includes('2222')")) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(await evaluate("document.querySelector('#pair-offer-json').textContent"), currentOfferJson, 'second offer bytes must be exact');
+  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Edited Pack');
   assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'Unspecified — chosen in ntfy on your phone');
   await evaluate("document.querySelector('#pair-request').value = '{\"session_id\":\"different-session\"}'; document.querySelector('#pair-request').dispatchEvent(new Event('input')); document.querySelector('#pair-submit').click()");
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /different QR/);

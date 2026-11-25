@@ -356,6 +356,7 @@ impl Supervisor {
         });
         Status {
             supervisor_pid: std::process::id(),
+            pairing_host_label: pairing::default_host_label(),
             whistle_url: whistle_url(self.settings.whistle_port),
             whistle: self
                 .whistle

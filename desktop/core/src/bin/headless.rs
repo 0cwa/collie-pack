@@ -129,7 +129,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         .ok_or("usage: collie-pack-headless pair start|status|submit|cancel")?;
     let request = match action {
         "start" => {
-            let mut host = "This Collie Pack".to_string();
+            let mut host = pairing::default_host_label();
             let mut ttl: u16 = 300;
             let mut as_json = false;
             let mut i = 1;
@@ -1043,6 +1043,7 @@ mod tests {
         };
         Status {
             supervisor_pid: 10,
+            pairing_host_label: "Test Pack".into(),
             whistle_url: "http://127.0.0.1:18080".into(),
             whistle: sidecar.clone(),
             colliesocket: sidecar,
@@ -1237,7 +1238,7 @@ mod tests {
                             ttl_seconds,
                         },
                     ) => {
-                        assert_eq!(host_label, "This Collie Pack");
+                        assert_eq!(host_label, &pairing::default_host_label());
                         assert_eq!(*ttl_seconds, 300);
                     }
                     (5, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-1"),

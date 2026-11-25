@@ -10,6 +10,7 @@
 <header class="app-header">
   <img src="assets/collie-icon.svg" width="36" height="36" alt="">
   <h1>Collie Pack</h1>
+  <button id="web-sign-in" type="button" hidden>Enter web session token</button>
 </header>
 <div class="workspace">
 <nav aria-label="Pack views">
@@ -42,6 +43,8 @@
         <p class="row"><a href="#remote">Manage public access</a> <a href="#kup" data-capability="desktop">Manage Desktop Push</a></p>
       </article>
     </div>
+    <p id="background-state">Checking the background supervisor…</p>
+    <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button></p>
     <p id="services-message" role="status" hidden></p>
   </section>
 
@@ -188,8 +191,6 @@
 
     <div class="system">
       <h3>System</h3>
-      <p id="background-state">Checking the background supervisor…</p>
-      <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button></p>
       <h4>Start at login</h4>
       <p id="bg-text" role="status">Checking with the desktop…</p>
       <p class="row"><button id="bg-ask" type="button" class="secondary">Request start at login</button></p>

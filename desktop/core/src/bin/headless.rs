@@ -19,7 +19,9 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    sync::{mpsc, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
 };
 
 const HELP: &str = "Collie Pack headless\n\
@@ -157,7 +159,7 @@ fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
     fs::set_permissions(&dirs.runtime, fs::Permissions::from_mode(0o700))
         .map_err(|e| e.to_string())?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    Command::new(exe)
+    let mut child = Command::new(exe)
         .arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -165,6 +167,9 @@ fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("cannot start the supervisor: {e}"))?;
+    thread::spawn(move || {
+        let _ = child.wait();
+    });
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while std::time::Instant::now() < deadline {
         if client::status(dirs).is_ok() {
@@ -327,6 +332,7 @@ fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("clear") => {
+            ensure_supervisor(dirs)?;
             route_request(dirs, Request::ClearRoute).map(|_| println!("Public route cleared."))
         }
         Some("check") => route_check(dirs),
@@ -420,7 +426,6 @@ fn opt<'a>(opts: &HashMap<&'a str, &'a str>, name: &str) -> Result<String, Strin
 }
 
 fn route_request(dirs: &Dirs, req: Request) -> Result<Status, String> {
-    ensure_supervisor(dirs)?;
     let reply = client::request(dirs, &req, Duration::from_secs(25))?;
     if reply.ok {
         reply.status.ok_or("supervisor returned no status".into())
@@ -465,18 +470,33 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     if !addr.ip().is_loopback() && !allow_non_loopback {
         return Err("non-loopback web binding requires --allow-non-loopback".into());
     }
-    ensure_supervisor(dirs)?;
-    let token = make_token()?;
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
+    let addr = listener.local_addr().map_err(|e| e.to_string())?;
+    let token = make_token()?;
     println!("Web UI: http://{addr}/");
     println!("Session token: {token}");
     println!("Keep this session open. The token grants control of this Pack instance.");
     std::io::stdout().flush().ok();
-    for stream in listener.incoming() {
-        match stream {
-            Ok(mut stream) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-                let _ = serve_http(&mut stream, dirs, &token);
+    const WORKERS: usize = 8;
+    let (pending, accepted) = mpsc::sync_channel::<(TcpStream, Instant)>(WORKERS);
+    let accepted = Arc::new(Mutex::new(accepted));
+    let dirs = Arc::new(dirs.clone());
+    let token = Arc::new(token);
+    for _ in 0..WORKERS {
+        let (accepted, dirs, token) = (accepted.clone(), dirs.clone(), token.clone());
+        thread::spawn(move || loop {
+            let connection = accepted.lock().unwrap().recv();
+            let Ok((mut stream, deadline)) = connection else {
+                return;
+            };
+            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+            let _ = serve_http(&mut stream, &dirs, &token, deadline);
+        });
+    }
+    for connection in listener.incoming() {
+        match connection {
+            Ok(stream) => {
+                let _ = pending.try_send((stream, Instant::now() + Duration::from_secs(10)));
             }
             Err(e) => eprintln!("web connection failed: {e}"),
         }
@@ -504,24 +524,47 @@ struct HttpRequest {
     body: Vec<u8>,
 }
 
-fn read_http(stream: &mut TcpStream) -> Result<HttpRequest, String> {
-    let mut head = Vec::new();
-    let mut byte = [0u8; 1];
-    while head.len() < 32 * 1024 {
-        stream.read_exact(&mut byte).map_err(|e| e.to_string())?;
-        head.push(byte[0]);
-        if head.ends_with(b"\r\n\r\n") {
-            break;
+fn read_before(
+    stream: &mut TcpStream,
+    buffer: &mut [u8],
+    deadline: Instant,
+) -> Result<usize, String> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err("HTTP request timed out".into());
+    }
+    stream
+        .set_read_timeout(Some(remaining))
+        .map_err(|e| e.to_string())?;
+    stream.read(buffer).map_err(|e| e.to_string())
+}
+
+fn read_http(stream: &mut TcpStream, deadline: Instant) -> Result<HttpRequest, String> {
+    const MAX_HEADERS: usize = 32 * 1024;
+    let mut request = Vec::new();
+    let mut buffer = [0; 4096];
+    let headers_end = loop {
+        let start = request.len().saturating_sub(3);
+        let received = read_before(stream, &mut buffer, deadline)?;
+        if received == 0 {
+            return Err("incomplete HTTP headers".into());
         }
-    }
-    if !head.ends_with(b"\r\n\r\n") {
-        return Err("HTTP headers too large".into());
-    }
-    let head = std::str::from_utf8(&head).map_err(|_| "invalid HTTP headers")?;
+        request.extend_from_slice(&buffer[..received]);
+        if let Some(end) = request[start..].windows(4).position(|w| w == b"\r\n\r\n") {
+            let end = start + end + 4;
+            if end <= MAX_HEADERS {
+                break end;
+            }
+        }
+        if request.len() >= MAX_HEADERS {
+            return Err("HTTP headers too large".into());
+        }
+    };
+    let head = std::str::from_utf8(&request[..headers_end]).map_err(|_| "invalid HTTP headers")?;
     let mut lines = head.split("\r\n");
-    let mut request = lines.next().ok_or("empty request")?.split_whitespace();
-    let method = request.next().ok_or("invalid request")?.to_string();
-    let path = request.next().ok_or("invalid request")?.to_string();
+    let mut start_line = lines.next().ok_or("empty request")?.split_whitespace();
+    let method = start_line.next().ok_or("invalid request")?.to_string();
+    let path = start_line.next().ok_or("invalid request")?.to_string();
     let mut headers = HashMap::new();
     for line in lines.filter(|l| !l.is_empty()) {
         if let Some((key, value)) = line.split_once(':') {
@@ -539,8 +582,16 @@ fn read_http(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     if len > 64 * 1024 {
         return Err("request body too large".into());
     }
-    let mut body = vec![0; len];
-    stream.read_exact(&mut body).map_err(|e| e.to_string())?;
+    let mut body = request.split_off(headers_end);
+    body.truncate(len);
+    while body.len() < len {
+        let remaining = (len - body.len()).min(buffer.len());
+        let received = read_before(stream, &mut buffer[..remaining], deadline)?;
+        if received == 0 {
+            return Err("incomplete HTTP body".into());
+        }
+        body.extend_from_slice(&buffer[..received]);
+    }
     Ok(HttpRequest {
         method,
         path,
@@ -549,8 +600,13 @@ fn read_http(stream: &mut TcpStream) -> Result<HttpRequest, String> {
     })
 }
 
-fn serve_http(stream: &mut TcpStream, dirs: &Dirs, token: &str) -> Result<(), String> {
-    match read_http(stream) {
+fn serve_http(
+    stream: &mut TcpStream,
+    dirs: &Dirs,
+    token: &str,
+    deadline: Instant,
+) -> Result<(), String> {
+    match read_http(stream, deadline) {
         Ok(req) => {
             let result = dispatch_http(&req, dirs, token);
             respond(stream, result.0, result.1, &result.2)
@@ -601,7 +657,7 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
     };
     let result: Result<Value, String> = (|| match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/api/status") | ("POST", "/api/supervisor_status") => {
-            serde_json::to_value(status(dirs)?).map_err(|e| e.to_string())
+            serde_json::to_value(client::status(dirs).ok()).map_err(|e| e.to_string())
         }
         ("POST", "/api/start_hosting") => {
             ensure_supervisor(dirs)?;
@@ -895,7 +951,7 @@ mod tests {
         let listener = UnixListener::bind(dirs.socket()).unwrap();
         let server = thread::spawn(move || {
             let mut requests = Vec::new();
-            for _ in 0..3 {
+            for _ in 0..2 {
                 let (mut stream, request) = receive(&listener);
                 requests.push(request);
                 send(&mut stream, ok_status());
@@ -920,9 +976,8 @@ mod tests {
         .unwrap();
         let requests = server.join().unwrap();
         assert!(matches!(&requests[0], Request::Status));
-        assert!(matches!(&requests[1], Request::Status));
         assert!(matches!(
-            &requests[2],
+            &requests[1],
             Request::SetRoute {
                 route: Route::Url { url },
                 endpoint_policy: EndpointPolicy::AllowExternal,
@@ -1031,6 +1086,19 @@ mod tests {
         assert!(!dirs.socket().exists());
     }
     #[test]
+    fn web_bind_failure_does_not_start_hosting() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path().join("data"), dir.path().join("run"));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let error = web_command(&dirs, &["--listen".into(), address]).unwrap_err();
+
+        assert!(error.contains("cannot listen"));
+        assert!(!dirs.runtime.exists());
+        assert!(!dirs.data.exists());
+    }
+
+    #[test]
     fn auth_comparison_requires_exact_token() {
         assert!(constant_eq("secret", "secret"));
         assert!(!constant_eq("secret", "secreT"));
@@ -1065,6 +1133,58 @@ mod tests {
     }
 
     #[test]
+    fn web_serves_the_shared_page_and_authenticates_status_on_the_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for _ in 0..4 {
+                let (mut stream, _) = listener.accept().unwrap();
+                serve_http(
+                    &mut stream,
+                    &dirs,
+                    "expected",
+                    Instant::now() + Duration::from_secs(2),
+                )
+                .unwrap();
+            }
+            assert!(
+                !dirs.socket().exists(),
+                "polling must leave stopped services stopped"
+            );
+        });
+        let request = |method: &str, path: &str, auth: &str| {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            write!(
+                stream,
+                "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth}\r\n"
+            )
+            .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            response
+        };
+        let page = request("GET", "/", "");
+        assert!(page.starts_with("HTTP/1.1 200"));
+        assert!(page.ends_with(include_str!("../../../ui/index.html")));
+        for auth in ["", "Authorization: Bearer wrong\r\n"] {
+            assert!(request("POST", "/api/supervisor_status", auth).starts_with("HTTP/1.1 401"));
+        }
+        let status = request(
+            "POST",
+            "/api/supervisor_status",
+            "Authorization: Bearer expected\r\n",
+        );
+        assert!(status.starts_with("HTTP/1.1 200"));
+        assert!(status.ends_with("\r\n\r\nnull"));
+        server.join().unwrap();
+    }
+
+    #[test]
     fn authenticated_route_mutation_reaches_the_supervisor() {
         let d = tempfile::tempdir().unwrap();
         let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
@@ -1073,23 +1193,21 @@ mod tests {
         let saw_mutation = Arc::new(AtomicBool::new(false));
         let observed = saw_mutation.clone();
         let server = thread::spawn(move || {
-            for _ in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(stream.try_clone().unwrap())
-                    .read_line(&mut line)
-                    .unwrap();
-                let request: Request = serde_json::from_str(line.trim()).unwrap();
-                if matches!(request, Request::SetRoute { .. }) {
-                    observed.store(true, Ordering::SeqCst);
-                }
-                let reply = Reply {
-                    ok: true,
-                    status: Some(test_status()),
-                    ..Reply::default()
-                };
-                writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(stream.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let request: Request = serde_json::from_str(line.trim()).unwrap();
+            if matches!(request, Request::SetRoute { .. }) {
+                observed.store(true, Ordering::SeqCst);
             }
+            let reply = Reply {
+                ok: true,
+                status: Some(test_status()),
+                ..Reply::default()
+            };
+            writeln!(stream, "{}", serde_json::to_string(&reply).unwrap()).unwrap();
         });
         let request = HttpRequest {
             method: "POST".into(),

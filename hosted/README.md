@@ -18,7 +18,7 @@ paths and query strings. Configure TLS, firewall and proxy rate limits using
 your host's existing administration process; those platform tasks can require
 administrator assistance. Never expose ports 18080 or 18021 publicly.
 
-The provider supports an optional token for subscribers. Publishing stays open
+The installer generates a private token required for subscriptions. Publishing stays open
 so CollieSocket and other UnifiedPush senders can deliver using the endpoint URL.
 Use distributor-generated high-entropy topics, protect enrollment
 files and disable proxy request logging. The provider retains messages only in
@@ -77,30 +77,16 @@ is loopback-only. The provider is loopback-only. Port conflicts must be resolved
 before starting; change the provider port in its unit and your proxy together,
 and change `ready_port` in the sender config if 18021 is in use.
 
-### Optional subscriber authentication
+### Subscriber authentication
 
-If you installed before Pack added token support, first upgrade to the pinned
-provider. Create the named drop-in and reload the user manager before creating
-the token file:
+Fresh installs generate a random `WHISTLE_TOKEN` in
+`~/.local/share/collie-pack-host/provider.env` (mode 0600). The provider service
+requires the file and checks for a nonempty token before starting. For isolated
+loopback tests only, install with `--insecure-loopback-only` and leave proxy and
+tunnel forwarding disabled. Keep all public routes authenticated.
 
-```sh
-(
-  umask 077
-  set -C
-  drop_in="$HOME/.config/systemd/user/collie-pack-provider.service.d"
-  mkdir -p "$drop_in" &&
-    cat > "$drop_in/90-provider-token.conf" <<'EOF'
-[Service]
-EnvironmentFile=-%h/.local/share/collie-pack-host/provider.env
-EOF
-) && systemctl --user daemon-reload
-```
-
-If you already added an override for this file, keep that override and reload
-the user manager. Fresh installs already load the file and need no drop-in.
-
-Create the provider's private environment file once. This command generates a
-new token without printing it or replacing an existing file:
+For an existing installation, upgrade to the pinned provider first. If
+`provider.env` is missing, create it without printing or overwriting a token:
 
 ```sh
 (
@@ -108,15 +94,23 @@ new token without printing it or replacing an existing file:
   set -C
   provider_token=$(openssl rand -hex 32) || exit
   printf 'WHISTLE_TOKEN=%s\n' "$provider_token" > "$HOME/.local/share/collie-pack-host/provider.env"
-) && systemctl --user restart collie-pack-provider.service
+)
 ```
 
-If the token file already exists, restart the provider after reloading the user
-manager. Creating, changing or removing the file only requires a provider
-restart once its unit loads the file. Restarts discard cached messages. File
-absence leaves subscriptions open. An invalid configured token causes provider
-startup to fail. Store the token privately and share it with authorized
-subscribers only.
+In an existing provider unit or its drop-in, replace an optional
+`EnvironmentFile=-…` setting with a required one and add the startup check.
+Use a user-unit override if you maintain the generated unit separately:
+
+```ini
+[Service]
+EnvironmentFile=
+EnvironmentFile=%h/.local/share/collie-pack-host/provider.env
+ExecStartPre=/bin/sh -ec 'test -n "$${WHISTLE_TOKEN}"'
+```
+
+Run `systemctl --user daemon-reload` and restart
+`collie-pack-provider.service`. Restarts discard cached messages. Store the
+token privately and share it with authorized subscribers only.
 
 In ntfy Android, add a user for the exact server URL with any user name and the
 token as the password. A custom `Authorization: Bearer <token>` header also
@@ -143,8 +137,8 @@ relying on the token.
 
 ### Import an enrollment
 
-Point the phone's ntfy distributor at that HTTPS origin and export a Collie IM
-enrollment. Transfer the file privately to the server (for example with `scp`
+Configure the phone's ntfy distributor with the HTTPS origin and subscriber
+credentials before exporting a Collie IM enrollment. Transfer the file privately to the server (for example with `scp`
 over authenticated SSH), as a regular file owned by your server user, with
 mode 0600 and one hard link. Symbolic links and FIFOs are rejected. Never paste
 its contents into commands, URLs, tickets or logs. On the server run:

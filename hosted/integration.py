@@ -86,8 +86,10 @@ def main():
         thread.start()
         origin = f'https://localhost:{proxy.server_port}'
         ctx = ssl.create_default_context(cafile=str(cert))
-        def request(path, body=None):
-            with urllib.request.urlopen(origin + path, data=body, context=ctx, timeout=5) as response:
+        def request(path, body=None, token=None):
+            headers = {'Authorization': 'Bearer ' + token} if token else {}
+            req = urllib.request.Request(origin + path, data=body, headers=headers)
+            with urllib.request.urlopen(req, context=ctx, timeout=5) as response:
                 return response.read()
         def cli(*args):
             return subprocess.run([str(HERE / 'pack-host'), *args], env=env, check=True)
@@ -95,6 +97,7 @@ def main():
         try:
             cli('install', '--origin', origin, '--provider', PROVIDER, '--socket', SENDER)
             data = home / '.local/share/collie-pack-host'
+            token = (data / 'provider.env').read_text().strip().removeprefix('WHISTLE_TOKEN=')
             config_path = data / 'config.toml'
             installed_config = config_path.read_text()
             expected_rule = 'required_endpoint_queries = [' + json.dumps(origin + '/?up=1') + ']'
@@ -122,9 +125,15 @@ def main():
             status = subprocess.run([str(data / 'bin/colliesocket'), '-c', str(data / 'config.toml'), 'enrollment', 'status', fixture['account_id']], check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             assert json.loads(status.stdout)['state'] == 'active'
             assert not list((data / 'incoming').iterdir())
-            provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080'), stdout=subprocess.DEVNULL)
+            provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080', WHISTLE_TOKEN=token), stdout=subprocess.DEVNULL)
             wait_port(18080)
             assert json.loads(request('/v1/health'))['healthy'] is True
+            try:
+                request('/auth-check/json?poll=1')
+            except urllib.error.HTTPError as error:
+                assert error.code == 403
+            else:
+                raise AssertionError('Anonymous subscription unexpectedly succeeded')
             # Exercise the pinned sender's policy against the real provider using
             # independent databases and synthetic credentials only. The proxy
             # forwards the request target unchanged, including its query.
@@ -222,7 +231,7 @@ def main():
             assert len(posts) == 1 and posts[0][2] == 200, 'sender did not reach provider through trusted TLS'
             encrypted = posts[0][1]
             assert len(encrypted) == 4096 and encrypted[16:20] == (4096).to_bytes(4, 'big')
-            messages = [json.loads(line) for line in request('/synthetic-topic/json?poll=1').splitlines()]
+            messages = [json.loads(line) for line in request('/synthetic-topic/json?poll=1', token=token).splitlines()]
             assert len(messages) == 1 and messages[0]['encoding'] == 'base64'
             assert base64.b64decode(messages[0]['message']) == encrypted
             sender = subprocess.Popen(command + ['server'], env=dict(env, RUST_LOG='warn,mollysocket::server::connections=info'), stdout=subprocess.DEVNULL)
@@ -231,7 +240,7 @@ def main():
             provider.wait(timeout=5)
             provider = subprocess.Popen([str(data / 'bin/provider')], env=dict(env, WHISTLE_LISTEN='127.0.0.1:18080'), stdout=subprocess.DEVNULL)
             wait_port(18080)
-            assert not request('/synthetic-topic/json?poll=1').strip()
+            assert not request('/synthetic-topic/json?poll=1', token=token).strip()
             assert sender.poll() is None
             print('Supplied sender encrypted wake through TLS and provider, byte-for-byte polling, sender readiness and restart loss passed; synthetic data only, no phone delivery.')
         finally:

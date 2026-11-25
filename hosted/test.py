@@ -4,6 +4,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -110,8 +111,20 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         assert not (invalid_home / '.local/share/collie-pack-host').exists()
         assert not (invalid_home / '.config/systemd/user').exists()
     provider_unit = (home / '.config/systemd/user/collie-pack-provider.service').read_text()
-    assert f'EnvironmentFile=-{data / "provider.env"}' in provider_unit.splitlines()
-    assert not (data / 'provider.env').exists()
+    token_file = data / 'provider.env'
+    assert f'EnvironmentFile={token_file}' in provider_unit.splitlines()
+    assert 'ExecStartPre=/bin/sh -ec' in provider_unit and 'test -n "$${WHISTLE_TOKEN}"' in provider_unit
+    assert token_file.stat().st_mode & 0o777 == 0o600
+    assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
+    local_home = root / 'local'
+    local_home.mkdir()
+    local = subprocess.run([str(SCRIPT), *install, '--insecure-loopback-only'],
+                           env=dict(env, HOME=str(local_home)), capture_output=True, text=True)
+    assert local.returncode == 0, local.stderr
+    local_unit = (local_home / '.config/systemd/user/collie-pack-provider.service').read_text()
+    assert 'WHISTLE_LISTEN=127.0.0.1:18080' in local_unit
+    assert 'UnsetEnvironment=WHISTLE_TOKEN' in local_unit and 'EnvironmentFile=' not in local_unit
+    assert not (local_home / '.local/share/collie-pack-host/provider.env').exists()
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit

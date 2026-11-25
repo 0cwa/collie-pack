@@ -1,0 +1,9 @@
+{
+    http_port 8080
+    https_port 8443
+}
+
+{$PUSH_HOSTNAME} {
+    encode zstd gzip
+    reverse_proxy whistle:8080
+}

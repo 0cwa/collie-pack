@@ -1,6 +1,58 @@
 'use strict';
 
-const invoke = (command, args) => window.__TAURI__.core.invoke(command, args);
+const desktopTransport = !!window.__TAURI__;
+let webToken = null;
+const webSignIn = document.getElementById('web-sign-in');
+if (!desktopTransport) {
+  document.body.classList.add('headless');
+  for (const node of document.querySelectorAll('[data-capability="desktop"]')) node.hidden = true;
+  setWebToken(sessionStorage.getItem('collie-pack-token'));
+}
+function setWebToken(token) {
+  webToken = token;
+  webSignIn.hidden = !!token;
+  if (token) sessionStorage.setItem('collie-pack-token', token);
+  else sessionStorage.removeItem('collie-pack-token');
+}
+webSignIn.addEventListener('click', () => {
+  const token = window.prompt('Enter the Collie Pack web session token')?.trim();
+  if (token) {
+    setWebToken(token);
+    refreshHosting();
+  }
+});
+async function invoke(command, args) {
+  if (desktopTransport) return window.__TAURI__.core.invoke(command, args);
+  if (!webToken) throw new Error('A web session token is required.');
+  const token = webToken;
+  let payload = args || {};
+  if (command === 'import_enrollment') {
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.json,application/json';
+    const file = await new Promise((resolve) => {
+      picker.addEventListener('change', () => resolve(picker.files?.[0] || null), { once: true });
+      picker.addEventListener('cancel', () => resolve(null), { once: true });
+      picker.click();
+    });
+    if (!file) return { outcome: 'cancelled' };
+    if (file.size > 8192) throw new Error('The file is too large to be an enrollment.');
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    payload = { contents_base64: btoa(binary) };
+  }
+  const response = await fetch(`/api/${encodeURIComponent(command)}`, {
+    method: 'POST',
+    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    cache: 'no-store'
+  });
+  if (response.status === 401 && webToken === token) setWebToken(null);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
+  return result;
+}
 const $ = (id) => document.getElementById(id);
 const say = (el, value, cls = '') => {
   if (el.textContent !== value) el.textContent = value;
@@ -10,7 +62,7 @@ const feedback = (id, value, cls) => {
   say($(id), value, cls);
   $(id).hidden = !value;
 };
-const views = ['hosting', 'remote', 'enroll', 'kup'];
+const views = desktopTransport ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
 function showView(focus) {
   const requested = location.hash.slice(1);
@@ -142,8 +194,10 @@ function showHosting(st) {
   };
   customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Enable relay');
   customize('local-toggle', !!st, local ? 'Turn off local provider' : 'Turn on local provider');
-  customize('start-stop', true, st ? 'Stop background services' : 'Start background services');
-  $('background-state').textContent = st ? 'Hosting continues when you close this window.' : 'Background services are stopped.';
+  customize('start-stop', desktopTransport || !!webToken, st ? 'Stop background services' : 'Start background services');
+  $('background-state').textContent = !desktopTransport && !webToken
+    ? 'Enter the session token to manage background services.'
+    : st ? 'Hosting continues when you close this window.' : 'Background services are stopped.';
   showDevices(st);
   showRemote(remote, !!st);
   showEnrollmentSetup(st);
@@ -184,7 +238,7 @@ $('local-toggle').addEventListener('click', ({ currentTarget }) => {
   if (hosting) hostAction(currentTarget, 'kup-message', 'set_local_provider', { enabled: !hosting.local_provider_enabled });
 });
 $('start-stop').addEventListener('click', ({ currentTarget }) => {
-  hostAction(currentTarget, 'kup-message', hosting ? 'stop_hosting' : 'start_hosting');
+  hostAction(currentTarget, 'services-message', hosting ? 'stop_hosting' : 'start_hosting');
 });
 
 let kup;
@@ -267,7 +321,7 @@ $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
   catch { /* Refresh the desktop's reported result. */ }
   finally {
     currentTarget.disabled = false;
-    refreshBackground();
+    if (desktopTransport) refreshBackground();
   }
 });
 
@@ -321,7 +375,7 @@ function showRemote(r, online) {
   $('remote-form').hidden = !online || (!!r && !editingRoute);
   $('remote-cancel').hidden = !r;
   $('remote-save').textContent = r ? 'Save public server settings' : 'Enable public server';
-  if (!online) feedback('remote-msg', 'Start background services in Desktop Push & System to configure public access.');
+  if (!online) feedback('remote-msg', 'Start background services in Overview to configure public access.');
   if (online && $('remote-msg').textContent.startsWith('Start background services')) feedback('remote-msg', '');
 }
 for (const radio of document.querySelectorAll('input[name="route"]')) radio.addEventListener('change', showRouteFields);
@@ -492,8 +546,10 @@ $('enroll-import').addEventListener('click', async () => {
 
 function tick() {
   refreshHosting();
-  refreshKup();
-  if (!$('bg-ask').disabled) refreshBackground();
+  if (desktopTransport) {
+    refreshKup();
+    if (!$('bg-ask').disabled) refreshBackground();
+  }
 }
 window.addEventListener('hashchange', tick);
 showView(false);

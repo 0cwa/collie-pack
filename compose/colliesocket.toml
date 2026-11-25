@@ -1,0 +1,10 @@
+# Persist this directory and keep its VAPID key with the SQLite database.
+db = "/var/lib/collie-pack/colliesocket/colliesocket.db"
+vapid_key_file = "/var/lib/collie-pack/colliesocket/vapid.key"
+allowed_endpoints = ["*"]
+allowed_uuids = ["*"]
+webserver = false
+port = 18020
+push_only = false
+ready_port = 18021
+legacy_wake_until = 0

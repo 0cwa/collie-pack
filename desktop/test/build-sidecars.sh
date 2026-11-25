@@ -6,16 +6,23 @@
 set -euo pipefail
 OUT=${1:?output dir}; T=${2:?scratch dir}; export PATH=$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin
 WHISTLE_SRC=${WHISTLE_SRC:-$HOME/Dev/collie-whistle}; COLLIESOCKET_SRC=${COLLIESOCKET_SRC:-$HOME/Dev/colliesocket}
-WHISTLE_COMMIT=27936cc6075ce5142165bff73c6f419af457c3bb
-COLLIESOCKET_COMMIT=b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5
+WHISTLE_COMMIT=04eef194746aaacc36e98807fe85e7497cf56f54
+COLLIESOCKET_COMMIT=47397033d415bd744518fbfb7643b30434ee5121
 RUST_TOOLCHAIN=$HOME/.rustup/toolchains/1.90.0-x86_64-unknown-linux-gnu/bin
-OPENSSL3=/home/linuxbrew/.linuxbrew/Cellar/openssl@3/3.5.9
+OPENSSL_DIR=${OPENSSL_DIR:-}
 mkdir -p "$OUT" "$T"
-mkdir "$T/src-whistle" "$T/src-colliesocket"
-git -C "$WHISTLE_SRC" archive "$WHISTLE_COMMIT" | tar -x -C "$T/src-whistle"
-git -C "$COLLIESOCKET_SRC" archive "$COLLIESOCKET_COMMIT" | tar -x -C "$T/src-colliesocket"
-(cd "$T/src-whistle" && CARGO_TARGET_DIR=$T/target-whistle RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
-(cd "$T/src-colliesocket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc OPENSSL_DIR=$OPENSSL3 PKG_CONFIG=/home/linuxbrew/.linuxbrew/bin/pkg-config PKG_CONFIG_PATH=$OPENSSL3/lib/pkgconfig "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+T=$(cd "$T" && pwd)
+work=$(mktemp -d "$T/source.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/whistle" "$work/socket"
+git -C "$WHISTLE_SRC" archive "$WHISTLE_COMMIT" | tar -x -C "$work/whistle"
+git -C "$COLLIESOCKET_SRC" archive "$COLLIESOCKET_COMMIT" | tar -x -C "$work/socket"
+(cd "$work/whistle" && CARGO_TARGET_DIR=$T/target-whistle RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+if [ -n "$OPENSSL_DIR" ]; then
+  (cd "$work/socket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc OPENSSL_DIR=$OPENSSL_DIR "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+else
+  (cd "$work/socket" && CARGO_TARGET_DIR=$T/target-cs RUSTC=$RUST_TOOLCHAIN/rustc RUSTDOC=$RUST_TOOLCHAIN/rustdoc "$RUST_TOOLCHAIN/cargo" build --release --locked --offline)
+fi
 install -m755 "$T/target-whistle/release/collie-whistle" "$OUT/collie-whistle"
 # The CollieSocket crate still builds a binary called mollysocket.
 install -m755 "$T/target-cs/release/mollysocket" "$OUT/colliesocket"

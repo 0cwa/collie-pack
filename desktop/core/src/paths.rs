@@ -45,6 +45,32 @@ impl Dirs {
         ))
     }
 
+    /// Native user-service paths for the standalone headless binary. It shares the desktop data directory but
+    /// does not require a desktop session's `XDG_RUNTIME_DIR`.
+    pub fn from_env_headless() -> Result<Self, String> {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or("HOME is not set")?;
+        let data_home = std::env::var_os("XDG_DATA_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".local/share"));
+        let data = data_home.join("collie-pack");
+        let runtime =
+            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+                PathBuf::from(runtime).join("app").join(APP_ID)
+            } else {
+                let uid = unsafe { libc::geteuid() };
+                let user_runtime = PathBuf::from(format!("/run/user/{uid}"));
+                if user_runtime.is_dir() {
+                    user_runtime.join("app").join(APP_ID)
+                } else {
+                    data.join("runtime")
+                }
+            };
+        Ok(Dirs::new(data, runtime))
+    }
+
     pub fn lock_file(&self) -> PathBuf {
         self.runtime.join("supervisor.lock")
     }

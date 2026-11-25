@@ -1,0 +1,18 @@
+FROM docker.io/library/rust:1.90-alpine AS build
+ARG WHISTLE_COMMIT
+RUN apk add --no-cache build-base
+WORKDIR /src
+COPY --from=whistle_source . .
+RUN test "$(cat .collie-pack-source-commit)" = "${WHISTLE_COMMIT}" \
+    && test "${WHISTLE_COMMIT}" = "04eef194746aaacc36e98807fe85e7497cf56f54" \
+    && cargo build --release --locked --bin collie-whistle
+COPY whistle-token-guard.c /tmp/whistle-token-guard.c
+RUN cc -static -Os -s -o /whistle-token-guard /tmp/whistle-token-guard.c
+
+FROM scratch
+COPY --from=build /src/target/release/collie-whistle /collie-whistle
+COPY --from=build /whistle-token-guard /whistle-token-guard
+USER 65532:65532
+ENV WHISTLE_LISTEN=0.0.0.0:8080
+EXPOSE 8080
+ENTRYPOINT ["/whistle-token-guard"]

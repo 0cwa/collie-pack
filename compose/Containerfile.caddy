@@ -1,0 +1,5 @@
+FROM docker.io/library/caddy:2.10-alpine
+RUN mkdir -p /var/lib/caddy/data /var/lib/caddy/config \
+    && chown -R 10001:10001 /var/lib/caddy
+ENV XDG_DATA_HOME=/var/lib/caddy/data XDG_CONFIG_HOME=/var/lib/caddy/config
+USER 10001:10001

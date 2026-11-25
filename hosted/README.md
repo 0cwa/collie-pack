@@ -30,8 +30,8 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
-The current hosted pins are CollieSocket `b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5`
-and the provider `27936cc6075ce5142165bff73c6f419af457c3bb`. With both source
+The current hosted pins are CollieSocket `47397033d415bd744518fbfb7643b30434ee5121`
+and the provider `04eef194746aaacc36e98807fe85e7497cf56f54`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
 `pkg-config`, build with:
@@ -190,9 +190,9 @@ a provider 2xx is not phone delivery.
 ## Phone and sender protocol reference
 
 The authoritative wire formats for the hosted sender pin
-`b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5` are the pinned
-[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5/contracts/encrypted-push/v2/README.md)
-and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5/contracts/encrypted-push/v3/README.md),
+`47397033d415bd744518fbfb7643b30434ee5121` are the pinned
+[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/47397033d415bd744518fbfb7643b30434ee5121/contracts/encrypted-push/v2/README.md)
+and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/47397033d415bd744518fbfb7643b30434ee5121/contracts/encrypted-push/v3/README.md),
 including their linked schemas, fixtures, status codes, fixed errors and replay
 rules. The v3 introduction is stale: the hosted pin implements and advertises
 v3; the contract text alone does not prove a particular deployment or phone.
@@ -369,7 +369,7 @@ From a capped scratch filesystem, archive the pinned Socket revision and build
 the test binary (set paths for your local repositories and scratch directory):
 
 ```sh
-git -C /path/to/colliesocket archive b1f7fb1452b8cc73c48c593503a49e03e6fbdbf5 \
+git -C /path/to/colliesocket archive 47397033d415bd744518fbfb7643b30434ee5121 \
   -o /private/scratch/socket.tar
 mkdir /private/scratch/socket-source
 tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source

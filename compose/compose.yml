@@ -1,0 +1,138 @@
+name: collie-pack
+
+services:
+  colliesocket:
+    image: localhost/collie-pack-colliesocket:47397033d415
+    build:
+      context: .
+      dockerfile: Containerfile.colliesocket
+      args:
+        COLLIESOCKET_COMMIT: 47397033d415bd744518fbfb7643b30434ee5121
+    restart: unless-stopped
+    environment:
+      PUSH_ORIGIN: ${PUSH_ORIGIN:-https://push.example.org}
+      ALLOW_EXTERNAL_ENDPOINTS: ${ALLOW_EXTERNAL_ENDPOINTS:-false}
+      MOLLY_WEBSERVER: "false"
+    volumes:
+      - colliesocket-data:/var/lib/collie-pack
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18021/readyz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    networks: [pack]
+
+  whistle:
+    image: localhost/collie-pack-whistle:04eef194746a
+    profiles: [provider, cloudflare, caddy, tuns, tailscale]
+    build:
+      context: .
+      dockerfile: Containerfile.whistle
+      args:
+        WHISTLE_COMMIT: 04eef194746aaacc36e98807fe85e7497cf56f54
+      additional_contexts:
+        whistle_source: ${WHISTLE_SOURCE_DIR:-./whistle-source}
+    restart: unless-stopped
+    environment:
+      WHISTLE_LISTEN: 0.0.0.0:8080
+      WHISTLE_TOKEN: ${WHISTLE_TOKEN:-}
+    expose: ["8080"]
+    networks: [pack]
+
+  cloudflare:
+    image: cloudflare/cloudflared:2026.10.7
+    profiles: [cloudflare]
+    container_name: collie-pack-exposure
+    restart: unless-stopped
+    depends_on:
+      whistle:
+        condition: service_started
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
+    command: ["tunnel", "--no-autoupdate", "run"]
+    networks: [pack]
+
+  caddy:
+    image: localhost/collie-pack-caddy:2.10
+    build:
+      context: .
+      dockerfile: Containerfile.caddy
+    profiles: [caddy]
+    container_name: collie-pack-exposure
+    restart: unless-stopped
+    depends_on: [whistle]
+    environment:
+      PUSH_HOSTNAME: ${PUSH_HOSTNAME:-push.example.org}
+    ports:
+      - "${HTTP_PORT:-80}:8080"
+      - "${HTTPS_PORT:-443}:8443"
+      - "${HTTPS_PORT:-443}:8443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
+      - caddy-data:/var/lib/caddy
+    networks: [pack]
+    user: "10001:10001"
+
+  tuns:
+    image: localhost/collie-pack-tuns:1
+    profiles: [tuns]
+    container_name: collie-pack-exposure
+    build:
+      context: .
+      dockerfile: Containerfile.tuns
+    restart: unless-stopped
+    depends_on: [whistle]
+    command:
+      - -F
+      - /dev/null
+      - -N
+      - -T
+      - -o
+      - IdentitiesOnly=yes
+      - -o
+      - BatchMode=yes
+      - -o
+      - StrictHostKeyChecking=yes
+      - -o
+      - UserKnownHostsFile=/run/tuns/known_hosts
+      - -o
+      - GlobalKnownHostsFile=/dev/null
+      - -o
+      - ExitOnForwardFailure=yes
+      - -o
+      - ServerAliveInterval=30
+      - -R
+      - ${TUNS_NAME:-collie}:80:whistle:8080
+      - tuns.sh
+    volumes:
+      - ${TUNS_PRIVATE_KEY_FILE:-./secrets/tuns_ed25519}:/run/secrets/tuns_ed25519:ro,Z
+      - ./tuns_known_hosts:/run/tuns/known_hosts:ro,Z
+    networks: [pack]
+
+  tailscale:
+    image: tailscale/tailscale:v1.92.3
+    profiles: [tailscale]
+    container_name: collie-pack-exposure
+    restart: unless-stopped
+    depends_on: [whistle]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_AUTH_ONCE: "true"
+      TS_HOSTNAME: ${TS_HOSTNAME:-collie-pack}
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_USERSPACE: "true"
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - tailscale-data:/var/lib/tailscale
+      - ./tailscale:/config:ro,Z
+    networks: [pack]
+
+volumes:
+  colliesocket-data:
+  caddy-data:
+  tailscale-data:
+
+networks:
+  pack:
+    internal: false

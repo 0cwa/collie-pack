@@ -62,9 +62,9 @@ Rules:
 - Keep the same HTTPS hostname across reconnects. Reconnecting that route
   leaves the phone's enrollment unchanged.
 - Never silently switch between TLS ending at home and at a provider.
-- The planned headless Docker/Podman Compose route targets Raspberry Pi
-  (ARM64) and AMD64. It runs CollieSocket and Collie Whistle, with ntfy as a
-  provider alternative. The normal desktop install keeps its native and
+- The headless Docker/Podman Compose route targets Raspberry Pi (ARM64) and
+  AMD64, with outbound-only CollieSocket, optional Collie Whistle or ntfy, and
+  optional exposure profiles. The normal desktop install keeps its native and
   Flatpak paths.
 
 ## Provider
@@ -153,7 +153,7 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
 
 1. Phase 1 — enrollment introspection and desktop/hosted endpoint and token policy.
 2. Phase 2 — Pack's four Services/Devices views and Collie IM UX cleanup.
-3. Phase 3 — headless Raspberry Pi and AMD64 Docker/Podman Compose, CLI and shared web UI.
+3. Phase 3 — headless Compose, CLI and shared web UI implemented; container image smoke remains unverified.
 4. Phase 4a — short-lived, single-use QR pairing for both `pair_bridge` (primary)
    and `add_receiver` (linked device). Keep file import as manual setup.
 5. Real-phone acceptance — live Signal wakes, tunnel reconnect and Doze/idle.

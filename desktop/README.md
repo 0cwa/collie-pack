@@ -118,12 +118,12 @@ also bundles `cloudflared` 2026.10.7, pinned by its release digest.
 Hosted builds select their revisions separately in
 [`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
 
-`test/pairing-sidecar-proof.py` exercises the pinned pairing CLI against the
-canonical pairing v1 conformance module and synthetic encrypted v3 enrollment.
-Pass it the built `colliesocket` binary and a source checkout at the pinned
-commit; install the contract's Python requirements first. It checks session
-consumption, replay rejection, provider-origin binding, cancellation and input
-bounds without using a Signal account.
+`test/pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE PACK_HEADLESS_BIN`
+checks both the pinned sidecar and Pack's headless CLI with synthetic encrypted
+v3 enrollment. Point it at a CollieSocket checkout at the pinned commit and
+install the contract's Python requirements. The proof checks receipt
+authentication, replay rejection, provider-origin binding, cancellation and
+input bounds without using a Signal account.
 
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>

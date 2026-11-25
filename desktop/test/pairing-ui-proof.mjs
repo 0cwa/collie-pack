@@ -10,7 +10,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../..');
 const browserBin = process.argv[2] || '/usr/lib64/trivalent/trivalent';
 const token = 'pairing-ui-test-token';
-const expectedRequest = Buffer.from('{"pairing_version":1,"ciphertext":"synthetic"}');
+const expectedRequest = Buffer.from('{"pairing_version":1,"session_id":"22222222-2222-4222-8222-222222222222","ciphertext":"synthetic"}');
 const offerJson = (sessionId, withOrigin) => ` { "pairing_version":1,"session_id":"${sessionId}","intent":"pair_bridge","expires_at":${Math.floor(Date.now() / 1000) + 300},"host_label":"Browser Pack"${withOrigin ? ',"provider_origin":"https://push.example.test"' : ''},"vapid_public_key":"public","server_public_key":"server" } `;
 const firstSessionId = '11111111-1111-4111-8111-111111111111';
 let expectedOffer = '';
@@ -58,9 +58,10 @@ const server = http.createServer(async (req, res) => {
     else if (route === 'pairing_submit') {
       receivedRequest = Buffer.from(JSON.parse(body).requestBase64, 'base64');
       assert.deepEqual(receivedRequest, expectedRequest);
+      await new Promise(resolve => setTimeout(resolve, 300));
       imported = true;
       exactReceipt = `{"pairing_version":1,"session_id":"${offer.session_id}","intent":"pair_bridge","nonce":"AAECAwQFBgcICQoL","ciphertext":"authenticated-receipt"}`;
-      result = { receipt_json: exactReceipt };
+      result = { receipt_json: exactReceipt, enrollment: status().devices[0] };
     } else {
       res.writeHead(404);
       return res.end('{"error":"not found"}');
@@ -175,6 +176,9 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-qr path').getAttribute('d')"), 'M0 0h1v1z', 'QR must render');
   assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'https://push.example.test');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
+  for (let i = 0; i < 50 && !apiCalls.includes('pairing_status'); i++) {
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
   await evaluate("document.querySelector('#pair-cancel').click()");
   await new Promise(resolve => setTimeout(resolve, 100));
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/i);
@@ -185,6 +189,8 @@ try {
   }
   assert.equal(await evaluate("document.querySelector('#pair-offer-json').textContent"), currentOfferJson, 'second offer bytes must be exact');
   assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'Unspecified — chosen in ntfy on your phone');
+  await evaluate("document.querySelector('#pair-request').value = '{\"session_id\":\"different-session\"}'; document.querySelector('#pair-request').dispatchEvent(new Event('input')); document.querySelector('#pair-submit').click()");
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /different QR/);
   await evaluate(`document.querySelector('#pair-request').value = ${JSON.stringify(expectedRequest.toString())}; document.querySelector('#pair-request').dispatchEvent(new Event('input', {bubbles:true}))`);
   assert.equal(await evaluate("document.querySelector('#pair-submit').disabled"), false, 'valid bounded sealed request should enable submit');
   const requestFile = path.join(profile, 'sealed-request.json');
@@ -197,12 +203,14 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   await evaluate("document.querySelector('#pair-submit').click()");
+  assert.equal(await evaluate("['pair-new','pair-cancel','pair-submit'].every(id => document.getElementById(id).disabled)"), true, 'session actions should be disabled while submitting');
   for (let i = 0; i < 100; i++) {
     if (await evaluate("document.querySelector('#pair-receipt').textContent.length > 0")) break;
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(await evaluate("document.querySelector('#pair-receipt').textContent"), exactReceipt, 'receipt bytes must remain copyable and exact');
-  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Verified encrypted_v3/);
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Verified encrypted_v3.*https:\/\/push\.example\.test/);
+  assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true, 'consumed QR should be retired');
   await evaluate(`document.querySelector('#pair-request').value = 'x'.repeat(11265); document.querySelector('#pair-request').dispatchEvent(new Event('input', {bubbles:true}))`);
   assert.equal(await evaluate("document.querySelector('#pair-submit').disabled"), true, 'oversized request must be blocked before submission');
   assert.equal(apiCalls.filter(x => x === 'pairing_submit').length, 1, 'only the bounded request should reach the API');

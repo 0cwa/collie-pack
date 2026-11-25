@@ -472,6 +472,11 @@ impl Supervisor {
                 };
                 let _change = self.changes.lock().unwrap();
                 let services = self.services.lock().unwrap();
+                let before = enrollment::status(
+                    &self.bins.colliesocket,
+                    &self.dirs.colliesocket_config(),
+                    &services.relay_env,
+                );
                 match pairing::submit(
                     &self.dirs,
                     &self.bins.colliesocket,
@@ -480,19 +485,29 @@ impl Supervisor {
                 ) {
                     Ok(receipt_json) => {
                         drop(services);
-                        if let Err(error) = fs::write(self.dirs.enrolled_flag(), b"") {
-                            return Reply::err(format!(
-                                "pairing imported, but cannot record enrollment: {error}"
-                            ));
-                        }
+                        let warning =
+                            fs::write(self.dirs.enrolled_flag(), b"")
+                                .err()
+                                .map(|error| {
+                                    format!("Could not save Pack's enrollment marker: {error}")
+                                });
                         *self.devices.lock().unwrap() = None;
                         if !self.dirs.relay_paused().exists() {
                             self.services.lock().unwrap().colliesocket.start();
                         }
+                        let status = self.status();
+                        let enrollment = before
+                            .as_deref()
+                            .filter(|_| status.devices_verified)
+                            .and_then(|before| pairing::imported_device(before, &status.devices));
                         Reply {
                             ok: true,
-                            detail: Some(serde_json::json!({"receipt_json": receipt_json})),
-                            status: Some(self.status()),
+                            detail: Some(serde_json::json!({
+                                "receipt_json": receipt_json,
+                                "enrollment": enrollment,
+                                "warning": warning,
+                            })),
+                            status: Some(status),
                             ..Default::default()
                         }
                     }

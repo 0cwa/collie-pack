@@ -1,5 +1,5 @@
 //! Pack's local control for CollieSocket's single-use pairing contract.
-use crate::{paths::Dirs, remote::EndpointPolicy};
+use crate::{enrollment::Device, paths::Dirs, remote::EndpointPolicy};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
@@ -8,6 +8,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     process::{Command, Stdio},
     thread,
+    time::{Duration, Instant},
 };
 
 pub const MAX_REQUEST_BYTES: usize = 11_264;
@@ -90,43 +91,91 @@ fn command(
             Stdio::null()
         })
         .stdout(Stdio::piped())
-        // Pairing requests and CLI diagnostics can contain user supplied values. Never put them in Pack logs/UI.
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|_| {
             "CollieSocket pairing is unavailable; update the sidecar to a pairing v1 build"
                 .to_string()
         })?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let reader = thread::spawn(move || {
-        use std::io::Read;
-        let mut bytes = Vec::new();
-        stdout.take(4097).read_to_end(&mut bytes).map(|_| bytes)
-    });
-    if let Some(input) = input {
+    fn read_output(stream: impl Read + Send + 'static, limit: u64) -> thread::JoinHandle<Vec<u8>> {
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = stream.take(limit).read_to_end(&mut bytes);
+            bytes
+        })
+    }
+    let out = read_output(child.stdout.take().expect("piped stdout"), 4097);
+    let err = read_output(child.stderr.take().expect("piped stderr"), 257);
+    let writer = input.map(|input| {
+        let input = input.to_vec();
         let mut stdin = child.stdin.take().expect("piped stdin");
-        if stdin.write_all(input).is_err() {
-            drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            return Err("CollieSocket rejected the pairing request".into());
+        thread::spawn(move || stdin.write_all(&input))
+    });
+    let deadline = Instant::now() + Duration::from_secs(if input.is_some() { 30 } else { 5 });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(if input.is_some() {
+                    "Pairing outcome unknown. Check session status and Devices before submitting again."
+                } else {
+                    "CollieSocket pairing did not finish"
+                }
+                .into());
+            }
         }
-    }
-    let status = child
-        .wait()
-        .map_err(|_| "CollieSocket pairing failed".to_string())?;
-    let bytes = reader
-        .join()
-        .map_err(|_| "CollieSocket pairing failed".to_string())?
-        .map_err(|_| "CollieSocket pairing failed".to_string())?;
+    };
     if !status.success() {
-        return Err("CollieSocket pairing failed or is unsupported by this sidecar".into());
+        // Forward only fixed codes from the pinned response schema. Never echo diagnostics.
+        let diagnostic = err.join().unwrap_or_default();
+        return Err(pairing_error(&diagnostic).into());
     }
+    if writer.is_some_and(|writer| !matches!(writer.join(), Ok(Ok(())))) {
+        return Err("CollieSocket did not read the complete sealed request".into());
+    }
+    let bytes = out.join().map_err(|_| "CollieSocket pairing failed")?;
     if bytes.len() > 4096 {
         return Err("CollieSocket returned an oversized pairing response".into());
     }
     Ok(bytes)
+}
+
+fn pairing_error(diagnostic: &[u8]) -> &str {
+    const FALLBACK: &str = "CollieSocket pairing failed or is unsupported by this sidecar";
+    let Ok(value) = serde_json::from_slice::<Value>(diagnostic) else {
+        return FALLBACK;
+    };
+    match value
+        .as_object()
+        .filter(|fields| fields.len() == 1)
+        .and_then(|fields| fields.get("error"))
+        .and_then(Value::as_str)
+    {
+        Some("invalid_offer") => "invalid_offer",
+        Some("invalid_request") => "invalid_request",
+        Some("invalid_envelope") => "invalid_envelope",
+        Some("unsupported_intent") => "unsupported_intent",
+        Some("invalid_session") => "invalid_session",
+        Some("session_expired") => "session_expired",
+        Some("session_consumed") => "session_consumed",
+        Some("invalid_json") => "invalid_json",
+        Some("input_too_large") => "input_too_large",
+        Some("invalid_enrollment") => "invalid_enrollment",
+        Some("invalid_endpoint") => "invalid_endpoint",
+        Some("unsupported_version") => "unsupported_version",
+        Some("capability_required") => "capability_required",
+        Some("encryption_required") => "encryption_required",
+        Some("invalid_key") => "invalid_key",
+        Some("idempotency_conflict") => "idempotency_conflict",
+        Some("epoch_conflict") => "epoch_conflict",
+        Some("capacity_exceeded") => "capacity_exceeded",
+        Some("queue_full") => "queue_full",
+        Some("state_unavailable") => "state_unavailable",
+        _ => FALLBACK,
+    }
 }
 
 fn run_json(
@@ -171,10 +220,21 @@ pub fn create(
         "--ttl-seconds".into(),
         ttl_seconds.to_string(),
     ];
+    let mut create_env = env.to_vec();
     if let Some(origin) = provider_origin {
         args.extend(["--provider-origin".into(), origin.into()]);
+    } else {
+        // Suppress the sidecar's implicit single-origin offer for this command only.
+        // Submission still applies the service's configured endpoint policy.
+        create_env.push(("MOLLY_ALLOWED_ENDPOINTS".into(), "[\"*\"]".into()));
     }
-    let bytes = command(colliesocket, &dirs.colliesocket_config(), env, &args, None)?;
+    let bytes = command(
+        colliesocket,
+        &dirs.colliesocket_config(),
+        &create_env,
+        &args,
+        None,
+    )?;
     let raw = std::str::from_utf8(&bytes)
         .map_err(|_| "CollieSocket returned an invalid pairing offer")?;
     let offer = raw.trim_end_matches(['\r', '\n']);
@@ -250,6 +310,14 @@ pub fn provider_origin(policy: EndpointPolicy, origin: Option<&str>) -> Option<S
     }
 }
 
+pub(crate) fn imported_device<'a>(before: &[Device], after: &'a [Device]) -> Option<&'a Device> {
+    let mut changed = after.iter().filter(|device| {
+        device.active == Some(true) && device.mode == "encrypted_v3" && !before.contains(device)
+    });
+    let device = changed.next()?;
+    changed.next().is_none().then_some(device)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -310,6 +378,31 @@ mod tests {
     }
 
     #[test]
+    fn verification_requires_a_unique_changed_v3_enrollment() {
+        let existing = Device {
+            mode: "encrypted_v3".into(),
+            active: Some(true),
+            endpoint_origin: Some("https://existing.example".into()),
+            ..Device::unverified()
+        };
+        let imported = Device {
+            endpoint_origin: Some("https://new.example".into()),
+            ..existing.clone()
+        };
+        let other = Device {
+            device_id: Some(8),
+            ..imported.clone()
+        };
+        let before = std::slice::from_ref(&existing);
+        assert_eq!(imported_device(before, before), None);
+        assert_eq!(
+            imported_device(before, &[existing.clone(), imported.clone()]),
+            Some(&imported)
+        );
+        assert_eq!(imported_device(before, &[imported, other]), None);
+    }
+
+    #[test]
     fn submit_sends_only_exact_stdin_and_discards_sidecar_diagnostics() {
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("colliesocket");
@@ -331,5 +424,20 @@ mod tests {
         assert_eq!(fs::read(capture).unwrap(), secret_request);
         assert_eq!(receipt, "{\"pairing_version\":1}");
         assert!(!receipt.contains("PRIVATE-DIAGNOSTIC"));
+    }
+
+    #[test]
+    fn pairing_errors_expose_only_fixed_contract_codes() {
+        assert_eq!(
+            pairing_error(br#"{"error":"session_consumed"}"#),
+            "session_consumed"
+        );
+        for diagnostic in [
+            br#"{"error":"PRIVATE-DIAGNOSTIC"}"#.as_slice(),
+            br#"{"error":"invalid_session","detail":"PRIVATE-DIAGNOSTIC"}"#,
+            b"PRIVATE-DIAGNOSTIC",
+        ] {
+            assert!(!pairing_error(diagnostic).contains("PRIVATE-DIAGNOSTIC"));
+        }
     }
 }

@@ -127,7 +127,6 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         .first()
         .map(String::as_str)
         .ok_or("usage: collie-pack-headless pair start|status|submit|cancel")?;
-    let _ = ensure_supervisor(dirs)?;
     let request = match action {
         "start" => {
             let mut host = "This Collie Pack".to_string();
@@ -156,6 +155,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             if !(1..=600).contains(&ttl) {
                 return Err("--ttl must be between 1 and 600 seconds".into());
             }
+            ensure_supervisor(dirs)?;
             let reply = client::request(
                 dirs,
                 &Request::PairingCreate {
@@ -181,6 +181,9 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             return Ok(());
         }
         "status" | "cancel" => {
+            if args.len() != 2 {
+                return Err("pair status/cancel requires one session id".into());
+            }
             let id = args
                 .get(1)
                 .ok_or("pair status/cancel requires a session id")?
@@ -200,9 +203,13 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         }
         _ => return Err(format!("unknown pair action {action:?}")),
     };
+    ensure_supervisor(dirs)?;
     let reply = client::request(dirs, &request, Duration::from_secs(60))?;
     let detail: Value = reply_detail(reply)?;
     if action == "submit" {
+        if let Some(warning) = detail["warning"].as_str() {
+            eprintln!("warning: {warning}");
+        }
         println!(
             "{}",
             detail["receipt_json"]
@@ -235,8 +242,8 @@ fn pair_submit_input(args: &[String], stdin: &mut impl Read) -> Result<Vec<u8>, 
     }
     match (file, use_stdin) {
         (Some(path), false) => pairing::read_request_file(&path),
-        (None, true) => pairing::read_request_stdin_from(stdin),
-        _ => Err("choose exactly one of --file <path> or --stdin".into()),
+        (None, _) => pairing::read_request_stdin_from(stdin),
+        (Some(_), true) => Err("choose --file <path> or --stdin".into()),
     }
 }
 
@@ -1291,6 +1298,10 @@ mod tests {
             )
             .unwrap(),
             exact.to_vec()
+        );
+        assert_eq!(
+            pair_submit_input(&[], &mut std::io::Cursor::new(exact)),
+            Ok(exact.to_vec())
         );
         run_with_dirs(vec!["pair".into(), "cancel".into(), "s-1".into()], &dirs).unwrap();
         let requests = server.join().unwrap();

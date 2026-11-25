@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Pack's pairing contract against the exact pinned CollieSocket binary.
 
-Usage: pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE
+Usage: pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE PACK_HEADLESS_BIN
 The source checkout must be at the CollieSocket pin and have the pairing
 conformance requirements installed. All generated keys and state are synthetic.
 """
@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 PIN = "9e69698761aaa3a17d668790c9493fe7ce49a212"
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,14 +51,101 @@ def seal(contract, offer, enrollment):
     return client, request, contract.compact(request)
 
 
+def pack_proof(pack, binary, state, contract, fixture, origin):
+    data = state / "pack-data"
+    pack_data = data / "collie-pack"
+    socket_data = pack_data / "colliesocket"
+    socket_data.mkdir(parents=True)
+    bins = state / "bin"
+    bins.mkdir()
+    (bins / "colliesocket").symlink_to(binary)
+    (pack_data / "relay-paused").touch()  # The synthetic account never connects to Signal.
+    (pack_data / "enrolled").mkdir()  # Force a local marker write failure after successful import.
+    config = socket_data / "config.toml"
+    config.write_text(
+        f'db = {json.dumps(str(socket_data / "state.sqlite"))}\n'
+        f'allowed_endpoints = [{json.dumps(origin)}]\nallowed_uuids = ["*"]\nwebserver = false\n'
+    )
+    config.chmod(0o600)
+    runtime_root = Path.home() / "agent-scratch" / "collie-pack"
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="pair-", dir=runtime_root) as runtime:
+        env = dict(os.environ, XDG_DATA_HOME=str(data), XDG_RUNTIME_DIR=runtime,
+                   COLLIE_PACK_BIN_DIR=str(bins))
+        daemon = subprocess.Popen([str(pack), "daemon"], env=env, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.PIPE)
+
+        def cli(*args, input=None, error=None):
+            result = subprocess.run([str(pack), *args], env=env, input=input,
+                                    capture_output=True, timeout=60, check=False)
+            check(b"SYNTHETIC-NOT-A-SIGNAL-CREDENTIAL" not in result.stdout + result.stderr,
+                  f"{args[:2]} disclosed credentials")
+            if error is None:
+                check(result.returncode == 0, f"{args[:2]} failed: {result.stderr!r}")
+            else:
+                check(result.returncode != 0 and error in result.stderr,
+                      f"{args[:2]} did not return {error!r}")
+            return result
+
+        try:
+            socket_path = Path(runtime) / "app/dev.collie.Pack/supervisor.sock"
+            for _ in range(200):
+                if socket_path.is_socket():
+                    break
+                check(daemon.poll() is None, f"Pack daemon exited: {daemon.stderr.read()!r}"
+                      if daemon.poll() is not None else "")
+                time.sleep(0.05)
+            check(socket_path.is_socket(), "Pack daemon did not open its private socket")
+
+            unbound = json.loads(cli("pair", "start", "--json").stdout)
+            check("provider_origin" not in unbound, "external offer advertised a configured origin")
+            cli("pair", "cancel", unbound["session_id"])
+
+            cli("route", "set", "url", origin)
+            bound = json.loads(cli("pair", "start", "--host-label", "Pack proof",
+                                   "--ttl", "60", "--json").stdout)
+            session = bound["session_id"]
+            check(bound["provider_origin"] == origin, "self-hosted offer omitted its origin")
+            check(json.loads(cli("pair", "status", session).stdout)["state"] == "active",
+                  "Pack did not report the active session")
+            enrollment = json.loads(json.dumps(fixture))
+            enrollment["subscription"]["endpoint"] = f"{origin}/topic?up=1"
+            mismatch = json.loads(json.dumps(enrollment))
+            mismatch["subscription"]["endpoint"] = "https://1.0.0.1/topic?up=1"
+            _, _, wrong = seal(contract, bound, mismatch)
+            cli("pair", "submit", input=wrong, error=b"invalid_endpoint")
+            client, request, exact = seal(contract, bound, enrollment)
+            submitted = cli("pair", "submit", input=exact)
+            receipt = contract.open_receipt(bound, request, json.loads(submitted.stdout), client)
+            check(receipt["selected_event_version"] == 3, "Pack lost the authenticated receipt")
+            check(b"enrollment marker" in submitted.stderr, "Pack omitted the marker write warning")
+            check(json.loads(cli("pair", "status", session).stdout)["state"] == "consumed",
+                  "Pack did not report session consumption")
+            cli("pair", "submit", "--stdin", input=exact, error=b"session_consumed")
+            cli("pair", "submit", "--stdin", input=b"x" * 11265, error=b"11264")
+            status = json.loads(cli("status", "--json").stdout)
+            check(status["devices_verified"] and any(
+                device["mode"] == "encrypted_v3" and device["endpoint_origin"] == origin
+                for device in status["devices"]
+            ), "Pack did not verify the imported device and origin")
+        finally:
+            daemon.terminate()
+            try:
+                daemon.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+                daemon.communicate()
+
+
 def main():
-    if len(sys.argv) != 3:
+    if len(sys.argv) != 4:
         raise SystemExit(__doc__)
-    binary, source = Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve()
+    binary, source, pack = (Path(argument).resolve() for argument in sys.argv[1:])
     commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
     check(commit == PIN, f"CollieSocket source must be {PIN}, got {commit}")
     contract = load_contract(source)
-    scratch = Path(os.environ.get("PACK_TEST_SCRATCH", tempfile.mkdtemp(prefix="pack-pairing-")))
+    scratch = Path(os.environ.get("PACK_TEST_SCRATCH",
+                                  str(Path.home() / "agent-scratch/collie-pack")))
     scratch.mkdir(parents=True, exist_ok=True)
     state = Path(tempfile.mkdtemp(prefix="pairing-", dir=scratch))
     atexit.register(shutil.rmtree, state, ignore_errors=True)
@@ -124,6 +212,7 @@ def main():
     oversized = run(binary, config, "pairing", "submit", "--stdin", input=b"x" * 11265, okay=False)
     check(b"input_too_large" in oversized.stderr or b"input_too_large" in oversized.stdout,
           "sidecar did not reject oversized request input")
+    pack_proof(pack, binary, state, contract, fixture, origin)
     print("Pairing proof passed: create/status/submit/receipt/replay/encrypted_v3/cancel/invalid_session/origin/bounds/redaction")
     # Remove only the synthetic test state created above.
     shutil.rmtree(state)

@@ -70,8 +70,8 @@ def main():
     config.write_text(f'db = {json.dumps(str(db))}\nvapid_key_file = {json.dumps(str(vapid))}\nallowed_endpoints = ["*"]\nallowed_uuids = ["*"]\nwebserver = false\nready_port = 18021\n')
     config.chmod(0o600)
     fixture = json.loads((ROOT / "desktop/test/fixtures/enrollment-keyed-v3.json").read_text())
-    fixture["subscription"]["endpoint"] = "https://push.example.test/topic"
-    origin = "https://push.example.test"
+    fixture["subscription"]["endpoint"] = "https://1.1.1.1/topic"
+    origin = "https://1.1.1.1"
 
     created = run(binary, config, "pairing", "create", "--host-label", "Pairing proof",
                   "--provider-origin", origin, "--ttl-seconds", "300")
@@ -102,7 +102,7 @@ def main():
                                     "--provider-origin", origin).stdout)
     mismatch_enrollment = json.loads(json.dumps(fixture))
     mismatch_enrollment["request_id"] = "33333333-3333-4333-8333-333333333333"
-    mismatch_enrollment["subscription"]["endpoint"] = "https://other.example.test/topic"
+    mismatch_enrollment["subscription"]["endpoint"] = "https://1.0.0.1/topic"
     _, _, mismatch_bytes = seal(contract, mismatch_offer, mismatch_enrollment)
     mismatch = run(binary, config, "pairing", "submit", "--stdin", input=mismatch_bytes, okay=False)
     check(b"SYNTHETIC-NOT-A-SIGNAL-CREDENTIAL" not in mismatch.stdout + mismatch.stderr,

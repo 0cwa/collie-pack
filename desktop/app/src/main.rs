@@ -123,6 +123,8 @@ fn pairing_create(
         Request::PairingCreate {
             host_label,
             ttl_seconds: ttl_seconds.unwrap_or(300),
+            listen: None,
+            submit_url: None,
         },
     )
 }

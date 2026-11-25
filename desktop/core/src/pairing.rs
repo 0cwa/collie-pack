@@ -14,6 +14,13 @@ use std::{
 pub const MAX_REQUEST_BYTES: usize = 11_264;
 pub const MAX_REQUEST_BASE64_BYTES: usize = MAX_REQUEST_BYTES.div_ceil(3) * 4;
 
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or_default()
+}
+
 pub fn default_host_label() -> String {
     std::fs::read_to_string("/proc/sys/kernel/hostname")
         .ok()
@@ -224,6 +231,28 @@ fn offer_path(offer: &str) -> Result<(i32, String), String> {
     Ok((qr.size(), path))
 }
 
+/// Return the exact offer bytes or the one-scan wrapper, with QR metadata for that payload.
+pub fn transport_offer(detail: &Value, submit_url: Option<&str>) -> Result<Value, String> {
+    let offer = detail
+        .get("offer_json")
+        .and_then(Value::as_str)
+        .ok_or("pairing offer missing")?;
+    let payload = if let Some(url) = submit_url {
+        format!(
+            "{{\"collie_pairing_transport\":1,\"submit_url\":{},\"offer\":{offer}}}",
+            serde_json::to_string(url).map_err(|_| "invalid pairing URL")?
+        )
+    } else {
+        offer.to_owned()
+    };
+    let (size, path) = offer_path(&payload)?;
+    let mut result = detail.clone();
+    result["payload_json"] = Value::String(payload);
+    result["size"] = json!(size);
+    result["path"] = json!(path);
+    Ok(result)
+}
+
 pub fn create(
     dirs: &Dirs,
     colliesocket: &std::path::Path,
@@ -360,6 +389,24 @@ mod tests {
             read_bounded(&mut std::io::Cursor::new(bytes)).unwrap(),
             bytes
         );
+    }
+
+    #[test]
+    fn transport_wrapper_embeds_the_exact_offer_and_qr_matches_payload() {
+        let exact = r#"{"pairing_version":1,"session_id":"00000000-0000-4000-8000-000000000000"}"#;
+        let detail = json!({"offer_json":exact,"offer":{"session_id":"00000000-0000-4000-8000-000000000000"}});
+        let wrapped =
+            transport_offer(&detail, Some("http://192.168.1.42:4567/pairing/v1/submit")).unwrap();
+        let payload = wrapped["payload_json"].as_str().unwrap();
+        assert!(payload.ends_with(&format!(",\"offer\":{exact}}}")));
+        let parsed: Value = serde_json::from_str(payload).unwrap();
+        assert_eq!(parsed["collie_pairing_transport"], 1);
+        assert_eq!(parsed["offer"]["session_id"], detail["offer"]["session_id"]);
+        let (size, path) = offer_path(payload).unwrap();
+        assert_eq!(wrapped["size"], size);
+        assert_eq!(wrapped["path"], path);
+        let offline = transport_offer(&detail, None).unwrap();
+        assert_eq!(offline["payload_json"], exact);
     }
 
     #[test]

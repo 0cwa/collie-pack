@@ -31,6 +31,12 @@ collie-pack-headless route show
 collie-pack-headless route check
 ```
 
+`pair start` prints the QR payload and waits for pairing to finish, expire or be
+cancelled. Ctrl-C cancels the active session. Use `--listen addr:port` and
+`--submit-url https://name.example/pairing/v1/submit` only when an intentional
+reverse proxy or custom route is already configured; Pack does not create proxy
+access. `--json` writes only the machine-readable QR payload to stdout.
+
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
 Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. Binding to another address requires `--allow-non-loopback`, and the API remains authenticated; use a trusted TLS proxy for non-loopback access because the built-in server uses HTTP. The browser transport hides KDE and Start-at-login controls while shared hosting, route, enrollment and device controls use the same supervisor.
@@ -55,7 +61,7 @@ By default, the relay permits only that HTTPS origin and requires an `up=1` quer
 ## Devices
 
 1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
-2. In **Devices**, create a fresh single-use pairing QR and scan it in Collie IM. The phone displays the host and advertised provider for approval before sealing an encrypted v3 enrollment. Pack verifies and imports the sealed request and shows the authenticated receipt. The offer defaults to 300 seconds (1–600 seconds) and can only be used once.
+2. In **Devices**, choose **Pair a phone (QR)** and scan it in Collie IM. On a reachable private LAN, Pack opens a temporary single-use HTTP listener and the phone submits its sealed request automatically; approve the host and provider on the phone. Pack confirms the verified encrypted v3 enrollment. The offer defaults to 300 seconds (1–600 seconds), can only be used once, and closes the listener on success, cancel or expiry. HTTP has no peer authentication or availability guarantee; use HTTPS when access crosses a trusted local network. When no safe LAN address is available, the QR stays an offline offer and the encrypted request can be pasted or uploaded under the fallback details.
 3. Open **Manual / air-gapped setup** for the `mollysocket://link` QR and private enrollment file import. Exported files contain credentials and endpoint keys; transfer them privately and delete copies after import.
 
 Collie IM owns the relay link and automatic Signal WebSocket fallback. Multi-provider push failover is planned for Collie Fetch. The push provider can see IP addresses, timing and topics. Encrypted enrollments protect the payload end to end. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.

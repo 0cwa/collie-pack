@@ -13,7 +13,7 @@ use crate::{
 use std::{
     fs::{self, OpenOptions, TryLockError},
     io::{BufRead, BufReader, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
@@ -132,6 +132,91 @@ pub struct Supervisor {
     changes: Mutex<()>,
     devices: Mutex<Option<DeviceSnapshot>>,
     stop: AtomicBool,
+    pairing_http_stop: Mutex<Option<Arc<AtomicBool>>>,
+    pairing_http_session: Mutex<Option<String>>,
+}
+
+fn local_lan_ip() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    let ip = match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) => ip,
+        _ => return None,
+    };
+    let o = ip.octets();
+    let private = o[0] == 10
+        || (o[0] == 172 && (16..=31).contains(&o[1]))
+        || (o[0] == 192 && o[1] == 168)
+        || (o[0] == 100 && (64..=127).contains(&o[1]));
+    (private && !ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+fn valid_submit_url(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "http" | "https")
+        || url.as_str() != value
+        || url.username() != ""
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || url.path() != "/pairing/v1/submit"
+    {
+        return false;
+    }
+    if url.scheme() == "https" {
+        return url.host_str().is_some();
+    }
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => {
+            let o = ip.octets();
+            ip.is_loopback()
+                || o[0] == 10
+                || (o[0] == 172 && (16..=31).contains(&o[1]))
+                || (o[0] == 192 && o[1] == 168)
+                || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        Some(url::Host::Ipv6(ip)) => {
+            ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local()
+        }
+        Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".local"),
+        None => false,
+    }
+}
+
+fn http_reply(stream: &mut TcpStream, status: &str, body: &[u8]) {
+    let _ = stream.set_nonblocking(false);
+    let header = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n", body.len());
+    let _ = stream.write_all(header.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn read_before(
+    stream: &mut TcpStream,
+    mut output: &mut [u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    while !output.is_empty() {
+        match stream.read(output) {
+            Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof)),
+            Ok(count) => output = &mut output[count..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+struct PairingSessionId {
+    session_id: String,
 }
 
 struct DeviceSnapshot {
@@ -304,6 +389,243 @@ fn phone_provider(
 }
 
 impl Supervisor {
+    fn stop_pairing_listener(&self) {
+        if let Some(stop) = self.pairing_http_stop.lock().unwrap().take() {
+            stop.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn stop_pairing_http(&self) -> Option<String> {
+        self.stop_pairing_listener();
+        self.pairing_http_session.lock().unwrap().take()
+    }
+
+    fn start_pairing_http(
+        self: &Arc<Self>,
+        session_id: String,
+        expires_at: i64,
+        listen: Option<&str>,
+        submit_url: Option<&str>,
+    ) -> Option<String> {
+        let ip = local_lan_ip();
+        if ip.is_none() && listen.is_none() && submit_url.is_none() {
+            return None;
+        }
+        let bind_addr = listen.and_then(|value| value.parse::<SocketAddr>().ok());
+        if listen.is_some() && bind_addr.is_none() {
+            return None;
+        }
+        let bind_addr = bind_addr.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
+        let listener = TcpListener::bind(bind_addr).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        let bound = listener.local_addr().ok()?;
+        let port = bound.port();
+        let advertised_ip = match bound.ip() {
+            std::net::IpAddr::V4(value) if !value.is_unspecified() => {
+                let o = value.octets();
+                let safe = o[0] == 10
+                    || (o[0] == 172 && (16..=31).contains(&o[1]))
+                    || (o[0] == 192 && o[1] == 168)
+                    || (o[0] == 100 && (64..=127).contains(&o[1]));
+                safe.then_some(value)
+            }
+            std::net::IpAddr::V4(_) => ip,
+            _ => None,
+        };
+        self.stop_pairing_http();
+        let stop = Arc::new(AtomicBool::new(false));
+        *self.pairing_http_stop.lock().unwrap() = Some(stop.clone());
+        *self.pairing_http_session.lock().unwrap() = Some(session_id.clone());
+        let sup = Arc::clone(self);
+        thread::spawn(move || {
+            while !stop.load(Ordering::SeqCst)
+                && !sup.stop.load(Ordering::SeqCst)
+                && crate::pairing::unix_now() < expires_at
+            {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(true);
+                        let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+                        let (status, body, success) =
+                            sup.pairing_http_request(&mut stream, &session_id);
+                        http_reply(&mut stream, status, &body);
+                        if success {
+                            stop.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(30))
+                    }
+                    Err(_) => break,
+                }
+            }
+            stop.store(true, Ordering::SeqCst);
+        });
+        if let Some(url) = submit_url {
+            return valid_submit_url(url).then(|| url.to_owned());
+        }
+        advertised_ip.map(|ip| format!("http://{ip}:{port}/pairing/v1/submit"))
+    }
+
+    fn pairing_http_request(
+        &self,
+        stream: &mut TcpStream,
+        session_id: &str,
+    ) -> (&'static str, Vec<u8>, bool) {
+        let mut header = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while header.len() < 4096 {
+            if read_before(stream, &mut byte, deadline).is_err() {
+                return (
+                    "400 Bad Request",
+                    br#"{"error":"invalid_request"}"#.to_vec(),
+                    false,
+                );
+            }
+            header.push(byte[0]);
+            if header.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        if !header.ends_with(b"\r\n\r\n") {
+            return (
+                "431 Request Header Fields Too Large",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        }
+        let Ok(text) = std::str::from_utf8(&header) else {
+            return (
+                "400 Bad Request",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        };
+        let mut lines = text.split("\r\n");
+        if lines.next() != Some("POST /pairing/v1/submit HTTP/1.1") {
+            return (
+                "404 Not Found",
+                br#"{"error":"invalid_session"}"#.to_vec(),
+                false,
+            );
+        }
+        let mut length = None;
+        let mut bad = false;
+        for line in lines {
+            if line.is_empty() {
+                continue;
+            }
+            let Some((name, value)) = line.split_once(':') else {
+                bad = true;
+                break;
+            };
+            if name.eq_ignore_ascii_case("transfer-encoding") {
+                bad = true;
+            }
+            if name.eq_ignore_ascii_case("content-length") {
+                if length.is_some()
+                    || value.trim().is_empty()
+                    || !value.trim().bytes().all(|b| b.is_ascii_digit())
+                {
+                    bad = true;
+                    break;
+                }
+                length = value.trim().parse::<usize>().ok();
+                if length.is_none() {
+                    bad = true;
+                    break;
+                }
+            }
+        }
+        if bad {
+            return (
+                "400 Bad Request",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        }
+        let Some(length) = length else {
+            return (
+                "411 Length Required",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        };
+        if length > pairing::MAX_REQUEST_BYTES {
+            return (
+                "413 Payload Too Large",
+                br#"{"error":"input_too_large"}"#.to_vec(),
+                false,
+            );
+        }
+        let mut body = vec![0; length];
+        if read_before(stream, &mut body, deadline).is_err() {
+            return (
+                "400 Bad Request",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        }
+        let Ok(value) = serde_json::from_slice::<PairingSessionId>(&body) else {
+            return (
+                "400 Bad Request",
+                br#"{"error":"invalid_request"}"#.to_vec(),
+                false,
+            );
+        };
+        if value.session_id != session_id {
+            return (
+                "400 Bad Request",
+                br#"{"error":"invalid_session"}"#.to_vec(),
+                false,
+            );
+        }
+        let reply = self.handle(Request::PairingSubmit {
+            request_base64: pairing::encode_request(&body),
+        });
+        if reply.ok {
+            let receipt = reply
+                .detail
+                .as_ref()
+                .and_then(|v| v.get("receipt_json"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if !receipt.is_empty() {
+                return ("200 OK", receipt.as_bytes().to_vec(), true);
+            }
+        }
+        let code = reply.error.as_deref().unwrap_or("pairing_failed");
+        let (status, safe) = match code {
+            "session_expired" | "session_consumed" => ("410 Gone", code),
+            "invalid_session" => ("404 Not Found", code),
+            "invalid_envelope"
+            | "invalid_request"
+            | "invalid_json"
+            | "input_too_large"
+            | "invalid_offer"
+            | "invalid_enrollment"
+            | "invalid_endpoint"
+            | "invalid_key"
+            | "unsupported_version"
+            | "capability_required"
+            | "encryption_required" => ("400 Bad Request", code),
+            "unsupported_intent"
+            | "capacity_exceeded"
+            | "queue_full"
+            | "idempotency_conflict"
+            | "epoch_conflict"
+            | "state_unavailable" => ("409 Conflict", code),
+            _ => ("400 Bad Request", "pairing_failed"),
+        };
+        (
+            status,
+            serde_json::to_vec(&serde_json::json!({"error":safe})).unwrap(),
+            false,
+        )
+    }
+
     fn devices(&self, env: &[(String, String)]) -> (Vec<enrollment::Device>, bool) {
         let mut cache = self.devices.lock().unwrap();
         if cache
@@ -407,6 +729,7 @@ impl Supervisor {
             Request::PairingCreate {
                 host_label,
                 ttl_seconds,
+                ..
             } => {
                 if !(1..=600).contains(&ttl_seconds) {
                     return Reply::err("pairing TTL must be between 1 and 600 seconds");
@@ -658,12 +981,82 @@ impl Supervisor {
         }
     }
 
-    fn serve(&self, mut conn: UnixStream) {
+    fn serve(self: &Arc<Self>, mut conn: UnixStream) {
         let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
         let mut line = String::new();
         let n = BufReader::new(&conn).take(16 * 1024).read_line(&mut line);
         let reply = match n {
             Ok(n) if n > 0 => match serde_json::from_str::<Request>(line.trim()) {
+                Ok(req @ Request::PairingCreate { .. }) => {
+                    let (listen, submit_url) = match &req {
+                        Request::PairingCreate {
+                            listen, submit_url, ..
+                        } => (listen.clone(), submit_url.clone()),
+                        _ => unreachable!(),
+                    };
+                    if submit_url
+                        .as_deref()
+                        .is_some_and(|url| !valid_submit_url(url))
+                    {
+                        Reply::err("invalid pairing submit URL")
+                    } else {
+                        if let Some(old_session) = self.stop_pairing_http() {
+                            let _ = self.handle(Request::PairingCancel {
+                                session_id: old_session,
+                            });
+                        }
+                        let mut reply = self.handle(req);
+                        if reply.ok {
+                            if let Some(detail) = reply.detail.as_mut() {
+                                let session = detail
+                                    .get("offer")
+                                    .and_then(|o| o.get("session_id"))
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_owned);
+                                let expiry = detail
+                                    .get("offer")
+                                    .and_then(|o| o.get("expires_at"))
+                                    .and_then(serde_json::Value::as_i64);
+                                let url = session.as_ref().zip(expiry).and_then(|(id, expires)| {
+                                    self.start_pairing_http(
+                                        id.clone(),
+                                        expires,
+                                        listen.as_deref(),
+                                        submit_url.as_deref(),
+                                    )
+                                });
+                                if let Some(id) = session {
+                                    *self.pairing_http_session.lock().unwrap() = Some(id.clone());
+                                    match pairing::transport_offer(detail, url.as_deref()) {
+                                        Ok(value) => *detail = value,
+                                        Err(_) => {
+                                            self.stop_pairing_listener();
+                                            if let Ok(value) =
+                                                pairing::transport_offer(detail, None)
+                                            {
+                                                *detail = value;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        reply
+                    }
+                }
+                Ok(req @ Request::PairingCancel { .. }) => {
+                    let cancel_session = match &req {
+                        Request::PairingCancel { session_id } => session_id.clone(),
+                        _ => unreachable!(),
+                    };
+                    let reply = self.handle(req);
+                    let is_active = self.pairing_http_session.lock().unwrap().as_deref()
+                        == Some(&cancel_session);
+                    if reply.ok && is_active {
+                        self.stop_pairing_http();
+                    }
+                    reply
+                }
                 Ok(req) => self.handle(req),
                 Err(e) => Reply::err(format!("bad request: {e}")),
             },
@@ -779,6 +1172,8 @@ fn run_impl(
             reported: devices,
         })),
         stop: AtomicBool::new(false),
+        pairing_http_stop: Mutex::new(None),
+        pairing_http_session: Mutex::new(None),
     });
 
     let sock = dirs.socket();
@@ -835,6 +1230,7 @@ fn run_impl(
         }
     }
     log(&dirs, "supervisor stopping");
+    sup.stop_pairing_http();
     let _change = sup.changes.lock().unwrap();
     let mut services = sup.services.lock().unwrap();
     services.remote = None;
@@ -890,5 +1286,27 @@ mod tests {
         let text = default_colliesocket_config(&dirs, &Settings::default());
         assert!(text.contains("vapid_key_file = \"/d/colliesocket/vapid.key\"\n"));
         assert!(text.contains("legacy_wake_until = 0\n"));
+    }
+
+    #[test]
+    fn pairing_submit_url_is_exact_and_cleartext_is_private_only() {
+        assert!(valid_submit_url(
+            "http://192.168.1.42:1234/pairing/v1/submit"
+        ));
+        assert!(valid_submit_url("http://100.64.0.1:1234/pairing/v1/submit"));
+        assert!(valid_submit_url(
+            "https://pair.example.org/pairing/v1/submit"
+        ));
+        for url in [
+            "http://8.8.8.8:1234/pairing/v1/submit",
+            "http://user@192.168.1.42/pairing/v1/submit",
+            "http://192.168.1.42/pairing/v1/submit?next=/",
+            "http://192.168.1.42/pairing/v1/submit/",
+            "http://192.168.1.42/path/../pairing/v1/submit",
+            "http://192.168.1.42/pairing/%76%31/submit",
+            "ftp://192.168.1.42/pairing/v1/submit",
+        ] {
+            assert!(!valid_submit_url(url), "unexpectedly accepted {url}");
+        }
     }
 }

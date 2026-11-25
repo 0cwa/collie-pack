@@ -17,7 +17,7 @@ Repository ownership and cross-repository rules live in
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
 | Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy first; Collie Fetch has not started |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
-| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | Local path built; single-use QR pairing and manual enrollment; optional public routes to a token-guarded provider, with live tunnel, Flatpak bundle and phone acceptance remaining |
+| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | Local path built; single-use QR pairing with a temporary LAN submit listener and manual enrollment; optional public routes to a token-guarded provider, with live tunnel, Flatpak bundle and phone acceptance remaining |
 
 **Wake path.** Signal → CollieSocket → push server → phone distributor → Collie IM.
 CollieSocket encrypts wakes with RFC 8291. The push server (Whistle or ntfy)
@@ -155,7 +155,11 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
 2. Phase 2 — Pack's four Services/Devices views and Collie IM UX cleanup.
 3. Phase 3 — headless Compose, CLI and shared web UI implemented; container image smoke remains unverified.
 4. Phase 4a — single-use `pair_bridge` QR pairing is the primary desktop flow.
-   Keep file import as manual setup; `add_receiver` remains reserved for linked devices.
+   Desktop uses a temporary single-use private-LAN submit listener when it can
+   select a safe address; otherwise the QR remains an offline offer. HTTPS is
+   required when exposed outside a trusted local network. Compose keeps its
+   local container exec submit flow. Keep file import as manual setup;
+   `add_receiver` remains reserved for linked devices.
 5. Real-phone acceptance — live Signal wakes, tunnel reconnect and Doze/idle.
 6. Phase 4b — CollieSocket v4 with multiple independently authorized receivers
    per account bridge and per-receiver revocation.

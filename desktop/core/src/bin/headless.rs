@@ -25,6 +25,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+static PAIRING_INTERRUPTED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+extern "C" fn pairing_interrupt(_: libc::c_int) {
+    PAIRING_INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 const HELP: &str = "Collie Pack headless\n\
 Usage:\n\
   collie-pack-headless daemon\n\
@@ -32,7 +38,7 @@ Usage:\n\
   collie-pack-headless link-qr\n\
   collie-pack-headless devices [--json]\n\
   collie-pack-headless enroll <file>\n\
-  collie-pack-headless pair start [--host-label <label>] [--ttl <seconds>] [--json]\n\
+  collie-pack-headless pair start [--host-label <label>] [--ttl <seconds>] [--listen <addr:port>] [--submit-url <url>] [--json]\n\
   collie-pack-headless pair status <session_id>\n\
   collie-pack-headless pair submit [--file <path> | --stdin]\n\
   collie-pack-headless pair cancel <session_id>\n\
@@ -132,6 +138,8 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let mut host = pairing::default_host_label();
             let mut ttl: u16 = 300;
             let mut as_json = false;
+            let mut listen = None;
+            let mut submit_url = None;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
@@ -148,6 +156,19 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                             .map_err(|_| "--ttl must be an integer from 1 to 600")?;
                     }
                     "--json" => as_json = true,
+                    "--listen" => {
+                        i += 1;
+                        let value = args.get(i).ok_or("--listen requires addr:port")?.clone();
+                        value
+                            .parse::<SocketAddr>()
+                            .map_err(|_| "--listen must be addr:port")?;
+                        listen = Some(value);
+                    }
+                    "--submit-url" => {
+                        i += 1;
+                        submit_url =
+                            Some(args.get(i).ok_or("--submit-url requires a URL")?.clone());
+                    }
                     option => return Err(format!("unknown pair start option {option:?}")),
                 }
                 i += 1;
@@ -161,24 +182,88 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 &Request::PairingCreate {
                     host_label: host,
                     ttl_seconds: ttl,
+                    listen,
+                    submit_url,
                 },
                 Duration::from_secs(15),
             )?;
             let detail: Value = reply_detail(reply)?;
             let offer = detail
-                .get("offer_json")
+                .get("payload_json")
+                .or_else(|| detail.get("offer_json"))
                 .and_then(Value::as_str)
                 .ok_or("pairing offer missing")?;
+            let offer_value = detail.get("offer").ok_or("pairing offer missing")?;
+            let session_id = offer_value["session_id"]
+                .as_str()
+                .ok_or("pairing session id missing")?
+                .to_owned();
+            let expires_at = offer_value["expires_at"]
+                .as_i64()
+                .ok_or("pairing expiry missing")?;
+            PAIRING_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
+            unsafe {
+                libc::signal(libc::SIGINT, pairing_interrupt as libc::sighandler_t);
+            }
             if as_json {
                 println!("{offer}");
             } else {
                 terminal_qr(offer)?;
                 println!("Offer JSON: {offer}");
-                let o: Value = serde_json::from_str(offer).map_err(|_| "invalid pairing offer")?;
+                let o = detail.get("offer").ok_or("pairing offer missing")?;
                 println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
                 println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
             }
-            return Ok(());
+            eprintln!("Waiting for phone to scan and approve…");
+            loop {
+                if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = client::request(
+                        dirs,
+                        &Request::PairingCancel {
+                            session_id: session_id.clone(),
+                        },
+                        Duration::from_secs(10),
+                    );
+                    eprintln!("Pairing cancelled.");
+                    return Ok(());
+                }
+                if pairing::unix_now() >= expires_at {
+                    eprintln!("Pairing offer expired.");
+                    return Ok(());
+                }
+                let reply = client::request(
+                    dirs,
+                    &Request::PairingStatus {
+                        session_id: session_id.clone(),
+                    },
+                    Duration::from_secs(10),
+                );
+                if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    let _ = client::request(
+                        dirs,
+                        &Request::PairingCancel {
+                            session_id: session_id.clone(),
+                        },
+                        Duration::from_secs(10),
+                    );
+                    eprintln!("Pairing cancelled.");
+                    return Ok(());
+                }
+                let reply = reply?;
+                let status: Value = reply_detail(reply)?;
+                let state = status["state"].as_str().unwrap_or("unknown").to_owned();
+                match state.as_str() {
+                    "consumed" => {
+                        eprintln!("Phone paired!");
+                        return Ok(());
+                    }
+                    "active" => thread::sleep(Duration::from_millis(500)),
+                    other => {
+                        eprintln!("Pairing session {other}.");
+                        return Ok(());
+                    }
+                }
+            }
         }
         "status" | "cancel" => {
             if args.len() != 2 {
@@ -916,6 +1001,8 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                 &Request::PairingCreate {
                     host_label,
                     ttl_seconds,
+                    listen: None,
+                    submit_url: None,
                 },
                 Duration::from_secs(15),
             )?;
@@ -1213,9 +1300,9 @@ mod tests {
         let expected = exact.to_vec();
         let server = thread::spawn(move || {
             let mut pair_requests = Vec::new();
-            for index in 0..10 {
+            for index in 0..12 {
                 let (mut stream, request) = receive(&listener);
-                if index % 2 == 0 {
+                if matches!(index, 0 | 3 | 6 | 8 | 10) {
                     assert!(matches!(request, Request::Status));
                     send(&mut stream, ok_status());
                     continue;
@@ -1226,35 +1313,40 @@ mod tests {
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            ..
                         },
                     ) => {
                         assert_eq!(host_label, "Lab Pack");
                         assert_eq!(*ttl_seconds, 25);
                     }
                     (
-                        3,
+                        4,
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            ..
                         },
                     ) => {
                         assert_eq!(host_label, &pairing::default_host_label());
                         assert_eq!(*ttl_seconds, 300);
                     }
-                    (5, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-1"),
-                    (7, Request::PairingSubmit { request_base64 }) => {
+                    (2, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-1"),
+                    (5, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-2"),
+                    (7, Request::PairingStatus { session_id }) => assert_eq!(session_id, "s-1"),
+                    (9, Request::PairingSubmit { request_base64 }) => {
                         assert_eq!(BASE64.decode(request_base64).unwrap(), expected)
                     }
-                    (9, Request::PairingCancel { session_id }) => assert_eq!(session_id, "s-1"),
+                    (11, Request::PairingCancel { session_id }) => assert_eq!(session_id, "s-1"),
                     other => panic!("unexpected CLI request {other:?}"),
                 }
                 pair_requests.push(request);
-                let detail = if index == 1 || index == 3 {
-                    json!({"offer_json":"{}","offer":{},"size":21,"path":""})
-                } else if index == 7 {
+                let detail = if index == 1 || index == 4 {
+                    let session = if index == 1 { "s-1" } else { "s-2" };
+                    json!({"offer_json":"{}","offer":{"session_id":session,"expires_at":pairing::unix_now()+50},"payload_json":"{}","size":21,"path":""})
+                } else if index == 9 {
                     json!({"receipt_json":"{\"receipt\":true}"})
                 } else {
-                    json!({"state":"active"})
+                    json!({"state": if index == 2 || index == 5 { "consumed" } else { "active" }})
                 };
                 send(
                     &mut stream,
@@ -1307,10 +1399,12 @@ mod tests {
         run_with_dirs(vec!["pair".into(), "cancel".into(), "s-1".into()], &dirs).unwrap();
         let requests = server.join().unwrap();
         assert!(matches!(requests[0], Request::PairingCreate { .. }));
-        assert!(matches!(requests[1], Request::PairingCreate { .. }));
-        assert!(matches!(requests[2], Request::PairingStatus { .. }));
-        assert!(matches!(requests[3], Request::PairingSubmit { .. }));
-        assert!(matches!(requests[4], Request::PairingCancel { .. }));
+        assert!(matches!(requests[1], Request::PairingStatus { .. }));
+        assert!(matches!(requests[2], Request::PairingCreate { .. }));
+        assert!(matches!(requests[3], Request::PairingStatus { .. }));
+        assert!(matches!(requests[4], Request::PairingStatus { .. }));
+        assert!(matches!(requests[5], Request::PairingSubmit { .. }));
+        assert!(matches!(requests[6], Request::PairingCancel { .. }));
     }
 
     #[test]
@@ -1491,6 +1585,7 @@ mod tests {
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            ..
                         },
                     ) => {
                         assert_eq!(host_label, "Test Pack");
@@ -1501,6 +1596,7 @@ mod tests {
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            ..
                         },
                     ) => {
                         assert_eq!(host_label, "Default Pack");

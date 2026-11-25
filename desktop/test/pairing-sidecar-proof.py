@@ -7,15 +7,18 @@ conformance requirements installed. All generated keys and state are synthetic.
 """
 import importlib.util
 import atexit
+import http.client
 import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 PIN = "9e69698761aaa3a17d668790c9493fe7ce49a212"
 ROOT = Path(__file__).resolve().parents[2]
@@ -87,6 +90,40 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                       f"{args[:2]} did not return {error!r}")
             return result
 
+        def start_pair(ttl=60):
+            process = subprocess.Popen([str(pack), "pair", "start", "--ttl", str(ttl), "--json"],
+                                       env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            line = process.stdout.readline()
+            check(line, f"pair start emitted no QR payload: {process.poll()}")
+            payload = json.loads(line)
+            return process, payload, payload.get("offer", payload)
+
+        def post(url, body):
+            target = urlsplit(url)
+            connection = http.client.HTTPConnection(target.hostname, target.port, timeout=12)
+            connection.request("POST", target.path, body=body,
+                               headers={"Content-Type": "application/json"})
+            response = connection.getresponse()
+            result = response.status, response.getheader("Content-Type"), response.read()
+            connection.close()
+            return result
+
+        def expect_closed(url):
+            target = urlsplit(url)
+            for _ in range(30):
+                connection = http.client.HTTPConnection(target.hostname, target.port, timeout=2)
+                try:
+                    connection.request("POST", target.path, body=b"{}",
+                                       headers={"Content-Type": "application/json"})
+                    response = connection.getresponse()
+                    response.read()
+                except OSError:
+                    return
+                finally:
+                    connection.close()
+                time.sleep(0.1)
+            check(False, "pairing listener accepted a post-terminal request")
+
         try:
             socket_path = Path(runtime) / "app/dev.collie.Pack/supervisor.sock"
             for _ in range(200):
@@ -97,14 +134,25 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                 time.sleep(0.05)
             check(socket_path.is_socket(), "Pack daemon did not open its private socket")
 
-            unbound = json.loads(cli("pair", "start", "--json").stdout)
+            offline_process, offline_payload, unbound = start_pair()
             check("provider_origin" not in unbound, "external offer advertised a configured origin")
-            cli("pair", "cancel", unbound["session_id"])
+            if "collie_pairing_transport" in offline_payload:
+                offline_url = offline_payload["submit_url"]
+                offline_process.send_signal(signal.SIGINT)
+                stdout, stderr = offline_process.communicate(timeout=15)
+                check(b"Pairing cancelled" in stderr, "Ctrl-C did not cancel the active pairing session")
+                expect_closed(offline_url)
+            else:
+                offline_process.send_signal(signal.SIGINT)
+                offline_process.communicate(timeout=15)
+            check(json.loads(cli("pair", "status", unbound["session_id"]).stdout)["state"] == "cancelled",
+                  "Ctrl-C cancellation did not persist")
 
             cli("route", "set", "url", "--url", origin)
-            bound = json.loads(cli("pair", "start", "--host-label", "Pack proof",
-                                   "--ttl", "60", "--json").stdout)
+            process, payload, bound = start_pair(60)
             session = bound["session_id"]
+            check(payload.get("collie_pairing_transport") == 1,
+                  "Pack did not advertise its temporary private-LAN submit URL")
             check(bound["provider_origin"] == origin, "self-hosted offer omitted its origin")
             check(json.loads(cli("pair", "status", session).stdout)["state"] == "active",
                   "Pack did not report the active session")
@@ -113,12 +161,31 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
             mismatch = json.loads(json.dumps(enrollment))
             mismatch["subscription"]["endpoint"] = "https://1.0.0.1/topic?up=1"
             _, _, wrong = seal(contract, bound, mismatch)
-            cli("pair", "submit", input=wrong, error=b"invalid_endpoint")
+            url = payload["submit_url"]
+            status_code, _, response_body = post(url, wrong)
+            check(status_code == 400 and json.loads(response_body) == {"error": "invalid_endpoint"},
+                  "temporary HTTP endpoint did not safely reject a bad enrollment")
+            wrong_session = json.loads(wrong)
+            wrong_session["session_id"] = "00000000-0000-4000-8000-000000000000"
+            status_code, _, response_body = post(url, contract.compact(wrong_session))
+            check(status_code == 400 and json.loads(response_body) == {"error": "invalid_session"},
+                  "temporary HTTP endpoint forwarded a mismatched session")
+            status_code, _, response_body = post(url, b"x" * 11265)
+            check(status_code == 413 and response_body == b'{"error":"input_too_large"}',
+                  "temporary HTTP endpoint did not enforce the exact 11264-byte cap")
+            check(json.loads(cli("pair", "status", session).stdout)["state"] == "active",
+                  "HTTP rejection consumed the live session")
             client, request, exact = seal(contract, bound, enrollment)
-            submitted = cli("pair", "submit", input=exact)
-            receipt = contract.open_receipt(bound, request, json.loads(submitted.stdout), client)
-            check(receipt["selected_event_version"] == 3, "Pack lost the authenticated receipt")
-            check(b"enrollment marker" in submitted.stderr, "Pack omitted the marker write warning")
+            status_code, content_type, response_body = post(url, exact)
+            check(status_code == 200 and content_type == "application/json",
+                  "temporary endpoint did not return an authenticated JSON receipt")
+            receipt = contract.open_receipt(bound, request, json.loads(response_body), client)
+            check(receipt["status"] == "accepted" and receipt["selected_event_version"] == 3,
+                  "Pack lost the authenticated receipt")
+            expect_closed(url)
+            stdout, stderr = process.communicate(timeout=20)
+            check(process.returncode == 0 and b"Phone paired!" in stderr,
+                  "CLI did not observe the successful HTTP pairing")
             check(json.loads(cli("pair", "status", session).stdout)["state"] == "consumed",
                   "Pack did not report session consumption")
             cli("pair", "submit", "--stdin", input=exact, error=b"session_consumed")
@@ -128,6 +195,18 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
                 device["mode"] == "encrypted_v3" and device["endpoint_origin"] == origin
                 for device in status["devices"]
             ), "Pack did not verify the imported device and origin")
+
+            expiring_process, expiring_payload, expiring = start_pair(1)
+            check(expiring_payload.get("collie_pairing_transport") == 1,
+                  "expiry proof has no temporary submit URL")
+            expiring_url = expiring_payload["submit_url"]
+            _, expiring_stderr = expiring_process.communicate(timeout=15)
+            check(expiring_process.returncode == 0 and
+                  (b"offer expired" in expiring_stderr or b"session expired" in expiring_stderr),
+                  f"CLI did not finish when the offer expired: {expiring_stderr!r}")
+            expect_closed(expiring_url)
+            check(json.loads(cli("pair", "status", expiring["session_id"]).stdout)["state"] == "expired",
+                  "expired pairing status did not persist")
         finally:
             daemon.terminate()
             try:
@@ -213,7 +292,7 @@ def main():
     check(b"input_too_large" in oversized.stderr or b"input_too_large" in oversized.stdout,
           "sidecar did not reject oversized request input")
     pack_proof(pack, binary, state, contract, fixture, origin)
-    print("Pairing proof passed: create/status/submit/receipt/replay/encrypted_v3/cancel/invalid_session/origin/bounds/redaction")
+    print("Pairing proof passed: automatic HTTP receipt/session/cap/cancel/expiry, encrypted_v3 import, offline replay and origin checks")
     # Remove only the synthetic test state created above.
     shutil.rmtree(state)
 

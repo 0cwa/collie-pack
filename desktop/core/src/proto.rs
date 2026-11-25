@@ -15,6 +15,10 @@ pub enum Request {
     PairingCreate {
         host_label: String,
         ttl_seconds: u16,
+        #[serde(default)]
+        listen: Option<String>,
+        #[serde(default)]
+        submit_url: Option<String>,
     },
     PairingStatus {
         session_id: String,

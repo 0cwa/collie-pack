@@ -52,7 +52,7 @@ podman compose -f compose.yml --env-file .env up -d colliesocket
 podman compose -f compose.yml --env-file .env ps
 ```
 
-The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. The first start creates a private VAPID key in the volume. Back up the stopped
+The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. Compose does not provide Pack's temporary LAN pairing listener; use its trusted container exec flow below. The first start creates a private VAPID key in the volume. Back up the stopped
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
 

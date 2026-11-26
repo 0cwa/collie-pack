@@ -134,7 +134,7 @@ input[type="checkbox"] { margin: 0; accent-color: var(--action); }
 .facts code, .steps code, .fields input { overflow-wrap: anywhere; }
 .fields { display: flex; flex-wrap: wrap; gap: .75rem; }
 .fields label { flex-direction: column; gap: .25rem; }
-.fields input { min-width: min(18rem, 100%); padding: .35rem .5rem; border: 1px solid var(--rule); border-radius: .375rem; background: transparent; color: var(--ink); font: inherit; }
+.fields input, .fields select { min-width: min(18rem, 100%); max-width: 100%; padding: .35rem .5rem; border: 1px solid var(--rule); border-radius: .375rem; background: transparent; color: var(--ink); font: inherit; }
 pre.key { margin: .35rem 0; padding: .5rem; border: 1px solid var(--rule); border-radius: .375rem; white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font-size: .75rem; }
 button.link { min-height: 0; padding: 0; border: 0; background: none; color: var(--ink); text-decoration: underline; font-weight: 500; }
 .ok { color: var(--ok); }
@@ -232,7 +232,9 @@ textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui
 .device-list { list-style: none; margin: .5rem 0 1rem; padding: 0; }
 .device-list li { border-block-end: 1px solid var(--rule); padding: .65rem 0; }
 .device-list p { margin: .25rem 0 0; }
-.device-list .badge { margin-inline-start: .5rem; }
+.device-list .row { margin-top: 0; }
+.device-list li { overflow-wrap: anywhere; }
+.device-revoke { margin-top: .5rem; }
 .setup { padding-inline-start: 1.5rem; }
 .setup > li { padding: .5rem 0 .85rem .25rem; border-block-end: 1px solid var(--rule); }
 .setup > li::marker { font-weight: 750; color: var(--ok); }

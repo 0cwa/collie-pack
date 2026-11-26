@@ -237,11 +237,17 @@ pub fn transport_offer(detail: &Value, submit_url: Option<&str>) -> Result<Value
         .get("offer_json")
         .and_then(Value::as_str)
         .ok_or("pairing offer missing")?;
-    let payload = if let Some(url) = submit_url {
-        format!(
-            "{{\"collie_pairing_transport\":1,\"submit_url\":{},\"offer\":{offer}}}",
-            serde_json::to_string(url).map_err(|_| "invalid pairing URL")?
-        )
+    let bridge_device_id = detail["bridge_device_id"].as_u64();
+    let payload = if submit_url.is_some() || bridge_device_id.is_some() {
+        let mut wrapper = String::from("{\"collie_pairing_transport\":1");
+        if let Some(url) = submit_url {
+            let url = serde_json::to_string(url).map_err(|_| "invalid pairing URL")?;
+            wrapper.push_str(&format!(",\"submit_url\":{url}"));
+        }
+        if let Some(id) = bridge_device_id {
+            wrapper.push_str(&format!(",\"bridge_device_id\":{id}"));
+        }
+        format!("{wrapper},\"offer\":{offer}}}")
     } else {
         offer.to_owned()
     };
@@ -260,6 +266,7 @@ pub fn create(
     host_label: &str,
     ttl_seconds: u16,
     provider_origin: Option<&str>,
+    receiver_account: Option<&str>,
 ) -> Result<Value, String> {
     let mut args = vec![
         "pairing".into(),
@@ -269,6 +276,14 @@ pub fn create(
         "--ttl-seconds".into(),
         ttl_seconds.to_string(),
     ];
+    if let Some(account) = receiver_account {
+        args.extend([
+            "--intent".into(),
+            "add_receiver".into(),
+            "--account-id".into(),
+            account.into(),
+        ]);
+    }
     let mut create_env = env.to_vec();
     if let Some(origin) = provider_origin {
         args.extend(["--provider-origin".into(), origin.into()]);
@@ -292,8 +307,7 @@ pub fn create(
     }
     let value: Value = serde_json::from_str(offer)
         .map_err(|_| "CollieSocket returned an invalid pairing offer")?;
-    let (size, path) = offer_path(offer)?;
-    Ok(json!({"offer_json": offer, "size": size, "path": path, "offer": value}))
+    Ok(json!({"offer_json": offer, "offer": value}))
 }
 
 pub fn status(
@@ -361,7 +375,9 @@ pub fn provider_origin(policy: EndpointPolicy, origin: Option<&str>) -> Option<S
 
 pub(crate) fn imported_device<'a>(before: &[Device], after: &'a [Device]) -> Option<&'a Device> {
     let mut changed = after.iter().filter(|device| {
-        device.active == Some(true) && device.mode == "encrypted_v3" && !before.contains(device)
+        device.active == Some(true)
+            && matches!(device.mode.as_str(), "encrypted_v3" | "encrypted_v4")
+            && !before.contains(device)
     });
     let device = changed.next()?;
     changed.next().is_none().then_some(device)
@@ -407,6 +423,17 @@ mod tests {
         assert_eq!(wrapped["path"], path);
         let offline = transport_offer(&detail, None).unwrap();
         assert_eq!(offline["payload_json"], exact);
+        let mut linked = detail;
+        linked["bridge_device_id"] = json!(2);
+        let url = "http://192.168.1.42:4567/pairing/v1/submit";
+        assert_eq!(
+            transport_offer(&linked, Some(url)).unwrap()["payload_json"],
+            format!("{{\"collie_pairing_transport\":1,\"submit_url\":\"{url}\",\"bridge_device_id\":2,\"offer\":{exact}}}")
+        );
+        assert_eq!(
+            transport_offer(&linked, None).unwrap()["payload_json"],
+            format!("{{\"collie_pairing_transport\":1,\"bridge_device_id\":2,\"offer\":{exact}}}")
+        );
     }
 
     #[test]

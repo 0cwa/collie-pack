@@ -95,8 +95,8 @@ function sidecarText(s) {
 function modeText(device) {
   switch (device.mode) {
     case 'legacy_unkeyed': return 'Legacy Unkeyed';
-    case 'encrypted_v3':
-      return device.has_control_key ? 'Encrypted v3 · RFC 8291 + Signal updates' : 'Encrypted v3 · RFC 8291';
+    case 'encrypted_v4': return 'Encrypted v4';
+    case 'encrypted_v3': return 'Encrypted v3';
     case 'encrypted_v2': return 'Encrypted v2 · RFC 8291';
     case 'encrypted_v1': return 'Encrypted v1 · RFC 8291';
     default: return 'Mode unverified';
@@ -131,22 +131,48 @@ function showDevices(st) {
     endpoints.append(item);
   }
   list.replaceChildren();
+  const multipleAccounts = new Set(devices.map(d => d.account_id).filter(Boolean)).size > 1;
   for (const device of devices) {
     const item = document.createElement('li');
+    const heading = document.createElement('div');
+    heading.className = 'row';
     const title = document.createElement('strong');
-    title.textContent = device.device_id == null ? 'Imported enrollment' : `Device ${device.device_id}`;
+    const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
+    title.textContent = device.label || device.instance || (role ? `${role} phone` : 'Imported enrollment');
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = modeText(device);
+    heading.append(title, badge);
     const endpoint = document.createElement('p');
-    const activity = device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Activity unverified';
-    endpoint.textContent = `${activity} · ${device.endpoint_origin || 'Endpoint origin unverified'}`;
-    item.append(title, badge, endpoint);
-    if (device.account_id) {
+    const activity = { revoked: 'Revoked', stale: 'Stale', provider_rejected: 'Provider rejected' }[device.state]
+      || (device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Activity unverified');
+    endpoint.textContent = [role, activity, device.endpoint_origin].filter(Boolean).join(' · ');
+    item.append(heading, endpoint);
+    if (device.account_id && multipleAccounts) {
       const account = document.createElement('p');
       account.className = 'note';
       account.textContent = `Account ${device.account_id}`;
       item.append(account);
+    }
+    if (device.mode === 'encrypted_v4' && device.active === true && device.account_id && device.receiver_id) {
+      const revoke = document.createElement('button');
+      revoke.className = 'secondary device-revoke';
+      revoke.type = 'button';
+      revoke.textContent = 'Revoke';
+      revoke.setAttribute('aria-label', `Revoke ${title.textContent}`);
+      revoke.addEventListener('click', async () => {
+        if (!window.confirm(`Revoke push access for ${title.textContent}?`)) return;
+        revoke.disabled = true;
+        feedback('devices-result', '');
+        try {
+          await invoke('enrollment_revoke', { accountId: device.account_id, receiverId: device.receiver_id });
+          feedback('devices-result', `Push access revoked for ${title.textContent}.`, 'ok');
+          await refreshHosting();
+        } catch (error) {
+          feedback('devices-result', `Could not revoke push access: ${error}`, 'bad');
+        } finally { revoke.disabled = false; }
+      });
+      item.append(revoke);
     }
     list.append(item);
   }
@@ -481,6 +507,7 @@ let pairingSession = null;
 let pairingRequestBytes = null;
 let pairingPoll = false;
 let pairingBusy = false;
+let pairingAccounts = [];
 function drawPairingQr(size, path) {
   const svg = $('pair-qr');
   const quiet = 4;
@@ -497,6 +524,20 @@ function updatePairingControls() {
     label.dataset.initialized = 'true';
   }
   $('pair-new').disabled = pairingBusy || !hosting || !$('pair-consent').checked;
+  const accounts = [...new Set((hosting?.devices || [])
+    .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
+      && d.account_id && /^encrypted_v[1-4]$/.test(d.mode))
+    .map(d => d.account_id))];
+  const accountSelect = $('pair-account');
+  if (accounts.join(',') !== pairingAccounts.join(',')) {
+    const previous = accountSelect.value;
+    accountSelect.replaceChildren(new Option('Select an account', ''), ...accounts.map(id => new Option(id, id)));
+    accountSelect.value = accounts.length === 1 ? accounts[0] : accounts.includes(previous) ? previous : '';
+    pairingAccounts = accounts;
+  }
+  $('pair-account-field').hidden = accounts.length < 2;
+  $('pair-linked').hidden = accounts.length === 0;
+  $('pair-linked').disabled = $('pair-new').disabled || !accountSelect.value;
   $('pair-submit').disabled = pairingBusy || !pairingSession || !pairingRequestBytes?.length;
   $('pair-cancel').hidden = !pairingSession;
   $('pair-cancel').disabled = pairingBusy;
@@ -512,7 +553,7 @@ function retirePairing() {
   $('pair-qr').replaceChildren();
   $('pair-box').hidden = true;
 }
-async function newPairing() {
+async function newPairing(intent) {
   if (pairingBusy || !hosting || !$('pair-consent').checked) return;
   pairingBusy = true;
   updatePairingControls();
@@ -525,7 +566,9 @@ async function newPairing() {
     const label = $('pair-host-label');
     const detail = await invoke('pairing_create', {
       hostLabel: label.value.trim() || hosting.pairing_host_label || label.placeholder,
-      ttlSeconds: 300
+      ttlSeconds: 300,
+      intent,
+      accountId: intent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null
     });
     const payload = detail.payload_json || detail.offer_json;
     $('pair-offer-json').textContent = payload;
@@ -538,7 +581,7 @@ async function newPairing() {
     $('pair-session').textContent = offer.session_id;
     $('pair-box').hidden = false;
     feedback('pair-result', '');
-    const automatic = JSON.parse(payload).collie_pairing_transport === 1;
+    const automatic = !!JSON.parse(payload).submit_url;
     feedback('pair-msg', automatic ? 'Waiting for phone to scan and approve…'
       : 'Scan in Collie IM, then share the encrypted request using the option below.', 'ok');
     updatePairingClock();
@@ -557,8 +600,8 @@ async function refreshPairing() {
   try {
     const { state, enrollment: device } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session === pairingSession && !pairingBusy && state === 'consumed') {
-      if (device?.mode === 'encrypted_v3') {
-        feedback('pair-result', `Phone paired! Verified encrypted_v3 enrollment · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
+      if (['encrypted_v3', 'encrypted_v4'].includes(device?.mode)) {
+        feedback('pair-result', `Phone paired. ${modeText(device)} · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
       } else {
         feedback('pair-result', 'Phone paired! Device status could not yet be verified.', 'ok');
       }
@@ -574,7 +617,9 @@ async function refreshPairing() {
   } catch { /* The active offer remains visible; the next poll can recover. */ }
   finally { pairingPoll = false; }
 }
-$('pair-new').addEventListener('click', newPairing);
+$('pair-new').addEventListener('click', () => newPairing('pair_bridge'));
+$('pair-linked').addEventListener('click', () => newPairing('add_receiver'));
+$('pair-account').addEventListener('change', updatePairingControls);
 $('pair-consent').addEventListener('change', updatePairingControls);
 $('pair-cancel').addEventListener('click', async () => {
   if (pairingBusy || !pairingSession) return;
@@ -632,15 +677,15 @@ $('pair-submit').addEventListener('click', async () => {
   updatePairingControls();
   let binary = '';
   for (const byte of pairingRequestBytes) binary += String.fromCharCode(byte);
-  feedback('pair-result', 'Verifying sealed request and importing encrypted v3 enrollment…');
+  feedback('pair-result', 'Verifying sealed request and importing enrollment…');
   try {
     const result = await invoke('pairing_submit', { requestBase64: btoa(binary) });
     if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no receipt.');
     retirePairing();
     feedback('pair-msg', '');
     const device = result.enrollment;
-    const summary = device?.mode === 'encrypted_v3'
-      ? `Verified encrypted_v3 enrollment imported. Provider: ${device.endpoint_origin || 'origin unverified'}.`
+    const summary = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
+      ? `${modeText(device)} enrollment imported. Provider ${device.endpoint_origin || 'origin unverified'}.`
       : 'Enrollment imported. Device status could not yet be verified.';
     feedback('pair-result', result.warning ? `${summary} ${result.warning}` : `Phone paired! ${summary}`, 'ok');
     void refreshHosting();

@@ -139,15 +139,17 @@
     <h3>Authorized devices</h3>
     <p id="devices-empty" role="status">Checking enrollment status…</p>
     <ul id="devices-list" class="device-list" hidden></ul>
+    <p id="devices-result" role="status" hidden></p>
     <h3>Enroll a device</h3>
     <section class="pairing" aria-labelledby="pairing-title">
       <h4 id="pairing-title">Pairing</h4>
-      <p>Configure ntfy on your phone first. Scan this fresh code in Collie IM and approve the Pack before it seals an encrypted v3 enrollment.</p>
+      <p>Configure ntfy on your phone first. Scan the QR in Collie IM and approve the pairing.</p>
       <div class="fields"><label>Host label<input id="pair-host-label" placeholder="This Collie Pack" maxlength="64"></label></div>
       <details><summary>What the push server can see</summary><p>The provider can see IP addresses, timing and the topic. The wake payload stays end-to-end encrypted. When no provider is advertised, choose and approve the provider in ntfy on your phone.</p></details>
       <details><summary>Pairing network security</summary><p>Treat the QR as a sensitive invitation. Automatic HTTP pairing is intended for a trusted private network and does not authenticate the peer or guarantee availability. Use HTTPS when access crosses that network; Pack does not create proxy access.</p></details>
       <label class="check"><input id="pair-consent" type="checkbox"> I accept sharing IP addresses, timing and the topic with my provider.</label>
-      <p class="row"><button id="pair-new" type="button" disabled>Pair a phone (QR)</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>
+      <div class="fields" id="pair-account-field" hidden><label>Account for linked device<select id="pair-account"></select></label></div>
+      <p class="row"><button id="pair-new" type="button" disabled>Pair primary phone (QR)</button> <button id="pair-linked" class="secondary" type="button" hidden disabled>Add linked device (QR)</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>
       <p id="pair-msg" role="status"></p>
       <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use encrypted enrollment QR code"></svg><figcaption><strong id="pair-host"></strong> · <span id="pair-provider"></span><br>Expires in <span id="pair-countdown"></span> · session <code id="pair-session"></code></figcaption></figure>
       <details id="pair-offline"><summary>Phone on a different network? Paste or upload encrypted request</summary>

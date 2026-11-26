@@ -33,11 +33,18 @@ jobs:
         run: cargo build --locked --workspace
       - name: Test
         run: cargo test --locked --workspace
+      - name: Test the desktop-free CLI and authenticated web API
+        run: cargo test --locked -p pack-core --no-default-features --features headless
 
   screenshot:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Exercise Devices pairing and revocation in Chrome
+        run: PACK_TEST_SCRATCH="$RUNNER_TEMP" node desktop/test/pairing-ui-proof.mjs google-chrome --no-sandbox
       - name: Capture desktop UI with synthetic status
         run: |
           mkdir -p "$RUNNER_TEMP/pack-ui" "$RUNNER_TEMP/pack-shot"

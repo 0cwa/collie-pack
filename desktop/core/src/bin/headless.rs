@@ -5,7 +5,7 @@ use pack_core::{
     pairing,
     paths::{Bins, Dirs, Settings},
     phone_link::PhoneLink,
-    proto::{PhoneProvider, Reply, Request, Status},
+    proto::{PairingIntent, PhoneProvider, Reply, Request, Status},
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
@@ -37,8 +37,9 @@ Usage:\n\
   collie-pack-headless status [--json]\n\
   collie-pack-headless link-qr\n\
   collie-pack-headless devices [--json]\n\
+  collie-pack-headless devices revoke [--account-id <uuid>] --receiver-id <uuid>\n\
   collie-pack-headless enroll <file>\n\
-  collie-pack-headless pair start [--host-label <label>] [--ttl <seconds>] [--listen <addr:port>] [--submit-url <url>] [--json]\n\
+  collie-pack-headless pair start [--intent pair-bridge|add-receiver] [--account-id <uuid>] [--host-label <label>] [--ttl <seconds>] [--listen <addr:port>] [--submit-url <url>] [--json]\n\
   collie-pack-headless pair status <session_id>\n\
   collie-pack-headless pair submit [--file <path> | --stdin]\n\
   collie-pack-headless pair cancel <session_id>\n\
@@ -97,6 +98,9 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             }
             Ok(())
         }
+        "devices" if args.get(1).is_some_and(|arg| arg == "revoke") => {
+            revoke_device(dirs, &args[2..])
+        }
         "devices" => {
             let status = status(dirs)?;
             if args.iter().any(|a| a == "--json") {
@@ -140,9 +144,24 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let mut as_json = false;
             let mut listen = None;
             let mut submit_url = None;
+            let mut intent = PairingIntent::default();
+            let mut account_id = None;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--intent" => {
+                        i += 1;
+                        intent = match args.get(i).map(String::as_str) {
+                            Some("pair-bridge") => PairingIntent::PairBridge,
+                            Some("add-receiver") => PairingIntent::AddReceiver,
+                            _ => return Err("--intent must be pair-bridge or add-receiver".into()),
+                        };
+                    }
+                    "--account-id" => {
+                        i += 1;
+                        account_id =
+                            Some(args.get(i).ok_or("--account-id requires a UUID")?.clone());
+                    }
                     "--host-label" => {
                         i += 1;
                         host = args.get(i).ok_or("--host-label requires a value")?.clone();
@@ -193,6 +212,8 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 &Request::PairingCreate {
                     host_label: host,
                     ttl_seconds: ttl,
+                    intent,
+                    account_id,
                     listen,
                     submit_url,
                 },
@@ -221,7 +242,13 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
                 println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
             }
-            eprintln!("Waiting for phone to scan and approve…");
+            if serde_json::from_str::<Value>(offer)
+                .is_ok_and(|payload| payload["submit_url"].is_string())
+            {
+                eprintln!("Waiting for phone to scan and approve…");
+            } else {
+                eprintln!("Scan the offer and use pair submit to import the sealed request.");
+            }
             loop {
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     let _ = client::request(
@@ -258,11 +285,13 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 match state.as_str() {
                     "consumed" => {
                         let device = &status["enrollment"];
-                        if device["mode"] == "encrypted_v3" {
+                        if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) =
+                            device["mode"].as_str()
+                        {
                             let origin = device["endpoint_origin"]
                                 .as_str()
                                 .unwrap_or("origin unverified");
-                            eprintln!("Phone paired! Verified encrypted_v3 enrollment · {origin}.");
+                            eprintln!("Phone paired! Verified {mode} enrollment · {origin}.");
                         } else {
                             eprintln!("Phone paired! Device status could not yet be verified.");
                         }
@@ -457,6 +486,9 @@ fn status_lines(status: &Status) -> Vec<String> {
     } else {
         lines.push("Endpoint origin: unverified".into());
     }
+    if status.devices_verified {
+        lines.extend(status.devices.iter().map(device_line));
+    }
     lines.push(format!(
         "CollieSocket: {}",
         sidecar_label(&status.colliesocket)
@@ -503,18 +535,60 @@ fn print_devices(status: &Status) {
         return;
     }
     for d in &status.devices {
-        println!(
-            "device={} active={} mode={} origin={}",
-            d.device_id
-                .map(|n| n.to_string())
-                .unwrap_or_else(|| "imported".into()),
-            d.active
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "unknown".into()),
-            d.mode,
-            d.endpoint_origin.as_deref().unwrap_or("unverified")
-        );
+        println!("{}", device_line(d));
     }
+}
+
+fn device_line(device: &enrollment::Device) -> String {
+    let state = device.state.as_deref().unwrap_or(match device.active {
+        Some(true) => "active",
+        Some(false) => "inactive",
+        None => "unverified",
+    });
+    format!(
+        "device={} receiver_id={} label={:?} state={} active={} mode={} origin={}",
+        device
+            .device_id
+            .map_or_else(|| "unknown".into(), |id| id.to_string()),
+        device.receiver_id.as_deref().unwrap_or("none"),
+        device.label.as_deref().unwrap_or(""),
+        state,
+        device
+            .active
+            .map_or_else(|| "unknown".into(), |active| active.to_string()),
+        device.mode,
+        device.endpoint_origin.as_deref().unwrap_or("unverified"),
+    )
+}
+
+fn revoke_device(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    const USAGE: &str =
+        "usage: collie-pack-headless devices revoke [--account-id <uuid>] --receiver-id <uuid>";
+    let mut account_id = None;
+    let mut receiver_id = None;
+    for pair in args.chunks(2) {
+        match pair {
+            [flag, id] if flag == "--account-id" && account_id.is_none() => {
+                account_id = Some(id.clone())
+            }
+            [flag, id] if flag == "--receiver-id" && receiver_id.is_none() => {
+                receiver_id = Some(id.clone())
+            }
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let receiver_id = receiver_id.ok_or(USAGE)?;
+    ensure_supervisor(dirs)?;
+    let receipt: Value = reply_detail(client::request(
+        dirs,
+        &Request::EnrollmentRevoke {
+            account_id,
+            receiver_id,
+        },
+        Duration::from_secs(15),
+    )?)?;
+    println!("{receipt}");
+    Ok(())
 }
 
 fn reply_detail<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, String> {
@@ -1000,30 +1074,49 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
             serde_json::to_value(outcome).map_err(|e| e.to_string())
         }
         ("POST", "/api/pairing_create") => {
-            let host_label = value
-                .get("hostLabel")
-                .and_then(Value::as_str)
-                .ok_or("hostLabel is required")?
-                .to_owned();
-            let ttl_seconds = match value.get("ttlSeconds") {
-                None | Some(Value::Null) => 300,
-                Some(value) => value
-                    .as_u64()
-                    .and_then(|seconds| u16::try_from(seconds).ok())
-                    .filter(|seconds| (1..=600).contains(seconds))
-                    .ok_or("ttlSeconds must be from 1 to 600")?,
-            };
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Create {
+                host_label: String,
+                ttl_seconds: Option<u16>,
+                intent: Option<PairingIntent>,
+                account_id: Option<String>,
+            }
+            let create: Create = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            let ttl_seconds = create.ttl_seconds.unwrap_or(300);
+            if !(1..=600).contains(&ttl_seconds) {
+                return Err("ttlSeconds must be from 1 to 600".into());
+            }
             let reply = client::request(
                 dirs,
                 &Request::PairingCreate {
-                    host_label,
+                    host_label: create.host_label,
                     ttl_seconds,
+                    intent: create.intent.unwrap_or_default(),
+                    account_id: create.account_id,
                     listen: None,
                     submit_url: None,
                 },
                 Duration::from_secs(15),
             )?;
             reply_detail(reply)
+        }
+        ("POST", "/api/enrollment_revoke") => {
+            #[derive(serde::Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Revoke {
+                account_id: Option<String>,
+                receiver_id: String,
+            }
+            let revoke: Revoke = serde_json::from_value(value).map_err(|e| e.to_string())?;
+            reply_detail(client::request(
+                dirs,
+                &Request::EnrollmentRevoke {
+                    account_id: revoke.account_id,
+                    receiver_id: revoke.receiver_id,
+                },
+                Duration::from_secs(15),
+            )?)
         }
         ("POST", "/api/pairing_status") => {
             let session_id = value
@@ -1206,6 +1299,7 @@ mod tests {
             instance: None,
             endpoint_origin: Some("https://ntfy.example.org".into()),
             active: Some(true),
+            ..enrollment::Device::unverified()
         });
         status.remote = Some(pack_core::proto::RemoteStatus {
             route: Route::Url {

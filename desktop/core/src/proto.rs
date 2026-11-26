@@ -1,6 +1,14 @@
 //! What the window and the supervisor say to each other: one JSON line each way over a Unix socket.
 use serde::{Deserialize, Serialize};
 
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingIntent {
+    #[default]
+    PairBridge,
+    AddReceiver,
+}
+
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
@@ -16,9 +24,16 @@ pub enum Request {
         host_label: String,
         ttl_seconds: u16,
         #[serde(default)]
+        intent: PairingIntent,
+        account_id: Option<String>,
+        #[serde(default)]
         listen: Option<String>,
         #[serde(default)]
         submit_url: Option<String>,
+    },
+    EnrollmentRevoke {
+        account_id: Option<String>,
+        receiver_id: String,
     },
     PairingStatus {
         session_id: String,

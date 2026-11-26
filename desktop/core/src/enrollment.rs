@@ -18,6 +18,8 @@ pub const MAX_BYTES: u64 = 8192;
 pub struct Device {
     pub account_id: Option<String>,
     pub device_id: Option<u32>,
+    pub receiver_id: Option<String>,
+    pub label: Option<String>,
     pub mode: String,
     pub enrollment_version: Option<u32>,
     pub selected_event_version: Option<u32>,
@@ -26,6 +28,8 @@ pub struct Device {
     pub instance: Option<String>,
     pub endpoint_origin: Option<String>,
     pub active: Option<bool>,
+    pub state: Option<String>,
+    pub is_primary: Option<bool>,
 }
 
 impl Device {
@@ -33,6 +37,8 @@ impl Device {
         Self {
             account_id: None,
             device_id: None,
+            receiver_id: None,
+            label: None,
             mode: "unverified".into(),
             enrollment_version: None,
             selected_event_version: None,
@@ -41,6 +47,8 @@ impl Device {
             instance: None,
             endpoint_origin: None,
             active: None,
+            state: None,
+            is_primary: None,
         }
     }
 }
@@ -63,7 +71,24 @@ pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> O
         return None;
     }
     let mut result: Status = serde_json::from_str(&out).ok()?;
+    let legacy_accounts: std::collections::HashSet<_> = result
+        .enrollments
+        .iter()
+        .filter(|device| device.receiver_id.is_none() && device.mode != "encrypted_v4")
+        .filter_map(|device| device.account_id.clone())
+        .collect();
     for device in &mut result.enrollments {
+        if device.state.is_none() && device.active == Some(true) {
+            device.state = Some("active".into());
+        }
+        if device.is_primary.is_none()
+            && device
+                .account_id
+                .as_ref()
+                .is_some_and(|account| legacy_accounts.contains(account))
+        {
+            device.is_primary = Some(device.receiver_id.is_none());
+        }
         device.endpoint_origin = device.endpoint_origin.as_deref().and_then(|s| {
             let url = url::Url::parse(s).ok()?;
             (matches!(url.scheme(), "http" | "https")
@@ -76,6 +101,65 @@ pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> O
         });
     }
     Some(result.enrollments)
+}
+
+/// A bridge can appear in several receiver rows. Count distinct accounts.
+pub(crate) fn select_bridge<'a>(
+    devices: &'a [Device],
+    account: Option<&str>,
+) -> Result<(&'a str, u32), String> {
+    let mut bridges = devices.iter().filter_map(|device| {
+        let (id, bridge) = (device.account_id.as_deref()?, device.device_id?);
+        ((2..=i32::MAX as u32).contains(&bridge)
+            && device.active == Some(true)
+            && matches!(
+                device.mode.as_str(),
+                "encrypted_v1" | "encrypted_v2" | "encrypted_v3" | "encrypted_v4"
+            )
+            && account.is_none_or(|account| account == id))
+        .then_some((id, bridge))
+    });
+    let selected = bridges
+        .next()
+        .ok_or("No active encrypted account bridge found")?;
+    if bridges.any(|bridge| bridge != selected) {
+        return Err("Choose an account to add a linked device".into());
+    }
+    Ok(selected)
+}
+
+pub(crate) fn revoke(
+    colliesocket: &Path,
+    config: &Path,
+    env: &[(String, String)],
+    account: &str,
+    receiver: &str,
+) -> Result<serde_json::Value, String> {
+    let (status, out, _) = run_cli(
+        Command::new(colliesocket)
+            .arg("-c")
+            .arg(config)
+            .args([
+                "enrollment",
+                "revoke",
+                "--account-id",
+                account,
+                "--receiver-id",
+                receiver,
+            ])
+            .envs(env.iter().cloned()),
+        Duration::from_secs(5),
+    )?;
+    if !status.success() {
+        return Err("CollieSocket could not revoke the receiver. Check the account and receiver IDs and sidecar version.".into());
+    }
+    #[derive(Deserialize)]
+    struct Receipt {
+        revoked: bool,
+    }
+    let receipt: Receipt = serde_json::from_str(&out)
+        .map_err(|_| "CollieSocket returned an invalid revocation receipt")?;
+    Ok(serde_json::json!({"revoked": receipt.revoked}))
 }
 
 /// Copy `src` (typically a path from the file chooser portal) to a new 0600 file in `incoming`.
@@ -268,6 +352,45 @@ mod tests {
         let p = dir.join("fake-colliesocket");
         crate::test_script(&p, body);
         p
+    }
+
+    #[test]
+    fn bridge_selection_counts_accounts_instead_of_receivers() {
+        let primary = Device {
+            account_id: Some("first".into()),
+            device_id: Some(2),
+            mode: "encrypted_v3".into(),
+            active: Some(true),
+            ..Device::unverified()
+        };
+        let linked = Device {
+            receiver_id: Some("linked".into()),
+            mode: "encrypted_v4".into(),
+            ..primary.clone()
+        };
+        let other = Device {
+            account_id: Some("second".into()),
+            device_id: Some(3),
+            ..primary.clone()
+        };
+        let revoked = Device {
+            active: Some(false),
+            state: Some("revoked".into()),
+            ..other.clone()
+        };
+        let unsupported_bridge_id = Device {
+            device_id: Some(i32::MAX as u32 + 1),
+            ..other.clone()
+        };
+        let mut devices = vec![primary, linked, revoked, unsupported_bridge_id];
+        assert_eq!(select_bridge(&devices, None).unwrap(), ("first", 2));
+        assert!(select_bridge(&devices, Some("second")).is_err());
+        devices.push(other);
+        assert!(select_bridge(&devices, None).is_err());
+        assert_eq!(
+            select_bridge(&devices, Some("second")).unwrap(),
+            ("second", 3)
+        );
     }
 
     #[test]

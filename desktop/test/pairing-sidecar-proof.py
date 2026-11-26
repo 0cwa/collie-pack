@@ -2,12 +2,13 @@
 """Exercise Pack's pairing contract against the exact pinned CollieSocket binary.
 
 Usage: pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE PACK_HEADLESS_BIN
-The source checkout must be at the CollieSocket pin and have the pairing
-conformance requirements installed. All generated keys and state are synthetic.
+The local source repository must contain the CollieSocket pin. Install the
+pairing conformance requirements. All generated keys and state are synthetic.
 """
 import importlib.util
 import atexit
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -17,11 +18,12 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from urllib.parse import urlsplit
 
-PIN = "9e69698761aaa3a17d668790c9493fe7ce49a212"
+PIN = "f8db2525d9ea25661efd4903037cc3f2ecdbe918"
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -55,7 +57,7 @@ def seal(contract, offer, enrollment):
     return client, request, contract.compact(request)
 
 
-def pack_proof(pack, binary, state, contract, fixture, origin):
+def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
     data = state / "pack-data"
     pack_data = data / "collie-pack"
     socket_data = pack_data / "colliesocket"
@@ -99,11 +101,13 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
             payload = json.loads(line)
             return process, payload, payload.get("offer", payload)
 
-        def post(url, body):
+        def post(url, body, token=None):
             target = urlsplit(url)
             connection = http.client.HTTPConnection(target.hostname, target.port, timeout=12)
-            connection.request("POST", target.path, body=body,
-                               headers={"Content-Type": "application/json"})
+            headers = {"Content-Type": "application/json"}
+            if token:
+                headers["Authorization"] = f"Bearer {token}"
+            connection.request("POST", target.path, body=body, headers=headers)
             response = connection.getresponse()
             result = response.status, response.getheader("Content-Type"), response.read()
             connection.close()
@@ -152,6 +156,7 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
             session = bound["session_id"]
             check(payload.get("collie_pairing_transport") == 1,
                   "Pack did not advertise its temporary private-LAN submit URL")
+            check("bridge_device_id" not in payload, "primary offer changed its transport format")
             check(bound["provider_origin"] == origin, "self-hosted offer omitted its origin")
             check(json.loads(cli("pair", "status", session).stdout)["state"] == "active",
                   "Pack did not report the active session")
@@ -207,6 +212,82 @@ def pack_proof(pack, binary, state, contract, fixture, origin):
             expect_closed(expiring_url)
             check(json.loads(cli("pair", "status", expiring["session_id"]).stdout)["state"] == "expired",
                   "expired pairing status did not persist")
+
+            # An unavailable listener still produces the linked-device QR with the bridge ID.
+            with socket.socket() as occupied:
+                occupied.bind(("127.0.0.1", 0))
+                occupied.listen()
+                listen = f"127.0.0.1:{occupied.getsockname()[1]}"
+                offline, wrapped, offer = start_pair(
+                    60, "--intent", "add-receiver", "--account-id", enrollment["account_id"],
+                    "--listen", listen,
+                )
+                check(set(wrapped) == {"collie_pairing_transport", "bridge_device_id", "offer"}
+                      and wrapped["collie_pairing_transport"] == 1
+                      and wrapped["bridge_device_id"] == enrollment["device_id"]
+                      and offer["intent"] == "add_receiver", "offline invitation lost bridge identity")
+                cli("pair", "cancel", offer["session_id"])
+                offline.communicate(timeout=15)
+
+            process, wrapped, offer = start_pair(
+                60, "--intent", "add-receiver", "--listen", "127.0.0.1:0",
+            )
+            check(set(wrapped) == {"collie_pairing_transport", "submit_url", "bridge_device_id", "offer"}
+                  and wrapped["collie_pairing_transport"] == 1
+                  and type(wrapped["bridge_device_id"]) is int
+                  and wrapped["bridge_device_id"] == enrollment["device_id"]
+                  and "account_id" not in offer and "bridge_device_id" not in offer
+                  and offer["intent"] == "add_receiver", "linked QR did not identify its bridge")
+            receiver["account_id"] = enrollment["account_id"]
+            receiver["device_id"] = wrapped["bridge_device_id"]
+            receiver["subscription"]["endpoint"] = f"{origin}/second?up=1"
+            key, linked_request, exact = seal(contract, offer, receiver)
+            code, _, response = post(wrapped["submit_url"], exact)
+            check(code == 200, f"linked pairing HTTP submit failed: {response!r}")
+            receipt = contract.open_receipt(offer, linked_request, json.loads(response), key)
+            receiver_id = receiver["receiver_id"]
+            check(receipt["status"] == "accepted" and receipt["selected_event_version"] == 4
+                  and receipt["receiver_id"] == receiver_id,
+                  "linked pairing did not authenticate the v4 receipt")
+            expect_closed(wrapped["submit_url"])
+            _, stderr = process.communicate(timeout=20)
+            check(process.returncode == 0 and b"Verified encrypted_v4 enrollment" in stderr,
+                  "CLI did not verify the linked receiver")
+            status = json.loads(cli("status", "--json").stdout)
+            devices = json.loads(cli("devices", "--json").stdout)["devices"]
+            check(status["devices_verified"] and status["devices"] == devices
+                  and len(devices) == 2 and all(device["active"] for device in devices),
+                  "status and devices did not show both active receivers")
+            primary, linked = sorted(devices, key=lambda device: device["receiver_id"] or "")
+            check(primary["is_primary"] and linked["is_primary"] is False
+                  and linked["receiver_id"] == receiver_id
+                  and linked["label"] == receiver["label"] and linked["state"] == "active",
+                  "the linked enrollment lost identity, role or state")
+
+            with subprocess.Popen(
+                [str(pack), "web", "--listen", "127.0.0.1:0"], env=env,
+                stdout=subprocess.PIPE, text=True,
+            ) as web:
+                try:
+                    base = web.stdout.readline().removeprefix("Web UI: ").strip()
+                    token = web.stdout.readline().removeprefix("Session token: ").strip()
+                    check(base.startswith("http://127.0.0.1:") and token, "web UI did not start")
+                    revoke_url = base + "api/enrollment_revoke"
+                    body = json.dumps({"accountId": enrollment["account_id"], "receiverId": receiver_id})
+                    check(post(revoke_url, body)[0] == 401, "web revoke accepted an unauthenticated request")
+                    result = json.loads(cli("devices", "revoke", "--receiver-id", receiver_id).stdout)
+                    check(result == {"revoked": True}, "CLI could not revoke the linked receiver")
+                    code, _, result = post(revoke_url, body, token)
+                    check(code == 200 and json.loads(result) == {"revoked": False},
+                          "authenticated web revocation did not return its idempotent receipt")
+                finally:
+                    web.terminate()
+            status = json.loads(cli("status", "--json").stdout)
+            check(primary in status["devices"], "revoking the linked receiver changed the primary")
+            tombstone = next(device for device in status["devices"] if device["receiver_id"] == receiver_id)
+            check(tombstone["state"] == "revoked" and not tombstone["active"]
+                  and tombstone["endpoint_origin"] is None,
+                  "revocation did not remove the linked receiver's active route")
         finally:
             daemon.terminate()
             try:
@@ -220,14 +301,16 @@ def main():
     if len(sys.argv) != 4:
         raise SystemExit(__doc__)
     binary, source, pack = (Path(argument).resolve() for argument in sys.argv[1:])
-    commit = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
-    check(commit == PIN, f"CollieSocket source must be {PIN}, got {commit}")
-    contract = load_contract(source)
     scratch = Path(os.environ.get("PACK_TEST_SCRATCH",
                                   str(Path.home() / "agent-scratch/collie-pack")))
     scratch.mkdir(parents=True, exist_ok=True)
     state = Path(tempfile.mkdtemp(prefix="pairing-", dir=scratch))
     atexit.register(shutil.rmtree, state, ignore_errors=True)
+    archive = subprocess.check_output(["git", "-C", str(source), "archive", PIN, "contracts"])
+    with tarfile.open(fileobj=io.BytesIO(archive)) as pinned:
+        pinned.extractall(state, filter="data")
+    contract = load_contract(state)
+    receiver = json.loads((state / "contracts/encrypted-push/v4/fixtures/receiver.json").read_text())
     db, vapid = state / "db.sqlite", state / "vapid.key"
     data = run(binary, "/dev/null", "vapid", "generate").stdout.strip()
     check(data, "CollieSocket did not generate a VAPID key")
@@ -291,8 +374,8 @@ def main():
     oversized = run(binary, config, "pairing", "submit", "--stdin", input=b"x" * 11265, okay=False)
     check(b"input_too_large" in oversized.stderr or b"input_too_large" in oversized.stdout,
           "sidecar did not reject oversized request input")
-    pack_proof(pack, binary, state, contract, fixture, origin)
-    print("Pairing proof passed: automatic HTTP receipt/session/cap/cancel/expiry, encrypted_v3 import, offline replay and origin checks")
+    pack_proof(pack, binary, state, contract, fixture, receiver, origin)
+    print("Pairing proof passed: exact-pin v3 primary and v4 linked receipts, HTTP and offline QR, expiry, revocation isolation, CLI and web authentication")
     # Remove only the synthetic test state created above.
     shutil.rmtree(state)
 

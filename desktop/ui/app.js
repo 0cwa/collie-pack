@@ -201,6 +201,7 @@ function showHosting(st) {
   showDevices(st);
   showRemote(remote, !!st);
   showEnrollmentSetup(st);
+  updatePairingControls();
   updateKupControls();
 }
 
@@ -476,6 +477,179 @@ let setupRoute;
 let shownLink;
 let phoneLinkBusy = false;
 let importingEnrollment = false;
+let pairingSession = null;
+let pairingRequestBytes = null;
+let pairingPoll = false;
+let pairingBusy = false;
+function drawPairingQr(size, path) {
+  const svg = $('pair-qr');
+  const quiet = 4;
+  svg.setAttribute('viewBox', `${-quiet} ${-quiet} ${size + quiet * 2} ${size + quiet * 2}`);
+  const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  shape.setAttribute('d', path);
+  shape.setAttribute('fill', '#000');
+  svg.replaceChildren(shape);
+}
+function updatePairingControls() {
+  const label = $('pair-host-label');
+  if (hosting && !label.dataset.initialized) {
+    if (!label.value) label.value = hosting.pairing_host_label || label.placeholder;
+    label.dataset.initialized = 'true';
+  }
+  $('pair-new').disabled = pairingBusy || !hosting || !$('pair-consent').checked;
+  $('pair-submit').disabled = pairingBusy || !pairingSession || !pairingRequestBytes?.length;
+  $('pair-cancel').hidden = !pairingSession;
+  $('pair-cancel').disabled = pairingBusy;
+  $('pair-request').disabled = $('pair-file').disabled = pairingBusy || !pairingSession;
+}
+function retirePairing() {
+  pairingSession = null;
+  pairingRequestBytes = null;
+  $('pair-request').value = '';
+  $('pair-file').value = '';
+  $('pair-offer-json').textContent = '';
+  $('pair-offer-json').hidden = $('pair-copy-offer').hidden = true;
+  $('pair-qr').replaceChildren();
+  $('pair-box').hidden = true;
+}
+async function newPairing() {
+  if (pairingBusy || !hosting || !$('pair-consent').checked) return;
+  pairingBusy = true;
+  updatePairingControls();
+  feedback('pair-msg', 'Creating a fresh single-use offer…');
+  try {
+    if (pairingSession) {
+      await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+      retirePairing();
+    }
+    const label = $('pair-host-label');
+    const detail = await invoke('pairing_create', {
+      hostLabel: label.value.trim() || hosting.pairing_host_label || label.placeholder,
+      ttlSeconds: 300
+    });
+    const payload = detail.payload_json || detail.offer_json;
+    $('pair-offer-json').textContent = payload;
+    $('pair-offer-json').hidden = $('pair-copy-offer').hidden = false;
+    const offer = detail.offer;
+    pairingSession = offer;
+    drawPairingQr(detail.size, detail.path);
+    $('pair-host').textContent = offer.host_label;
+    $('pair-provider').textContent = offer.provider_origin || 'Unspecified — chosen in ntfy on your phone';
+    $('pair-session').textContent = offer.session_id;
+    $('pair-box').hidden = false;
+    feedback('pair-result', '');
+    const automatic = JSON.parse(payload).collie_pairing_transport === 1;
+    feedback('pair-msg', automatic ? 'Waiting for phone to scan and approve…'
+      : 'Scan in Collie IM, then share the encrypted request using the option below.', 'ok');
+    updatePairingClock();
+  } catch (error) { feedback('pair-msg', `Could not create pairing offer: ${error}`, 'bad'); }
+  finally { pairingBusy = false; updatePairingControls(); }
+}
+function updatePairingClock() {
+  if (!pairingSession) return;
+  const remaining = Math.max(0, pairingSession.expires_at - Math.floor(Date.now() / 1000));
+  $('pair-countdown').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+}
+async function refreshPairing() {
+  if (!pairingSession || pairingBusy || pairingPoll || view !== 'enroll') return;
+  const session = pairingSession;
+  pairingPoll = true;
+  try {
+    const { state, enrollment: device } = await invoke('pairing_status', { sessionId: session.session_id });
+    if (session === pairingSession && !pairingBusy && state === 'consumed') {
+      if (device?.mode === 'encrypted_v3') {
+        feedback('pair-result', `Phone paired! Verified encrypted_v3 enrollment · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
+      } else {
+        feedback('pair-result', 'Phone paired! Device status could not yet be verified.', 'ok');
+      }
+      retirePairing();
+      updatePairingControls();
+      feedback('pair-msg', '');
+      void refreshHosting();
+    } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
+      retirePairing();
+      updatePairingControls();
+      feedback('pair-msg', `Pairing session ${state}. Create a new QR to continue.`, state === 'consumed' ? 'ok' : 'bad');
+    }
+  } catch { /* The active offer remains visible; the next poll can recover. */ }
+  finally { pairingPoll = false; }
+}
+$('pair-new').addEventListener('click', newPairing);
+$('pair-consent').addEventListener('change', updatePairingControls);
+$('pair-cancel').addEventListener('click', async () => {
+  if (pairingBusy || !pairingSession) return;
+  pairingBusy = true;
+  updatePairingControls();
+  try {
+    await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+    retirePairing();
+    feedback('pair-msg', 'Pairing cancelled. Select New QR when ready.');
+  } catch (error) { feedback('pair-msg', `Could not cancel the pairing session: ${error}`, 'bad'); }
+  finally { pairingBusy = false; updatePairingControls(); }
+});
+$('pair-request').addEventListener('input', () => {
+  const text = $('pair-request').value;
+  pairingRequestBytes = text.length <= 11264 ? new TextEncoder().encode(text) : null;
+  if (pairingRequestBytes?.length > 11264) pairingRequestBytes = null;
+  $('pair-file').value = '';
+  if (text && !pairingRequestBytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
+  updatePairingControls();
+});
+$('pair-file').addEventListener('change', async ({ currentTarget }) => {
+  const file = currentTarget.files?.[0];
+  const session = pairingSession;
+  pairingRequestBytes = null;
+  updatePairingControls();
+  try {
+    const bytes = file && file.size <= 11264 ? new Uint8Array(await file.arrayBuffer()) : null;
+    if (session !== pairingSession || file !== currentTarget.files?.[0]) return;
+    pairingRequestBytes = bytes;
+    $('pair-request').value = '';
+    if (file && !bytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
+  } catch {
+    if (session === pairingSession && file === currentTarget.files?.[0]) {
+      feedback('pair-result', 'Could not read the sealed request file.', 'bad');
+    }
+  } finally { updatePairingControls(); }
+});
+$('pair-copy-offer').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('pair-offer-json').textContent); feedback('pair-msg', 'Exact QR payload copied.', 'ok'); }
+  catch { feedback('pair-msg', 'Clipboard unavailable; select the payload in the offline setup details.', 'bad'); }
+});
+$('pair-submit').addEventListener('click', async () => {
+  if (pairingBusy || !pairingSession || !pairingRequestBytes?.length) return;
+  let sessionId;
+  try { sessionId = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(pairingRequestBytes))?.session_id; }
+  catch {
+    feedback('pair-result', 'Choose the sealed request JSON from Collie IM.', 'bad');
+    return;
+  }
+  if (sessionId !== pairingSession.session_id) {
+    feedback('pair-result', 'This request is for a different QR. Scan the current offer in Collie IM.', 'bad');
+    return;
+  }
+  pairingBusy = true;
+  updatePairingControls();
+  let binary = '';
+  for (const byte of pairingRequestBytes) binary += String.fromCharCode(byte);
+  feedback('pair-result', 'Verifying sealed request and importing encrypted v3 enrollment…');
+  try {
+    const result = await invoke('pairing_submit', { requestBase64: btoa(binary) });
+    if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no receipt.');
+    retirePairing();
+    feedback('pair-msg', '');
+    const device = result.enrollment;
+    const summary = device?.mode === 'encrypted_v3'
+      ? `Verified encrypted_v3 enrollment imported. Provider: ${device.endpoint_origin || 'origin unverified'}.`
+      : 'Enrollment imported. Device status could not yet be verified.';
+    feedback('pair-result', result.warning ? `${summary} ${result.warning}` : `Phone paired! ${summary}`, 'ok');
+    void refreshHosting();
+  } catch (error) {
+    feedback('pair-result', error?.message || String(error), 'bad');
+    void refreshHosting();
+  }
+  finally { pairingBusy = false; updatePairingControls(); }
+});
 function updateEnrollmentSteps() {
   const configured = $('distributor-ready').checked && !!hosting;
   $('enroll-link-step').hidden = !configured;
@@ -546,6 +720,8 @@ $('enroll-import').addEventListener('click', async () => {
 
 function tick() {
   refreshHosting();
+  updatePairingClock();
+  refreshPairing();
   if (desktopTransport) {
     refreshKup();
     if (!$('bg-ask').disabled) refreshBackground();

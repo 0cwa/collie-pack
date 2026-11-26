@@ -30,7 +30,7 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
-The current hosted pins are CollieSocket `47397033d415bd744518fbfb7643b30434ee5121`
+The current hosted pins are CollieSocket `9e69698761aaa3a17d668790c9493fe7ce49a212`
 and the provider `04eef194746aaacc36e98807fe85e7497cf56f54`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
@@ -135,7 +135,36 @@ Expect HTTP 403 and error code `40301`. HTTP 200 means the provider is still
 accepting anonymous subscriptions. Check the unit, file and restart before
 relying on the token.
 
-### Import an enrollment
+### Single-use QR pairing (primary)
+
+Configure ntfy on the phone first. Create a fresh offer with CollieSocket under
+the same service account and configuration used by the running sender. The
+configured single HTTPS endpoint is advertised in the offer. CollieSocket
+prints the JSON offer to stdout and the QR to stderr; keep the QR and session
+ID private. Offers expire after 300 seconds by default (1–600 seconds) and are
+single-use.
+
+```sh
+data="$HOME/.local/share/collie-pack-host"
+"$data/bin/colliesocket" -c "$data/config.toml" pairing create \
+  --host-label "My hosted Pack" --ttl-seconds 300 --qr
+```
+
+After the phone approves the host and seals its encrypted v3 request, pass the
+exact request bytes to the local Socket command over stdin. Keep the returned
+authenticated receipt; the command does not expose a public pairing route.
+
+```sh
+"$data/bin/colliesocket" -c "$data/config.toml" pairing submit --stdin \
+  < /private/path/sealed-request.json
+"$data/bin/colliesocket" -c "$data/config.toml" pairing status SESSION_ID
+```
+
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/9e69698761aaa3a17d668790c9493fe7ce49a212/contracts/pairing/v1/README.md)
+defines offer trust, receipt verification, expiry, cancellation and input
+bounds. The Collie Pack desktop UI is not part of this hosted flow.
+
+### Manual / air-gapped enrollment import
 
 Configure the phone's ntfy distributor with the HTTPS origin and subscriber
 credentials before exporting a Collie IM enrollment. Transfer the file privately to the server (for example with `scp`
@@ -190,9 +219,10 @@ a provider 2xx is not phone delivery.
 ## Phone and sender protocol reference
 
 The authoritative wire formats for the hosted sender pin
-`47397033d415bd744518fbfb7643b30434ee5121` are the pinned
-[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/47397033d415bd744518fbfb7643b30434ee5121/contracts/encrypted-push/v2/README.md)
-and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/47397033d415bd744518fbfb7643b30434ee5121/contracts/encrypted-push/v3/README.md),
+`9e69698761aaa3a17d668790c9493fe7ce49a212` are the pinned
+[pairing v1 contract](https://github.com/0cwa/colliesocket/blob/9e69698761aaa3a17d668790c9493fe7ce49a212/contracts/pairing/v1/README.md),
+[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/9e69698761aaa3a17d668790c9493fe7ce49a212/contracts/encrypted-push/v2/README.md)
+and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/9e69698761aaa3a17d668790c9493fe7ce49a212/contracts/encrypted-push/v3/README.md),
 including their linked schemas, fixtures, status codes, fixed errors and replay
 rules. The v3 introduction is stale: the hosted pin implements and advertises
 v3; the contract text alone does not prove a particular deployment or phone.
@@ -369,7 +399,7 @@ From a capped scratch filesystem, archive the pinned Socket revision and build
 the test binary (set paths for your local repositories and scratch directory):
 
 ```sh
-git -C /path/to/colliesocket archive 47397033d415bd744518fbfb7643b30434ee5121 \
+git -C /path/to/colliesocket archive 9e69698761aaa3a17d668790c9493fe7ce49a212 \
   -o /private/scratch/socket.tar
 mkdir /private/scratch/socket-source
 tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source

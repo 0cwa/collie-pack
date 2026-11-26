@@ -140,6 +140,25 @@
     <p id="devices-empty" role="status">Checking enrollment status…</p>
     <ul id="devices-list" class="device-list" hidden></ul>
     <h3>Enroll a device</h3>
+    <section class="pairing" aria-labelledby="pairing-title">
+      <h4 id="pairing-title">Pairing</h4>
+      <p>Configure ntfy on your phone first. Scan this fresh code in Collie IM and approve the Pack before it seals an encrypted v3 enrollment.</p>
+      <div class="fields"><label>Host label<input id="pair-host-label" placeholder="This Collie Pack" maxlength="64"></label></div>
+      <details><summary>What the push server can see</summary><p>The provider can see IP addresses, timing and the topic. The wake payload stays end-to-end encrypted. When no provider is advertised, choose and approve the provider in ntfy on your phone.</p></details>
+      <details><summary>Pairing network security</summary><p>Treat the QR as a sensitive invitation. Automatic HTTP pairing is intended for a trusted private network and does not authenticate the peer or guarantee availability. Use HTTPS when access crosses that network; Pack does not create proxy access.</p></details>
+      <label class="check"><input id="pair-consent" type="checkbox"> I accept sharing IP addresses, timing and the topic with my provider.</label>
+      <p class="row"><button id="pair-new" type="button" disabled>Pair a phone (QR)</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>
+      <p id="pair-msg" role="status"></p>
+      <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use encrypted enrollment QR code"></svg><figcaption><strong id="pair-host"></strong> · <span id="pair-provider"></span><br>Expires in <span id="pair-countdown"></span> · session <code id="pair-session"></code></figcaption></figure>
+      <details id="pair-offline"><summary>Phone on a different network? Paste or upload encrypted request</summary>
+      <pre class="key" id="pair-offer-json" hidden></pre><button id="pair-copy-offer" class="link" type="button" hidden>Copy QR payload</button>
+      <label>Sealed request JSON<textarea id="pair-request" rows="5" autocomplete="off" spellcheck="false"></textarea></label>
+      <label>Or choose request file<input id="pair-file" type="file" accept=".json,application/json"></label>
+      <p class="row"><button id="pair-submit" type="button" disabled>Verify and import enrollment</button></p>
+      </details>
+      <p id="pair-result" role="status"></p>
+    </section>
+    <details id="manual-setup"><summary>Manual / air-gapped setup</summary>
     <ol class="setup">
       <li>
         <h4>Configure ntfy first</h4>
@@ -170,6 +189,7 @@
         <p id="enroll-msg" role="status" hidden></p>
       </li>
     </ol>
+    </details>
   </section>
 
   <section id="kup" aria-labelledby="kup-title" data-capability="desktop" hidden>

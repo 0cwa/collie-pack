@@ -12,6 +12,23 @@ pub enum Request {
     ImportEnrollment {
         path: String,
     },
+    PairingCreate {
+        host_label: String,
+        ttl_seconds: u16,
+        #[serde(default)]
+        listen: Option<String>,
+        #[serde(default)]
+        submit_url: Option<String>,
+    },
+    PairingStatus {
+        session_id: String,
+    },
+    PairingCancel {
+        session_id: String,
+    },
+    PairingSubmit {
+        request_base64: String,
+    },
     /// Use `route` to reach the public provider from anywhere. `cloudflare_token` is needed the first time.
     SetRoute {
         route: crate::remote::Route,
@@ -48,6 +65,8 @@ pub struct SidecarStatus {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct Status {
     pub supervisor_pid: u32,
+    #[serde(default)]
+    pub pairing_host_label: String,
     pub whistle_url: String,
     pub whistle: SidecarStatus,
     pub colliesocket: SidecarStatus,

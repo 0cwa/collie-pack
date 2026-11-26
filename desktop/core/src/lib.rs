@@ -14,6 +14,7 @@ pub mod client;
 pub mod enrollment;
 #[cfg(feature = "desktop")]
 pub mod kup;
+pub mod pairing;
 pub mod paths;
 pub mod phone_link;
 #[cfg(feature = "desktop")]

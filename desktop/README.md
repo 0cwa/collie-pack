@@ -20,10 +20,22 @@ Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI 
 collie-pack-headless status --json
 collie-pack-headless link-qr
 collie-pack-headless devices
+collie-pack-headless pair start --host-label "Home Pack" --ttl 300
+collie-pack-headless pair start --host-label "Home Pack" --json
+collie-pack-headless pair status <session_id>
+collie-pack-headless pair submit --file /private/path/sealed-request.json
+collie-pack-headless pair submit --stdin < /private/path/sealed-request.json
+collie-pack-headless pair cancel <session_id>
 collie-pack-headless enroll /private/path/enrollment.json
 collie-pack-headless route show
 collie-pack-headless route check
 ```
+
+`pair start` prints the QR payload and waits for pairing to finish, expire or be
+cancelled. Ctrl-C cancels the active session. Use `--listen addr:port` and
+`--submit-url https://name.example/pairing/v1/submit` only when an intentional
+reverse proxy or custom route is already configured; Pack does not create proxy
+access. `--json` writes only the machine-readable QR payload to stdout.
 
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
@@ -48,9 +60,9 @@ By default, the relay permits only that HTTPS origin and requires an `up=1` quer
 
 ## Devices
 
-1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if you enabled its server, or `https://ntfy.sh` or another reachable HTTPS provider allowed by the relay policy. Collie IM exports the endpoint ntfy registered.
-2. In Collie IM, open Settings, Notifications, Configure UnifiedPush, and scan the code under **Devices** or open the displayed `mollysocket://link` on the phone. The code carries the public half of Pack's VAPID key.
-3. Export the enrollment file in Collie IM, transfer it privately and import it in Pack. It contains credentials and endpoint keys. Delete transferred copies after import. An accepted import can leave a private staged copy if cleanup fails. Pack reports the path and retries cleanup at startup.
+1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
+2. In **Devices**, choose **Pair a phone (QR)** and scan it in Collie IM. On a reachable private LAN, Pack opens a temporary single-use HTTP listener and the phone submits its sealed request automatically; approve the host and provider on the phone. Pack confirms the verified encrypted v3 enrollment. The offer defaults to 300 seconds (1–600 seconds), can only be used once, and closes the listener on success, cancel or expiry. HTTP has no peer authentication or availability guarantee; use HTTPS when access crosses a trusted local network. When no safe LAN address is available, the QR stays an offline offer and the encrypted request can be pasted or uploaded under the fallback details.
+3. Open **Manual / air-gapped setup** for the `mollysocket://link` QR and private enrollment file import. Exported files contain credentials and endpoint keys; transfer them privately and delete copies after import.
 
 Collie IM owns the relay link and automatic Signal WebSocket fallback. Multi-provider push failover is planned for Collie Fetch. The push provider can see IP addresses, timing and topics. Encrypted enrollments protect the payload end to end. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
 
@@ -67,12 +79,13 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 | Piece | What it does |
 | --- | --- |
 | `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/dev.collie.Pack/`), answering the window over a Unix socket in the same place. |
-| `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, sets up KUnifiedPush, imports an enrollment file. |
+| `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, creates pairing offers, submits sealed requests and keeps manual file import available. |
 | Starting the supervisor | The window asks the Flatpak portal (`Spawn`) for a second instance of the app running `daemon`, so it is not a child of the window. Outside a Flatpak it re-runs itself as a detached session leader. |
 | Start at login | On first run the window calls the Background portal `RequestBackground` with `autostart`. The desktop shows its own prompt; the portal writes the autostart entry. A button asks again. |
 | KUnifiedPush | Pack uses `org.kde.kunifiedpush.Management` on D-Bus. It saves the active provider, then sets the local ntfy URL with authentication disabled. The labelled switch confirms the currently displayed provider. **Restore previous provider** restores the saved selection and any overwritten ntfy settings while KDE still matches Pack’s configuration. Setup from older builds may have no saved setting. In that case, or if settings were changed independently, use KDE System Settings. |
 | Relay identity | On its first start the supervisor creates a private VAPID key (`colliesocket/vapid.key`, mode 0600) and points CollieSocket's config at it, adding `vapid_key_file` to an older config unless one sets its own key. An existing key is never replaced, because the phone may already know it. To start over, remove the whole `colliesocket/` directory, so the key and the database go together. The window shows the matching air-gapped `mollysocket://link` as text and as a QR code. |
-| Enrollment import | File chooser portal, then a private copy (mode 0600, at most 8 KiB) in `incoming/`, then CollieSocket's own `colliesocket -c <config> enrollment import --file <copy>`. Pack attempts to delete the copy afterwards, including on failure, and retries leftover cleanup when the supervisor starts; either deletion can fail, and the window then says the private copy remains without reporting an accepted import as failed. The selected original is never deleted. |
+| Pairing request | A fresh offer is created by CollieSocket and its exact JSON bytes drive the QR and copy control. Pack forwards sealed requests only on stdin, caps them at 11,264 bytes, and displays the authenticated receipt after import. Only self-hosted policy advertises Pack's active public origin. |
+| Manual enrollment import | File chooser portal, then a private copy (mode 0600, at most 8 KiB) in `incoming/`, then CollieSocket's own `colliesocket -c <config> enrollment import --file <copy>`. Pack attempts to delete the copy afterwards, including on failure, and retries leftover cleanup when the supervisor starts; either deletion can fail, and the window then says the private copy remains without reporting an accepted import as failed. The selected original is never deleted. |
 
 The KDE restore record is private (mode 0600). It keeps the previous URL
 verbatim, so treat it as private if that URL embeds access credentials. When KDE
@@ -110,6 +123,18 @@ The Flatpak manifest ([`flatpak/dev.collie.Pack.yml`](flatpak/dev.collie.Pack.ym
 also bundles `cloudflared` 2026.10.7, pinned by its release digest.
 Hosted builds select their revisions separately in
 [`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
+
+`test/pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE PACK_HEADLESS_BIN`
+checks both the pinned sidecar and Pack's headless CLI with synthetic encrypted
+v3 enrollment. Point it at a CollieSocket checkout at the pinned commit and
+install the contract's Python requirements. The proof checks receipt
+authentication, replay rejection, provider-origin binding, cancellation and
+input bounds without using a Signal account.
+
+The Rust HTTP integration test uses the same pinned conformance tooling to
+seal a request and verify the receipt. Set `COLLIESOCKET_BIN`,
+`COLLIESOCKET_SOURCE`, `PACK_PAIRING_PYTHON` and `PACK_TEST_SCRATCH`, then run
+`cargo test --locked -p pack-core --test pairing_http -- --ignored` from `desktop/`.
 
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>

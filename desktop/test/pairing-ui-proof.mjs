@@ -185,7 +185,10 @@ try {
   });
   const evaluate = async expression => {
     const result = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    if (result.exceptionDetails) {
+      const detail = result.exceptionDetails;
+      throw new Error(detail.exception?.description || detail.text);
+    }
     return result.result.value;
   };
   async function waitFor(check, message) {
@@ -204,7 +207,7 @@ try {
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   await waitFor(() => evaluate("document.querySelector('#pair-host-label').value === 'Browser Pack'"), 'hosting status did not arrive');
-  assert.equal(await evaluate("(await fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})).status"), 401, 'pairing API must reject unauthenticated browser requests');
+  assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401, 'pairing API must reject unauthenticated browser requests');
   assert.equal(await evaluate("document.querySelector('#manual-setup').open"), false, 'Manual setup should start collapsed');
   assert.equal(await evaluate("document.querySelector('#pair-offline').open"), false, 'Encrypted request fallback should start collapsed');
   assert.equal(await evaluate("document.querySelector('#pair-new').disabled"), true, 'pairing consent must be required');
@@ -247,10 +250,7 @@ try {
   const documentNode = await cdp('DOM.getDocument');
   const fileNode = await cdp('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: '#pair-file' });
   await cdp('DOM.setFileInputFiles', { files: [requestFile], nodeId: fileNode.nodeId });
-  for (let i = 0; i < 50; i++) {
-    if (await evaluate("document.querySelector('#pair-submit').disabled === false")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
+  await waitFor(() => evaluate("!document.querySelector('#pair-request').value && !document.querySelector('#pair-submit').disabled"), 'sealed request file was not read');
   await evaluate("document.querySelector('#pair-submit').click()");
   assert.equal(await evaluate("['pair-new','pair-cancel','pair-submit'].every(id => document.getElementById(id).disabled)"), true, 'session actions should be disabled while submitting');
   for (let i = 0; i < 100; i++) {

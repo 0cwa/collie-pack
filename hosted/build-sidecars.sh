@@ -7,7 +7,7 @@ if [ "$#" -ne 4 ]; then
 fi
 provider=$1 socket=$2 build=$3 out=$4
 provider_pin=04eef194746aaacc36e98807fe85e7497cf56f54
-socket_pin=9e69698761aaa3a17d668790c9493fe7ce49a212
+socket_pin=f8db2525d9ea25661efd4903037cc3f2ecdbe918
 for name in collie-whistle colliesocket; do
     if [ -e "$out/$name" ]; then
         echo "Output already exists: $out/$name" >&2

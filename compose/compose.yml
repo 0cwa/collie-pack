@@ -2,12 +2,12 @@ name: collie-pack
 
 services:
   colliesocket:
-    image: localhost/collie-pack-colliesocket:9e69698761aa
+    image: localhost/collie-pack-colliesocket:f8db2525d9ea
     build:
       context: .
       dockerfile: Containerfile.colliesocket
       args:
-        COLLIESOCKET_COMMIT: 9e69698761aaa3a17d668790c9493fe7ce49a212
+        COLLIESOCKET_COMMIT: f8db2525d9ea25661efd4903037cc3f2ecdbe918
     restart: unless-stopped
     environment:
       PUSH_ORIGIN: ${PUSH_ORIGIN:-https://push.example.org}

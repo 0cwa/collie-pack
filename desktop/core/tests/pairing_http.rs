@@ -2,7 +2,7 @@
 use pack_core::{
     client,
     paths::{Bins, Dirs, Settings},
-    proto::{Reply, Request},
+    proto::{PairingIntent, Reply, Request},
     supervisor,
 };
 use serde_json::Value;
@@ -29,6 +29,8 @@ fn new_pairing(dirs: &Dirs, ttl_seconds: u16) -> (String, Value, SocketAddr) {
         Request::PairingCreate {
             host_label: "Rust pairing proof".into(),
             ttl_seconds,
+            intent: PairingIntent::PairBridge,
+            account_id: None,
             listen: Some("127.0.0.1:0".into()),
             submit_url: None,
         },

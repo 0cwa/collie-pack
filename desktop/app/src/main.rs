@@ -117,14 +117,32 @@ fn pairing_create(
     app: tauri::State<App>,
     host_label: String,
     ttl_seconds: Option<u16>,
+    intent: Option<pack_core::proto::PairingIntent>,
+    account_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     pairing_reply(
         &app,
         Request::PairingCreate {
             host_label,
             ttl_seconds: ttl_seconds.unwrap_or(300),
+            intent: intent.unwrap_or_default(),
+            account_id,
             listen: None,
             submit_url: None,
+        },
+    )
+}
+#[tauri::command]
+fn enrollment_revoke(
+    app: tauri::State<App>,
+    account_id: Option<String>,
+    receiver_id: String,
+) -> Result<serde_json::Value, String> {
+    pairing_reply(
+        &app,
+        Request::EnrollmentRevoke {
+            account_id,
+            receiver_id,
         },
     )
 }
@@ -446,6 +464,7 @@ fn window() {
             request_background,
             get_phone_link,
             pairing_create,
+            enrollment_revoke,
             pairing_status,
             pairing_cancel,
             pairing_submit,

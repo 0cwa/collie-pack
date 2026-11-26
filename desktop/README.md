@@ -22,6 +22,8 @@ collie-pack-headless link-qr
 collie-pack-headless devices
 collie-pack-headless pair start --host-label "Home Pack" --ttl 300
 collie-pack-headless pair start --host-label "Home Pack" --json
+collie-pack-headless pair start --intent add-receiver --account-id <uuid>
+collie-pack-headless devices revoke --receiver-id <uuid>
 collie-pack-headless pair status <session_id>
 collie-pack-headless pair submit --file /private/path/sealed-request.json
 collie-pack-headless pair submit --stdin < /private/path/sealed-request.json
@@ -36,6 +38,8 @@ cancelled. Ctrl-C cancels the active session. Use `--listen addr:port` and
 `--submit-url https://name.example/pairing/v1/submit` only when an intentional
 reverse proxy or custom route is already configured; Pack does not create proxy
 access. `--json` writes only the machine-readable QR payload to stdout.
+Omit `--account-id` to select the only active encrypted bridge when pairing, or
+when the receiver ID identifies a single enrollment for revocation.
 
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
@@ -61,10 +65,16 @@ By default, the relay permits only that HTTPS origin and requires an `up=1` quer
 ## Devices
 
 1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
-2. In **Devices**, choose **Pair a phone (QR)** and scan it in Collie IM. On a reachable private LAN, Pack opens a temporary single-use HTTP listener and the phone submits its sealed request automatically; approve the host and provider on the phone. Pack confirms the verified encrypted v3 enrollment. The offer defaults to 300 seconds (1–600 seconds), can only be used once, and closes the listener on success, cancel or expiry. HTTP has no peer authentication or availability guarantee; use HTTPS when access crosses a trusted local network. When no safe LAN address is available, the QR stays an offline offer and the encrypted request can be pasted or uploaded under the fallback details.
+2. In **Devices**, choose **Pair primary phone (QR)** and scan it in Collie IM. With an active encrypted bridge, choose **Add linked device (QR)** to authorize another receiver on the same account. On a reachable private LAN, Pack opens a temporary HTTP listener for the phone's sealed request. The offer defaults to 300 seconds (1–600 seconds), can only be used once, and closes the listener on success, cancel or expiry. HTTP has no peer authentication or availability guarantee. Use HTTPS when access crosses a trusted local network. When no safe LAN address is available, paste or upload the sealed request under the fallback details.
 3. Open **Manual / air-gapped setup** for the `mollysocket://link` QR and private enrollment file import. Exported files contain credentials and endpoint keys; transfer them privately and delete copies after import.
 
 Collie IM owns the relay link and automatic Signal WebSocket fallback. Multi-provider push failover is planned for Collie Fetch. The push provider can see IP addresses, timing and topics. Encrypted enrollments protect the payload end to end. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
+
+**Authorized devices** lists each receiver's reported label, mode, state and
+provider origin. **Revoke** removes push access for the selected v4 receiver
+while the Signal bridge and other receivers stay in place. The current
+CollieSocket status omits the primary flag for v4-only accounts. Real-phone
+linked-device pairing and revocation remain to be verified.
 
 ## Desktop Push & System
 
@@ -125,8 +135,8 @@ Hosted builds select their revisions separately in
 [`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
 
 `test/pairing-sidecar-proof.py COLLIESOCKET_BIN COLLIESOCKET_SOURCE PACK_HEADLESS_BIN`
-checks both the pinned sidecar and Pack's headless CLI with synthetic encrypted
-v3 enrollment. Point it at a CollieSocket checkout at the pinned commit and
+checks the pinned sidecar, Pack's headless CLI and authenticated web API with
+synthetic v3 and v4 enrollments. Point it at a local repository containing the pin and
 install the contract's Python requirements. The proof checks receipt
 authentication, replay rejection, provider-origin binding, cancellation and
 input bounds without using a Signal account.

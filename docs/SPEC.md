@@ -13,7 +13,7 @@ Repository ownership and cross-repository rules live in
 
 | Part | Job | State |
 | --- | --- | --- |
-| CollieSocket | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push v1/v2/v3 and ordered imports implemented; the versioned contracts govern compatibility |
+| CollieSocket | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push v1–v4, ordered imports and per-receiver revocation |
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
 | Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy first; Collie Fetch has not started |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
@@ -23,7 +23,7 @@ Repository ownership and cross-repository rules live in
 CollieSocket encrypts wakes with RFC 8291. The push server (Whistle or ntfy)
 and the distributor (ntfy today, Collie Fetch later) handle opaque ciphertext.
 Collie IM's connector decrypts locally. Operators can still see metadata such
-as IP addresses, timing and topics. Keyed v2/v3 enrollments also support
+as IP addresses, timing and topics. Keyed v2–v4 enrollments also support
 authenticated endpoint updates over Signal. Legacy unkeyed MollySocket mode
 uses plaintext wakes and has no authenticated endpoint-update path.
 
@@ -158,11 +158,12 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
    Desktop uses a temporary single-use private-LAN submit listener when it can
    select a safe address; otherwise the QR remains an offline offer. HTTPS is
    required when exposed outside a trusted local network. Compose keeps its
-   local container exec submit flow. Keep file import as manual setup;
-   `add_receiver` remains reserved for linked devices.
-5. Real-phone acceptance — live Signal wakes, tunnel reconnect and Doze/idle.
-6. Phase 4b — CollieSocket v4 with multiple independently authorized receivers
-   per account bridge and per-receiver revocation.
+   local container exec submit flow. Keep file import as manual setup.
+5. Phase 4b — Pack exposes CollieSocket v4 receiver status and per-device
+   revocation. Desktop and headless add single-use `add_receiver` offers with the
+   bridge device ID in the transport wrapper. A v3 primary can keep its enrollment.
+6. Real-phone acceptance — linked-device QR pairing, live Signal wakes,
+   per-receiver revocation, tunnel reconnect and Doze/idle.
 7. Phase 5 — start the separate native Kotlin Collie Fetch distributor.
 
 ## Testing
@@ -178,11 +179,6 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 
 ## Later
 
-- Linked-phone receivers: one CollieSocket account bridge should notify multiple
-  independently authorized phones, as requested in [Collie IM discussion #55](https://github.com/0cwa/collieim-android/discussions/55).
-  Current encrypted enrollments have one active subscription per account. A reviewed versioned receiver
-  model must define independent keys, endpoint epochs and revocation before this ships;
-  avoid a separate bridge device per phone and a later forced re-link migration.
 - Parallel wake senders: a second CollieSocket as its own linked device.
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the

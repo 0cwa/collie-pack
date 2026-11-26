@@ -6,7 +6,7 @@ use crate::{
     enrollment, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
-    proto::{PhoneProvider, RemoteStatus, Reply, Request, Status},
+    proto::{PairingIntent, PhoneProvider, RemoteStatus, Reply, Request, Status},
     remote::{self, EndpointPolicy, PublicConfig, Route},
     sidecar::{Sidecar, Spec},
 };
@@ -658,17 +658,21 @@ impl Supervisor {
         )
     }
 
+    fn read_devices(&self, env: &[(String, String)]) -> Option<Vec<enrollment::Device>> {
+        enrollment::status(
+            &self.bins.colliesocket,
+            &self.dirs.colliesocket_config(),
+            env,
+        )
+    }
+
     fn devices(&self, env: &[(String, String)]) -> (Vec<enrollment::Device>, bool) {
         let mut cache = self.devices.lock().unwrap();
         if cache
             .as_ref()
             .is_none_or(|snapshot| snapshot.checked_at.elapsed() >= Duration::from_secs(5))
         {
-            let result = enrollment::status(
-                &self.bins.colliesocket,
-                &self.dirs.colliesocket_config(),
-                env,
-            );
+            let result = self.read_devices(env);
             *cache = Some(DeviceSnapshot {
                 checked_at: Instant::now(),
                 reported: result,
@@ -761,6 +765,8 @@ impl Supervisor {
             Request::PairingCreate {
                 host_label,
                 ttl_seconds,
+                intent,
+                account_id,
                 ..
             } => {
                 if !(1..=600).contains(&ttl_seconds) {
@@ -768,6 +774,21 @@ impl Supervisor {
                 }
                 let _change = self.changes.lock().unwrap();
                 let services = self.services.lock().unwrap();
+                let bridge = match intent {
+                    PairingIntent::PairBridge if account_id.is_some() => {
+                        return Reply::err("account ID is only used to add a linked device");
+                    }
+                    PairingIntent::PairBridge => None,
+                    PairingIntent::AddReceiver => {
+                        let Some(devices) = self.read_devices(&services.relay_env) else {
+                            return Reply::err("Could not verify active encrypted account bridges");
+                        };
+                        match enrollment::select_bridge(&devices, account_id.as_deref()) {
+                            Ok((id, device)) => Some((id.to_owned(), device)),
+                            Err(error) => return Reply::err(error),
+                        }
+                    }
+                };
                 let origin = services.remote.as_ref().and_then(|r| {
                     pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url()))
                 });
@@ -778,13 +799,61 @@ impl Supervisor {
                     &host_label,
                     ttl_seconds,
                     origin.as_deref(),
+                    bridge.as_ref().map(|(id, _)| id.as_str()),
                 );
                 match result {
-                    Ok(value) => Reply {
-                        ok: true,
-                        detail: Some(value),
-                        ..Default::default()
-                    },
+                    Ok(mut value) => {
+                        if let Some((_, device)) = bridge {
+                            value["bridge_device_id"] = serde_json::json!(device);
+                        }
+                        Reply {
+                            ok: true,
+                            detail: Some(value),
+                            ..Default::default()
+                        }
+                    }
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::EnrollmentRevoke {
+                account_id,
+                receiver_id,
+            } => {
+                let _change = self.changes.lock().unwrap();
+                let services = self.services.lock().unwrap();
+                let account = match account_id {
+                    Some(id) => id,
+                    None => {
+                        let Some(devices) = self.read_devices(&services.relay_env) else {
+                            return Reply::err("Could not verify enrolled receivers");
+                        };
+                        let mut accounts = devices
+                            .into_iter()
+                            .filter(|device| {
+                                device.receiver_id.as_deref() == Some(receiver_id.as_str())
+                            })
+                            .filter_map(|device| device.account_id);
+                        match (accounts.next(), accounts.next()) {
+                            (Some(id), None) => id,
+                            _ => return Reply::err("Specify an account ID for this receiver"),
+                        }
+                    }
+                };
+                match enrollment::revoke(
+                    &self.bins.colliesocket,
+                    &self.dirs.colliesocket_config(),
+                    &services.relay_env,
+                    &account,
+                    &receiver_id,
+                ) {
+                    Ok(value) => {
+                        *self.devices.lock().unwrap() = None;
+                        Reply {
+                            ok: true,
+                            detail: Some(value),
+                            ..Default::default()
+                        }
+                    }
                     Err(error) => Reply::err(error),
                 }
             }
@@ -842,11 +911,7 @@ impl Supervisor {
                 let session = serde_json::from_slice::<PairingSessionId>(&bytes).ok();
                 let _change = self.changes.lock().unwrap();
                 let services = self.services.lock().unwrap();
-                let before = enrollment::status(
-                    &self.bins.colliesocket,
-                    &self.dirs.colliesocket_config(),
-                    &services.relay_env,
-                );
+                let before = self.read_devices(&services.relay_env);
                 match pairing::submit(
                     &self.dirs,
                     &self.bins.colliesocket,
@@ -1041,13 +1106,13 @@ impl Supervisor {
         }
     }
 
-    fn create_pairing_transport(
-        self: &Arc<Self>,
-        host_label: String,
-        ttl_seconds: u16,
-        listen: Option<String>,
-        submit_url: Option<String>,
-    ) -> Reply {
+    fn create_pairing_transport(self: &Arc<Self>, req: Request) -> Reply {
+        let Request::PairingCreate {
+            listen, submit_url, ..
+        } = &req
+        else {
+            unreachable!();
+        };
         if submit_url
             .as_deref()
             .is_some_and(|url| !valid_submit_url(url))
@@ -1058,6 +1123,7 @@ impl Supervisor {
             Ok(listen) => listen,
             Err(_) => return Reply::err("invalid pairing listen address"),
         };
+        let submit_url = submit_url.clone();
         let _command = self.pairing_commands.lock().unwrap();
         if self.stop.load(Ordering::SeqCst) {
             return Reply::err("supervisor is stopping");
@@ -1065,12 +1131,7 @@ impl Supervisor {
         if let Some(session_id) = self.stop_pairing_http() {
             let _ = self.handle(Request::PairingCancel { session_id });
         }
-        let mut reply = self.handle(Request::PairingCreate {
-            host_label,
-            ttl_seconds,
-            listen: None,
-            submit_url: None,
-        });
+        let mut reply = self.handle(req);
         if let Some(detail) = reply.detail.as_mut() {
             let Some((id, expiry)) = detail["offer"]["session_id"]
                 .as_str()
@@ -1085,6 +1146,15 @@ impl Supervisor {
                     if let Some(run) = self.pairing_run.lock().unwrap().as_mut() {
                         run.listener = None;
                     }
+                    match pairing::transport_offer(detail, None) {
+                        Ok(value) => *detail = value,
+                        Err(error) => {
+                            if let Some(session_id) = self.stop_pairing_http() {
+                                let _ = self.handle(Request::PairingCancel { session_id });
+                            }
+                            return Reply::err(error);
+                        }
+                    }
                 }
             }
         }
@@ -1097,12 +1167,7 @@ impl Supervisor {
         let n = BufReader::new(&conn).take(16 * 1024).read_line(&mut line);
         let reply = match n {
             Ok(n) if n > 0 => match serde_json::from_str::<Request>(line.trim()) {
-                Ok(Request::PairingCreate {
-                    host_label,
-                    ttl_seconds,
-                    listen,
-                    submit_url,
-                }) => self.create_pairing_transport(host_label, ttl_seconds, listen, submit_url),
+                Ok(req @ Request::PairingCreate { .. }) => self.create_pairing_transport(req),
                 Ok(Request::PairingCancel { session_id }) => {
                     let _command = self.pairing_commands.lock().unwrap();
                     let reply = self.handle(Request::PairingCancel {

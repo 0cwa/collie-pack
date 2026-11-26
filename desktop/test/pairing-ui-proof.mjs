@@ -125,6 +125,7 @@ if (process.argv.includes('--server')) {
 }
 
 let browser;
+let browserExited;
 let websocket;
 let serverPort;
 let browserDiagnostics = '';
@@ -140,11 +141,12 @@ try {
     '--remote-debugging-port=0', `--user-data-dir=${profile}`,
     '--remote-allow-origins=*', ...process.argv.slice(3), 'about:blank'
   ], { stdio: ['ignore', 'ignore', 'pipe'] });
+  browserExited = new Promise(resolve => browser.once('exit', resolve));
   browser.stderr.setEncoding('utf8');
   browser.stderr.on('data', data => { browserDiagnostics = (browserDiagnostics + data).slice(-4000); });
   browser.on('error', error => { browserDiagnostics += `\n${error}`; });
   let cdpPort;
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 200; i++) {
     try {
       const activePort = (await readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0];
       cdpPort = Number(activePort);
@@ -308,13 +310,19 @@ try {
   for (const route of ['pairing_create', 'pairing_status', 'pairing_cancel', 'pairing_submit', 'enrollment_revoke']) assert.ok(apiCalls.includes(route), `${route} should be exercised`);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   console.log('Headless browser proof passed: primary and linked QR, countdown, offline upload, receiver list, declined and confirmed revocation, and active primary.');
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
 } finally {
   websocket?.close();
-  if (browser && browser.exitCode === null) {
+  if (browser?.pid && browser.exitCode === null && browser.signalCode === null) {
     browser.kill('SIGTERM');
-    await Promise.race([new Promise(resolve => browser.once('exit', resolve)), new Promise(resolve => setTimeout(resolve, 3000))]);
-    if (browser.exitCode === null) browser.kill('SIGKILL');
+    await Promise.race([browserExited, new Promise(resolve => setTimeout(resolve, 3000))]);
+    if (browser.exitCode === null && browser.signalCode === null) {
+      browser.kill('SIGKILL');
+      await browserExited;
+    }
   }
   await new Promise(resolve => server.close(resolve));
-  await rm(profile, { recursive: true, force: true });
+  await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }

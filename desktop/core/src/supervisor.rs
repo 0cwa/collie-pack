@@ -197,6 +197,31 @@ fn valid_submit_url(value: &str) -> bool {
     }
 }
 
+fn pairing_http_endpoint(
+    listen: Option<SocketAddr>,
+    submit_url: Option<&str>,
+    lan_ip: impl FnOnce() -> Option<Ipv4Addr>,
+) -> Option<(TcpListener, String)> {
+    let (bind, advertised_ip) = match listen {
+        Some(bind) if bind.ip().is_unspecified() && submit_url.is_none() => {
+            (bind, lan_ip()?.into())
+        }
+        Some(bind) => (bind, bind.ip()),
+        None if submit_url.is_none() => {
+            let bind = SocketAddr::from((lan_ip()?, 0));
+            (bind, bind.ip())
+        }
+        None => return None,
+    };
+    let listener = TcpListener::bind(bind).ok()?;
+    listener.set_nonblocking(true).ok()?;
+    let advertised = SocketAddr::new(advertised_ip, listener.local_addr().ok()?.port());
+    let url = submit_url
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("http://{advertised}/pairing/v1/submit"));
+    valid_submit_url(&url).then_some((listener, url))
+}
+
 fn http_reply(stream: &mut TcpStream, status: &str, body: &[u8]) {
     let _ = stream.set_nonblocking(false);
     let header = format!("HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n", body.len());
@@ -416,29 +441,8 @@ impl Supervisor {
         listen: Option<SocketAddr>,
         submit_url: Option<&str>,
     ) -> Option<String> {
-        let endpoint = || {
-            let bind = listen.unwrap_or_else(|| SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)));
-            let advertised_ip = if bind.ip().is_unspecified() {
-                local_lan_ip().map(|ip| ip.to_string())
-            } else {
-                Some(match bind.ip() {
-                    std::net::IpAddr::V4(ip) => ip.to_string(),
-                    std::net::IpAddr::V6(ip) => format!("[{ip}]"),
-                })
-            };
-            if submit_url.is_none() && advertised_ip.is_none() {
-                return None;
-            }
-            let listener = TcpListener::bind(bind).ok()?;
-            listener.set_nonblocking(true).ok()?;
-            let port = listener.local_addr().ok()?.port();
-            let url = submit_url.map(str::to_owned).or_else(|| {
-                advertised_ip.map(|ip| format!("http://{ip}:{port}/pairing/v1/submit"))
-            })?;
-            valid_submit_url(&url).then_some((listener, url))
-        };
-        let (listener, url) =
-            endpoint().map_or((None, None), |(listener, url)| (Some(listener), Some(url)));
+        let (listener, url) = pairing_http_endpoint(listen, submit_url, local_lan_ip)
+            .map_or((None, None), |(listener, url)| (Some(listener), Some(url)));
         *self.pairing_run.lock().unwrap() = Some(PairingRun {
             session_id: session_id.clone(),
             listener,
@@ -1123,6 +1127,9 @@ impl Supervisor {
             Ok(listen) => listen,
             Err(_) => return Reply::err("invalid pairing listen address"),
         };
+        if submit_url.is_some() && listen.is_none() {
+            return Reply::err("a custom pairing submit URL requires an explicit listen address");
+        }
         let submit_url = submit_url.clone();
         let _command = self.pairing_commands.lock().unwrap();
         if self.stop.load(Ordering::SeqCst) {
@@ -1433,5 +1440,25 @@ mod tests {
         ] {
             assert!(!valid_submit_url(url), "unexpectedly accepted {url}");
         }
+    }
+
+    #[test]
+    fn automatic_pairing_listens_on_the_selected_address_or_stays_offline() {
+        let selected = Ipv4Addr::new(127, 0, 0, 2);
+        let (listener, url) = pairing_http_endpoint(None, None, || Some(selected)).unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_eq!(addr.ip(), selected);
+        assert_eq!(url, format!("http://{addr}/pairing/v1/submit"));
+        assert!(pairing_http_endpoint(None, None, || None).is_none());
+    }
+
+    #[test]
+    fn custom_pairing_url_requires_a_backend_and_is_advertised_verbatim() {
+        let url = "https://pair.example.org:8443/pairing/v1/submit";
+        assert!(pairing_http_endpoint(None, Some(url), || None).is_none());
+        let bind = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        let (listener, advertised) = pairing_http_endpoint(Some(bind), Some(url), || None).unwrap();
+        assert_eq!(listener.local_addr().unwrap().ip(), bind.ip());
+        assert_eq!(advertised, url);
     }
 }

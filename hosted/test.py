@@ -6,6 +6,7 @@ import json
 import os
 import re
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,12 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert run(*install).returncode == 0
     assert run(*install).returncode != 0
     data = home / '.local/share/collie-pack-host'
+    backup = data.with_name('collie-pack-barkup')
+    units = home / '.config/systemd/user'
+    assert not backup.exists()
+    assert not (units / 'collie-pack-barkup.service').exists()
+    assert run('barkup', 'status').returncode != 0
+    assert run('barkup', 'pair').returncode != 0
     assert (data.stat().st_mode & 0o777) == 0o700
     assert (data / 'config.toml').stat().st_mode & 0o777 == 0o600
     config = (data / 'config.toml').read_text()
@@ -128,6 +135,50 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
+    barkup_install = ('barkup', 'install', '--binary', str(fake))
+    barkup_unit = units / 'collie-pack-barkup.service'
+    # A failure publishing the unit must leave the archive and auth state
+    # available for a retry, without rewriting the push installation.
+    barkup_unit.mkdir()
+    assert run(*barkup_install).returncode != 0
+    (backup / 'data/archive').write_bytes(b'synthetic archive')
+    (backup / 'state/device-hashes').write_bytes(b'synthetic device state')
+    barkup_unit.rmdir()
+    installed = run(*barkup_install)
+    assert installed.returncode == 0, installed.stderr
+    assert (backup / 'data/archive').read_bytes() == b'synthetic archive'
+    assert (backup / 'state/device-hashes').read_bytes() == b'synthetic device state'
+    original_unit = barkup_unit.read_text()
+    command = next(line.removeprefix('ExecStart=') for line in original_unit.splitlines()
+                   if line.startswith('ExecStart='))
+    original_binary = Path(shlex.split(command)[0])
+    assert original_binary.stat().st_mode & 0o777 == 0o700
+    assert barkup_unit.stat().st_mode & 0o777 == 0o600
+    assert all(path.stat().st_mode & 0o777 == 0o700 for path in (backup, backup / 'data', backup / 'state'))
+    assert not list((backup / 'bin').glob('.collie-barkup-*'))
+    assert not list(units.glob('.collie-pack-barkup.service.*'))
+    replacement = root / 'replacement'
+    replacement.write_bytes(fake.read_bytes() + b'# replacement\n')
+    replacement.chmod(0o700)
+    replace = os.replace
+
+    def fail_unit_publish(source, target):
+        if target == barkup_unit:
+            raise OSError('fixture blocked unit publication')
+        replace(source, target)
+
+    with patch.object(module, 'BARKUP', backup), patch.object(module, 'UNITS', units), \
+            patch.object(module.os, 'replace', side_effect=fail_unit_publish):
+        try:
+            module.barkup_install(SimpleNamespace(binary=str(replacement)))
+            raise AssertionError('install continued after failing to publish the unit')
+        except OSError as error:
+            assert str(error) == 'fixture blocked unit publication'
+    assert barkup_unit.read_text() == original_unit
+    assert original_binary.read_bytes() == fake.read_bytes()
+    assert (units / 'collie-pack-provider.service').read_text() == provider_unit
+    assert (units / 'collie-pack-socket.service').read_text() == unit
+    assert (data / 'config.toml').read_text() == config
     enrollment.write_bytes(b'x' * 8193)
     assert run('import', str(enrollment)).returncode != 0
     for bad in ('https://user@push.example.org', 'https://push.example.org/path', 'http://push.example.org', 'https://push.example.org?'):

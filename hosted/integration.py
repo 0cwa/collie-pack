@@ -2,18 +2,24 @@
 """Run real pinned sidecars and a disposable TLS proxy with synthetic data.
 
 Run under agent-heavy, with PACK_TEST_SCRATCH, PACK_PROVIDER, PACK_SOCKET and
-PACK_FIXTURE set to absolute paths. No phone or real Signal account is used.
+PACK_FIXTURE set to absolute paths. Set PACK_BARKUP to the pinned binary to
+include Barkup. No phone or real Signal account is used.
 """
 import base64
+from concurrent.futures import ThreadPoolExecutor
+import configparser
 import contextlib
+from datetime import datetime, timezone
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import ssl
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -25,6 +31,7 @@ SCRATCH = Path(os.environ['PACK_TEST_SCRATCH'])
 PROVIDER = os.environ['PACK_PROVIDER']
 SENDER = os.environ['PACK_SOCKET']
 FIXTURE = Path(os.environ['PACK_FIXTURE'])
+BARKUP = os.environ.get('PACK_BARKUP')
 
 
 def wait_port(port):
@@ -64,12 +71,184 @@ class Proxy(BaseHTTPRequestHandler):
     do_POST = forward
 
 
+def barkup_proof(root, env, provider, provider_token, push_ready):
+    bind = '127.0.0.1:18082'
+    unit = Path(env['HOME']) / '.config/systemd/user/collie-pack-barkup.service'
+    backup = Path(env['HOME']) / '.local/share/collie-pack-barkup'
+    assert not unit.exists() and not backup.exists()
+    with socket.socket() as probe:
+        probe.bind(('127.0.0.1', 18082))
+
+    # Model the user manager: launch the generated ExecStart and expose its
+    # MainPID. The proof never changes the host's real user units.
+    fake_bin = root / 'barkup-fixture-bin'
+    fake_bin.mkdir()
+    systemctl = fake_bin / 'systemctl'
+    systemctl.write_text(
+        '#!/bin/sh\n'
+        'test "$*" = "--user show --property=MainPID --value collie-pack-barkup.service" || exit 2\n'
+        'printf "%s\\n" "$PACK_TEST_MAINPID"\n'
+    )
+    systemctl.chmod(0o700)
+    inherited = 'synthetic-inherited-bearer'
+    env = dict(env, PATH=f'{fake_bin}:{env["PATH"]}', PACK_TEST_MAINPID='0',
+               BARKUP_TOKEN=inherited, BARKUP_TOKEN_FILE=str(root / 'missing-token'),
+               BARKUP_BIND='0.0.0.0:18083', BARKUP_DATA=str(root / 'wrong-data'),
+               BARKUP_STATE_DIR=str(root / 'wrong-state'))
+
+    def command(*args):
+        return subprocess.run([str(HERE / 'pack-host'), 'barkup', *args], env=env,
+                              capture_output=True, check=False)
+
+    def request(method, path, *, body=None, token=None):
+        headers = {'Authorization': f'Bearer {token}'} if token else {}
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+            headers['Content-Type'] = 'application/json'
+        connection = http.client.HTTPConnection('127.0.0.1', 18082, timeout=3)
+        try:
+            connection.request(method, path, body=body, headers=headers)
+            response = connection.getresponse()
+            return response.status, response.read()
+        finally:
+            connection.close()
+
+    def install(binary=BARKUP):
+        result = command('install', '--binary', str(binary))
+        assert result.returncode == 0, result.stderr
+
+    assert command('pair').returncode != 0
+    install()
+    assert command('pair').returncode != 0
+    assert not (backup / 'state/.devices.json').exists()
+    log = root / 'barkup.log'
+
+    class WrongHealth(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"ready":true}')
+
+        def log_message(self, *args):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 18082), WrongHealth) as wrong:
+        thread = threading.Thread(target=wrong.serve_forever)
+        thread.start()
+        try:
+            env['PACK_TEST_MAINPID'] = str(provider.pid)
+            assert request('GET', '/health')[0] == 200
+            assert command('status').returncode != 0
+            assert command('pair').returncode != 0
+        finally:
+            wrong.shutdown()
+            thread.join()
+            env['PACK_TEST_MAINPID'] = '0'
+
+    @contextlib.contextmanager
+    def service():
+        config = configparser.ConfigParser(interpolation=None, strict=False)
+        config.read(unit)
+        service_env = dict(env)
+        # ConfigParser keeps only the last repeated Environment entry.
+        for line in unit.read_text().splitlines():
+            if line.startswith('Environment='):
+                key, value = line.removeprefix('Environment=').split('=', 1)
+                service_env[key] = value
+        for name in config['Service']['UnsetEnvironment'].split():
+            service_env.pop(name, None)
+        with log.open('ab') as output:
+            process = subprocess.Popen(shlex.split(config['Service']['ExecStart']), env=service_env,
+                                       umask=int(config['Service']['UMask'], 8),
+                                       stdout=output, stderr=output)
+            env['PACK_TEST_MAINPID'] = str(process.pid)
+            try:
+                wait_port(18082)
+                assert process.poll() is None
+                assert command('status').stdout == f'Barkup ready at http://{bind}\n'.encode()
+                yield
+            finally:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                    raise
+                finally:
+                    env['PACK_TEST_MAINPID'] = '0'
+
+    snapshot = '/v1/snapshots/2026-01-02-03-04-05'
+    members = {'metadata': b'\x00synthetic metadata', 'main': b'\x01synthetic archive', 'files': b''}
+    with service():
+        assert request('GET', '/health') == (200, b'{"ready":true}')
+        listeners = []
+        for table in ('tcp', 'tcp6'):
+            for line in Path(f'/proc/net/{table}').read_text().splitlines()[1:]:
+                fields = line.split()
+                if fields[3] == '0A' and int(fields[1].split(':')[1], 16) in (18082, 18083):
+                    listeners.append(fields[1])
+        host, port = bind.split(':')
+        ipv4 = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+        assert listeners == [f'{ipv4:08X}:{int(port):04X}']
+        assert request('GET', '/v1/snapshots')[0] == 401
+        for token in (provider_token, inherited, 'wrong-token'):
+            assert request('GET', '/v1/snapshots', token=token)[0] == 403
+        result = command('pair')
+        assert result.returncode == 0, result.stderr
+        offer = json.loads(result.stdout)
+        assert set(offer) == {'collie_barkup_pairing', 'url', 'token', 'expires_at'}
+        assert offer['collie_barkup_pairing'] == 1 and offer['url'] == 'http://' + bind
+        expires = datetime.fromisoformat(offer['expires_at'])
+        assert 580 < (expires - datetime.now(timezone.utc)).total_seconds() <= 600
+        redeem = {'token': offer['token'], 'label': 'Hosted integration fixture'}
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            attempts = list(executor.map(lambda _: request('POST', '/v1/pair/redeem', body=redeem), range(2)))
+        assert sorted(code for code, _ in attempts) == [200, 403]
+        device_token = json.loads(next(body for code, body in attempts if code == 200))['token']
+        assert request('GET', '/v1/snapshots', token=offer['token'])[0] == 403
+        assert request('POST', snapshot, token=device_token)[0] == 201
+        for member, value in members.items():
+            assert request('PUT', f'{snapshot}/{member}', body=value, token=device_token)[0] == 204
+        assert request('POST', f'{snapshot}/finalize', token=device_token)[0] == 201
+        # Until a restart, pair with the serving executable even after an
+        # upgrade has selected a different release for the next start.
+        replacement = root / 'replacement-barkup'
+        replacement.write_text('#!/bin/sh\nexit 88\n')
+        replacement.chmod(0o700)
+        install(replacement)
+        assert command('pair').returncode == 0
+        install()
+        assert push_ready()
+
+    def restore():
+        for member, value in members.items():
+            assert request('GET', f'{snapshot}/{member}', token=device_token) == (200, value)
+
+    with service():
+        restore()
+    # A disabled unit may remain on disk. No process means no new offers.
+    assert unit.is_file() and command('pair').returncode != 0
+    assert push_ready()
+    with service():
+        restore()
+        assert push_ready()
+    auth = backup / 'state/.devices.json'
+    assert auth.stat().st_mode & 0o777 == 0o600
+    for token in (offer['token'], device_token, provider_token, inherited):
+        assert all(token.encode() not in path.read_bytes() for path in (auth, log, unit))
+    assert not (root / 'wrong-data').exists() and not (root / 'wrong-state').exists()
+    print('Barkup opt-in, loopback readiness, device-only auth, one-use pairing, restart, disable and byte-for-byte restore passed alongside push.')
+
+
 def main():
     SCRATCH.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=SCRATCH) as temp:
         root = Path(temp)
+        actual_home = root / 'actual-home'
+        actual_home.mkdir()
         home = root / 'home'
-        home.mkdir()
+        home.symlink_to(actual_home, target_is_directory=True)
         env = dict(os.environ, HOME=str(home))
         cert, key = root / 'cert.pem', root / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1',
@@ -243,6 +422,9 @@ def main():
             assert not request('/synthetic-topic/json?poll=1', token=token).strip()
             assert sender.poll() is None
             print('Supplied sender encrypted wake through TLS and provider, byte-for-byte polling, sender readiness and restart loss passed; synthetic data only, no phone delivery.')
+            if BARKUP:
+                barkup_proof(root, env, provider, token,
+                             lambda: sender.poll() is None and json.loads(request('/v1/health'))['healthy'])
         finally:
             for proc in (sender, provider):
                 if proc is not None and proc.poll() is None:

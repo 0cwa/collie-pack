@@ -261,6 +261,48 @@ follow the pinned epoch, fresh-key and retained-sequence rules rather than
 silently resetting them. Coordinate any phone changes with its owner. These
 contracts do not establish that cancellation retracts bytes already sent.
 
+## Optional Collie Barkup
+
+Barkup stores encrypted V2 backups for clients on the server itself. Build the
+exact Barkup pin alongside or after the push binaries. The Barkup build uses
+the same build-cache and output arguments as the push build.
+
+```sh
+./hosted/build-sidecars.sh --barkup /path/to/collie-barkup \
+  /private/build-cache /private/output
+./hosted/pack-host barkup install --binary /private/output/collie-barkup
+systemctl --user daemon-reload
+systemctl --user enable --now collie-pack-barkup.service
+./hosted/pack-host barkup status
+```
+
+The installer expects the executable built from
+[`c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2`](https://github.com/0cwa/collie-barkup/tree/c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2).
+Keep TCP port `18082` free on IPv4 loopback before starting. Barkup listens at
+`http://127.0.0.1:18082`. The Whistle proxy and tunnel should continue to target
+the push provider only. Remote backup access requires a separate, deliberately
+configured trusted TLS route.
+
+Run `./hosted/pack-host barkup pair` from a private session once Barkup is
+ready. The command prints a backup/v1 JSON offer with a loopback URL and a
+single-use token valid for ten minutes. Keep the offer private and give it
+only to a client on this server for redemption. The client receives its own
+bearer credential after redemption. Barkup requires a paired device for
+backup and restore. It uses the hashed credentials in its own state directory.
+See the [pinned backup/v1 contract](https://github.com/0cwa/collie-barkup/blob/c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2/docs/SPEC.md)
+for the redemption exchange.
+
+Archives live under `~/.local/share/collie-pack-barkup/data` and pairing state
+under `~/.local/share/collie-pack-barkup/state`. To disable Barkup and retain both
+directories, run `systemctl --user disable --now collie-pack-barkup.service`.
+Run the enable command again to resume. For upgrades, keep a protected copy of
+both directories while Barkup is stopped. Re-run `barkup install` with the new
+pinned binary, run `systemctl --user daemon-reload`, then restart the Barkup
+unit if it was enabled. Re-running `barkup install` after a partial install
+refreshes the binary and managed unit while retaining both directories. Keep
+local unit settings in a systemd drop-in. The pinned service defaults to a
+100 GiB storage limit and retains two finalized snapshots.
+
 ## Recovery, upgrade and uninstall
 
 Check both user services and both readiness responses:
@@ -394,6 +436,13 @@ unchanged. A preexisting missing-flag import replays its old receipt after
 policy activation, but a later send is blocked before the proxy. These checks
 do not establish the behavior of other proxies, providers, authenticated
 Signal updates or actual phone delivery.
+
+Set `PACK_BARKUP=/private/output/collie-barkup` in the same test to also
+exercise the optional backup service. Leave loopback ports 18082 and 18083
+free. The fixture starts the generated Barkup unit's command and models the
+user manager in its temporary home. It checks that the provider and sender
+remain active during Barkup setup, restart and shutdown, and restores a
+synthetic snapshot after disabling and re-enabling Barkup.
 
 ### Fake-Signal endpoint-update proof
 

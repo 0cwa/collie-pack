@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Install and manage Pack's unprivileged hosted sidecars."""
 import argparse
+from contextlib import suppress
+import hashlib
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 import re
 import secrets
 from pathlib import Path
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -16,6 +20,9 @@ from urllib.parse import urlsplit
 HOME = Path.home()
 DATA = HOME / '.local/share/collie-pack-host'
 UNITS = HOME / '.config/systemd/user'
+BARKUP = HOME / '.local/share/collie-pack-barkup'
+BARKUP_UNIT = 'collie-pack-barkup.service'
+BARKUP_BIND = '127.0.0.1:18082'
 
 
 def origin(value):
@@ -51,11 +58,15 @@ def write_new(path, text, mode=0o600):
         f.write(text)
 
 
+def check_unit_path(path=HOME):
+    # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
+    if any(c.isspace() or c in "%$\"\\'" or ord(c) < 32 for c in str(path)):
+        raise ValueError('Home directory contains characters unsupported by these unit files')
+
+
 def install(args):
     url = origin(args.origin)
-    # systemd unit paths are deliberately constrained rather than interpreted as unit syntax.
-    if any(c.isspace() or c in "%$\"\\'" or ord(c) < 32 for c in str(HOME)):
-        raise ValueError('Home directory contains characters unsupported by these unit files')
+    check_unit_path()
     if DATA.exists() or any((UNITS / n).exists() for n in ('collie-pack-provider.service', 'collie-pack-socket.service')):
         raise ValueError('Installation already exists; see upgrade instructions')
     for source in (args.provider, args.socket):
@@ -88,6 +99,110 @@ def install(args):
     write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\n' + auth + 'ExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
     write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
+
+
+def replace_file(path, content, mode):
+    # Keep the old file intact if staging is interrupted.
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix='.' + path.name + '.')
+    try:
+        with os.fdopen(fd, 'wb') as staged:
+            staged.write(content)
+            os.fchmod(staged.fileno(), mode)
+            staged.flush()
+            os.fsync(staged.fileno())
+        os.replace(name, path)
+    finally:
+        Path(name).unlink(missing_ok=True)
+
+
+def barkup_install(args):
+    check_unit_path()
+    # Barkup opens storage component by component without following links.
+    # Some Linux distributions link /home to the actual home filesystem.
+    service_root = BARKUP.resolve()
+    check_unit_path(service_root)
+    binary = Path(args.binary)
+    if not binary.is_file() or not os.access(binary, os.X_OK):
+        raise ValueError('Barkup must be an executable file')
+    for directory in (BARKUP, BARKUP / 'data', BARKUP / 'state', BARKUP / 'bin'):
+        if directory.is_symlink():
+            raise ValueError('Barkup storage directories must not be symbolic links')
+        private_dir(directory)
+    UNITS.mkdir(mode=0o700, parents=True, exist_ok=True)
+    content = binary.read_bytes()
+    digest = hashlib.sha256(content).hexdigest()
+    # An interrupted upgrade leaves the prior unit pointing at its prior binary.
+    executable = service_root / 'bin' / ('collie-barkup-' + digest)
+    replace_file(executable, content, 0o700)
+    unit = (
+        '[Unit]\nDescription=Collie Pack encrypted backup service\n'
+        '\n[Service]\nType=exec\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+        f'Environment=BARKUP_BIND={BARKUP_BIND}\n'
+        f'Environment=BARKUP_DATA={service_root / "data"}\n'
+        f'Environment=BARKUP_STATE_DIR={service_root / "state"}\n'
+        'UnsetEnvironment=BARKUP_TOKEN BARKUP_TOKEN_FILE\n'
+        f'ExecStart={executable} serve\n'
+        '\n[Install]\nWantedBy=default.target\n'
+    )
+    replace_file(UNITS / BARKUP_UNIT, unit.encode(), 0o600)
+    print('Barkup installed. Reload and start its user service as described in hosted/README.md.')
+
+
+def barkup_ready():
+    if not (UNITS / BARKUP_UNIT).is_file():
+        raise ValueError('Barkup is not installed')
+    host, port = BARKUP_BIND.split(':')
+    process = subprocess.run(['systemctl', '--user', 'show', '--property=MainPID',
+                              '--value', BARKUP_UNIT], capture_output=True, text=True)
+    pid = process.stdout.strip()
+    if process.returncode or not pid.isascii() or not pid.isdecimal() or pid == '0':
+        raise ValueError('Barkup user service is not running')
+    # Require the service's own IPv4 listener before trusting its HTTP health.
+    # An unrelated process can already be occupying this fixed port.
+    sockets = set()
+    with suppress(FileNotFoundError):
+        for fd in (Path('/proc') / pid / 'fd').iterdir():
+            with suppress(FileNotFoundError):
+                sockets.add(os.readlink(fd))
+    encoded_host = int.from_bytes(socket.inet_aton(host), sys.byteorder)
+    address = f'{encoded_host:08X}:{int(port):04X}'
+    with Path('/proc/net/tcp').open() as listeners:
+        next(listeners)
+        for line in listeners:
+            fields = line.split()
+            if fields[1] == address and fields[3] == '0A' and f'socket:[{fields[9]}]' in sockets:
+                break
+        else:
+            raise ValueError('Barkup is not listening on ' + BARKUP_BIND)
+    connection = HTTPConnection(host, port, timeout=2)
+    try:
+        connection.request('GET', '/health')
+        response = connection.getresponse()
+        if response.status == 200 and response.read(64) == b'{"ready":true}':
+            return pid
+    except (OSError, HTTPException):
+        pass
+    finally:
+        connection.close()
+    raise ValueError('Barkup health check failed')
+
+
+def barkup_status(_args):
+    barkup_ready()
+    print('Barkup ready at http://' + BARKUP_BIND)
+
+
+def barkup_pair(_args):
+    pid = barkup_ready()
+    service_root = BARKUP.resolve()
+    env = {key: value for key, value in os.environ.items() if not key.startswith('BARKUP_')}
+    env.update(BARKUP_DATA=str(service_root / 'data'), BARKUP_STATE_DIR=str(service_root / 'state'))
+    # On-disk unit updates take effect when the service restarts. Run the
+    # serving release's CLI so both processes use the same auth-state format.
+    result = subprocess.run([f'/proc/{pid}/exe', 'pair', 'create',
+                             '--url', 'http://' + BARKUP_BIND], env=env)
+    if result.returncode:
+        raise ValueError('Barkup pairing offer could not be created')
 
 
 def read_enrollment(path):
@@ -146,6 +261,13 @@ def main():
     p = sub.add_parser('import')
     p.add_argument('file', help='private enrollment file copied to this server')
     p.set_defaults(run=import_enrollment)
+    p = sub.add_parser('barkup', help='manage the optional loopback backup sidecar')
+    barkup = p.add_subparsers(dest='barkup_command', required=True)
+    p = barkup.add_parser('install', help='install or refresh the Barkup binary and user unit')
+    p.add_argument('--binary', required=True, help='path to the pinned Barkup binary')
+    p.set_defaults(run=barkup_install)
+    barkup.add_parser('status', help='check local Barkup readiness').set_defaults(run=barkup_status)
+    barkup.add_parser('pair', help='print a private ten-minute single-use offer').set_defaults(run=barkup_pair)
     args = parser.parse_args()
     os.umask(0o077)
     try:

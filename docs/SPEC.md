@@ -222,6 +222,10 @@ sidecars as unprivileged user services. This route needs persistent services,
 DNS, TLS and proxy administration; it requires no phone VPN, Docker, root for
 the application install or always-on local computer.
 
+The hosted installer also offers [Collie Barkup](../hosted/README.md#optional-collie-barkup)
+as a separate user service with private persistent storage and loopback
+backup/v1 pairing.
+
 Local TLS and fake-Signal evidence is recorded in
 [Pack PR #20](https://github.com/0cwa/collie-pack/pull/20). Phone delivery through
 the hosted route remains unproven.

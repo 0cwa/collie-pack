@@ -40,6 +40,27 @@ services:
     expose: ["8080"]
     networks: [pack]
 
+  barkup:
+    image: localhost/collie-pack-barkup:c962bb08f352
+    pull_policy: never
+    profiles: [barkup]
+    build:
+      context: ./barkup-source-c962bb08f352
+      dockerfile: Containerfile
+    restart: unless-stopped
+    environment:
+      BARKUP_TOKEN: ${BARKUP_TOKEN:-}
+    ports:
+      - "127.0.0.1:18082:8082"
+    volumes:
+      - barkup-data:/data
+    healthcheck:
+      test: ["CMD", "/collie-barkup", "healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+
   cloudflare:
     image: cloudflare/cloudflared:2026.10.7
     profiles: [cloudflare]
@@ -132,6 +153,7 @@ volumes:
   colliesocket-data:
   caddy-data:
   tailscale-data:
+  barkup-data:
 
 networks:
   pack:

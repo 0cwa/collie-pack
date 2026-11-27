@@ -56,6 +56,40 @@ The container exposes no ports. `/readyz` is bound internally for its health che
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
 
+## Optional Collie Barkup
+
+Set a long random `BARKUP_TOKEN` in the mode-0600 `.env` file. Barkup rejects
+missing or invalid tokens at startup. From `compose/`, archive the exact commit
+from a local [Collie Barkup checkout](https://github.com/0cwa/collie-barkup) and
+build the image with its upstream Containerfile:
+
+```sh
+(
+  set -eu
+  pin=c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2
+  src=barkup-source-c962bb08f352
+  mkdir -m 700 "$src"
+  git -C /path/to/collie-barkup archive "$pin" -o "$PWD/$src/source.tar"
+  tar -xf "$src/source.tar" -C "$src"
+  rm "$src/source.tar"
+)
+podman compose -f compose.yml --env-file .env --profile barkup up -d --build
+podman compose -f compose.yml --env-file .env --profile barkup ps
+```
+
+Local clients use `http://127.0.0.1:18082`. Barkup is on a separate network
+from Whistle's public routes. Use a separate secure transport for remote access.
+For local testing, create a 10-minute, single-use pairing offer:
+
+```sh
+podman compose -f compose.yml --env-file .env --profile barkup exec -T barkup \
+  /collie-barkup pair create --url http://127.0.0.1:18082
+```
+
+Keep the pairing offer private. The `barkup-data` volume mounts at `/data` and
+holds `SignalBackups/`, unfinished uploads and device credentials. Back up the
+stopped volume as a unit. `compose down -v` deletes it.
+
 ## Single-use QR pairing (primary)
 
 Configure ntfy on the phone first. Create a fresh offer inside the running

@@ -69,6 +69,9 @@ Rules:
 - The headless administration UI serves HTTP on loopback only. Remote access
   goes through a local TLS reverse proxy or secure tunnel and still requires the
   web session token.
+- The optional [Collie Barkup profile](../compose/README.md#optional-collie-barkup)
+  serves encrypted V2 backups on loopback and stores backup data and device
+  state in its own volume. It uses a separate network from Whistle's routes.
 
 ## Provider
 

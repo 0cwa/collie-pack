@@ -46,7 +46,9 @@ when the receiver ID identifies a single enrollment for revocation.
 
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
-Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. Binding to another address requires `--allow-non-loopback`, and the API remains authenticated; use a trusted TLS proxy for non-loopback access because the built-in server uses HTTP. The browser transport hides KDE and Start-at-login controls while shared hosting, route, enrollment and device controls use the same supervisor.
+Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. The browser transport hides KDE and Start-at-login controls while shared hosting, route, enrollment and device controls use the same supervisor.
+
+The built-in HTTP server listens only on loopback. Use `--listen` to change the local port or bind to IPv6 loopback, for example `--listen '[::1]:18090'`. For remote access, use a trusted TLS reverse proxy on the same machine or a secure tunnel to the loopback address. The session token is still required. Remove `--allow-non-loopback` from older commands and point `--listen` at loopback.
 
 ## Push Server & Public Access
 

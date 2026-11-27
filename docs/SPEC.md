@@ -66,6 +66,9 @@ Rules:
   AMD64, with outbound-only CollieSocket, optional Collie Whistle or ntfy, and
   optional exposure profiles. The normal desktop install keeps its native and
   Flatpak paths.
+- The headless administration UI serves HTTP on loopback only. Remote access
+  goes through a local TLS reverse proxy or secure tunnel and still requires the
+  web session token.
 
 ## Provider
 

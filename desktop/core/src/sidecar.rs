@@ -15,6 +15,7 @@ pub struct Spec {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
+    pub clear_env: bool,
     /// stdout and stderr are appended here.
     pub log: PathBuf,
     /// Wait before the first restart; doubles while the child keeps dying quickly, up to `max_backoff`.
@@ -125,6 +126,9 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .append(true)
         .open(&spec.log)?;
     let mut cmd = Command::new(&spec.program);
+    if spec.clear_env {
+        cmd.env_clear();
+    }
     cmd.args(&spec.args)
         // A provider gets a subscriber token only from its explicit sidecar configuration.
         .env_remove("WHISTLE_TOKEN")
@@ -264,6 +268,7 @@ mod tests {
             program: "/bin/sh".into(),
             args: vec!["-c".into(), script.into()],
             envs: vec![("SIDECAR_TEST".into(), "yes".into())],
+            clear_env: false,
             log: dir.join("log"),
             backoff: Duration::from_millis(100),
             max_backoff: Duration::from_millis(400),

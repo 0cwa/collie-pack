@@ -7,6 +7,8 @@ pub const APP_ID: &str = "dev.collie.Pack";
 pub const WHISTLE_PORT: u16 = 18080;
 /// The public Collie Whistle, the only one a tunnel exposes: subscribing to it needs a token.
 pub const PUBLIC_WHISTLE_PORT: u16 = 18081;
+/// Collie Barkup is available only to clients on this computer.
+pub const BARKUP_PORT: u16 = 18082;
 /// CollieSocket's webserver is off. Only its loopback readiness probe is available.
 pub const COLLIESOCKET_PORT: u16 = 18020;
 pub const COLLIESOCKET_READY_PORT: u16 = 18021;
@@ -116,11 +118,12 @@ impl Dirs {
     }
 }
 
-/// The two sidecar programs.
+/// Sidecar programs and runtime tools.
 #[derive(Clone, Debug)]
 pub struct Bins {
     pub whistle: PathBuf,
     pub colliesocket: PathBuf,
+    pub barkup: PathBuf,
     /// Bundled with Pack, for Cloudflare Tunnel.
     pub cloudflared: PathBuf,
     /// From the runtime (found on `PATH`).
@@ -143,6 +146,7 @@ impl Bins {
         Bins {
             whistle: dir.join("collie-whistle"),
             colliesocket: dir.join("colliesocket"),
+            barkup: dir.join("collie-barkup"),
             cloudflared: dir.join("cloudflared"),
             ..Bins::runtime_tools()
         }
@@ -153,6 +157,7 @@ impl Bins {
         Bins {
             whistle: PathBuf::new(),
             colliesocket: PathBuf::new(),
+            barkup: PathBuf::new(),
             cloudflared: PathBuf::new(),
             ssh: "ssh".into(),
             ssh_keygen: "ssh-keygen".into(),

@@ -153,6 +153,11 @@ which adds a token-guarded provider on `127.0.0.1:18081` behind tuns.sh,
 Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address. Live tunnel and
 phone acceptance remain unproven. Independent sidecars do not require an
 embeddable CollieSocket API.
+Overview offers Collie Barkup as a desktop sidecar, off by default and bound
+to `127.0.0.1:18082`. Pack shows the path to its private backup folder and keeps
+archive data and pairing state under separate directories in its own data
+area. Disabling the sidecar stops the listener and retains those files. The
+ten-minute, single-use backup/v1 offer is for clients on this computer.
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
 ## Current priorities

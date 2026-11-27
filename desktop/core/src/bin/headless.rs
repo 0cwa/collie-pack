@@ -1252,6 +1252,7 @@ mod tests {
             devices_verified: true,
             phone_provider: PhoneProvider::NoActiveDevice,
             remote: None,
+            barkup: None,
         }
     }
 

@@ -59,6 +59,10 @@ pub enum Request {
     SetLocalProvider {
         enabled: bool,
     },
+    SetBarkup {
+        enabled: bool,
+    },
+    BarkupPairCreate,
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
     /// Stop the sidecars and exit.
@@ -99,6 +103,26 @@ pub struct Status {
     /// The public route, when one is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote: Option<RemoteStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barkup: Option<BarkupStatus>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct BarkupStatus {
+    pub enabled: bool,
+    pub available: bool,
+    pub data_dir: std::path::PathBuf,
+    pub service: Option<SidecarStatus>,
+}
+
+/// The pinned backup/v1 bootstrap. This value is only returned on an explicit pairing request.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BarkupOffer {
+    pub collie_barkup_pairing: u8,
+    pub url: String,
+    pub token: String,
+    pub expires_at: String,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

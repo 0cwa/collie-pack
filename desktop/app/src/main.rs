@@ -206,6 +206,44 @@ fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, S
 }
 
 #[tauri::command]
+async fn set_barkup(app: tauri::State<'_, App>, enabled: bool) -> Result<Status, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(
+            &dirs,
+            &Request::SetBarkup { enabled },
+            Duration::from_secs(20),
+        )?;
+        reply.status.ok_or_else(|| {
+            reply
+                .error
+                .unwrap_or_else(|| "The supervisor did not answer".into())
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn barkup_pair_create(
+    app: tauri::State<'_, App>,
+) -> Result<pack_core::proto::BarkupOffer, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(&dirs, &Request::BarkupPairCreate, Duration::from_secs(20))?;
+        let detail = reply.detail.ok_or_else(|| {
+            reply
+                .error
+                .unwrap_or_else(|| "The supervisor did not return a pairing offer".into())
+        })?;
+        serde_json::from_value(detail)
+            .map_err(|_| "The supervisor returned an invalid pairing offer".into())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn check_route(app: tauri::State<App>) -> Result<Check, String> {
     let reply = client::request(&app.dirs, &Request::CheckRoute, Duration::from_secs(40))?;
     match (reply.ok, reply.detail) {
@@ -472,6 +510,8 @@ fn window() {
             clear_route,
             set_relay,
             set_local_provider,
+            set_barkup,
+            barkup_pair_create,
             check_route,
             tuns_ssh_key,
             phone_login,

@@ -73,6 +73,7 @@ function showView(focus) {
     else link.removeAttribute('aria-current');
   }
   if (view !== 'remote') hidePassword();
+  if (view !== 'hosting') clearBarkupOffer();
   if (focus) $(view + '-title').focus();
 }
 window.addEventListener('hashchange', () => showView(true));
@@ -224,12 +225,96 @@ function showHosting(st) {
   $('background-state').textContent = !desktopTransport && !webToken
     ? 'Enter the session token to manage background services.'
     : st ? 'Hosting continues when you close this window.' : 'Background services are stopped.';
+  if (desktopTransport) showBarkup(st);
   showDevices(st);
   showRemote(remote, !!st);
   showEnrollmentSetup(st);
   updatePairingControls();
   updateKupControls();
 }
+
+let barkupPairing = false;
+let barkupExpiry = 0;
+let barkupPid;
+let barkupRequest = 0;
+
+function clearBarkupOffer() {
+  barkupRequest++;
+  barkupExpiry = 0;
+  $('barkup-payload').value = '';
+  $('barkup-offer').hidden = true;
+}
+
+function showBarkup(st) {
+  const barkup = st?.barkup;
+  const ready = barkup?.service?.responding === true;
+  const [label, style] = !st ? ['Start background services to manage Barkup.', '']
+    : !barkup ? ['Restart background services to manage Barkup.', '']
+    : !barkup.enabled ? ['Off', '']
+    : ready ? ['Ready on this computer', 'ok']
+    : !barkup.service ? ['Could not start', 'bad']
+    : sidecarText(barkup.service);
+  say($('barkup-status'), ...(!barkup || barkup.available ? [label, style] : ['Barkup executable is unavailable.', 'bad']));
+  $('barkup-location').hidden = !barkup;
+  $('barkup-path').textContent = barkup?.data_dir || '';
+  $('barkup-toggle').textContent = barkup?.enabled ? 'Disable Barkup' : 'Enable Barkup';
+  $('barkup-toggle').disabled = hostingBusy || barkupPairing || !(barkup?.enabled || barkup?.available);
+  $('barkup-pair').hidden = !barkup?.enabled;
+  if (!ready || (barkupPid !== undefined && barkupPid !== barkup?.service?.pid)) clearBarkupOffer();
+  barkupPid = barkup?.service?.pid;
+  $('barkup-pair').disabled = hostingBusy || barkupPairing || !ready || barkupExpiry > Date.now();
+}
+
+function updateBarkupClock() {
+  if (!barkupExpiry) return;
+  const remaining = Math.ceil((barkupExpiry - Date.now()) / 1000);
+  if (remaining <= 0) {
+    clearBarkupOffer();
+    showBarkup(hosting);
+    feedback('barkup-message', 'Pairing offer expired. Create a new offer when ready.');
+    return;
+  }
+  $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+}
+
+$('barkup-toggle').addEventListener('click', () => {
+  clearBarkupOffer();
+  hostAction($('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: !hosting?.barkup?.enabled });
+});
+$('barkup-pair').addEventListener('click', async () => {
+  barkupPairing = true;
+  showBarkup(hosting);
+  const request = ++barkupRequest;
+  feedback('barkup-message', '');
+  try {
+    const offer = await invoke('barkup_pair_create');
+    if (request !== barkupRequest || view !== 'hosting' || !hosting?.barkup?.service?.responding) return;
+    const expiry = Date.parse(offer.expires_at);
+    if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new Error('Invalid expiry');
+    barkupExpiry = expiry;
+    $('barkup-payload').value = JSON.stringify(offer);
+    $('barkup-offer').hidden = false;
+    updateBarkupClock();
+  } catch {
+    if (request === barkupRequest) feedback('barkup-message', 'Could not create the pairing offer. Check that Barkup is ready and try again.', 'bad');
+  } finally {
+    barkupPairing = false;
+    showBarkup(hosting);
+  }
+});
+$('barkup-copy').addEventListener('click', async () => {
+  updateBarkupClock();
+  if (!barkupExpiry) return;
+  const payload = $('barkup-payload');
+  try {
+    await navigator.clipboard.writeText(payload.value);
+    feedback('barkup-message', 'Pairing offer copied. Paste it into your local backup client.', 'ok');
+  } catch {
+    payload.focus();
+    payload.select();
+    feedback('barkup-message', 'Copy the selected pairing offer using your keyboard.');
+  }
+});
 
 async function refreshHosting() {
   if (hostingBusy || hostingPoll) return;
@@ -255,6 +340,7 @@ async function hostAction(button, message, command, args) {
   } finally {
     button.disabled = false;
     hostingBusy = false;
+    if (desktopTransport) showBarkup(hosting);
     refreshHosting();
   }
 }
@@ -768,6 +854,7 @@ function tick() {
   updatePairingClock();
   refreshPairing();
   if (desktopTransport) {
+    updateBarkupClock();
     refreshKup();
     if (!$('bg-ask').disabled) refreshBackground();
   }

@@ -198,6 +198,7 @@ h3 small { margin-top: .25rem; }
 @media (min-width: 57rem) { .services { grid-template-columns: 1fr 1fr; } }
 .service, .callout { border: 1px solid var(--rule); border-radius: .8rem; padding: .85rem 1rem; }
 .service h3, .callout h3, .choices h3 { margin-top: 0; }
+.barkup-service { margin-block-start: .85rem; }
 .callout { background: var(--soft); margin: 1rem 0; }
 .warning { color: var(--bad); }
 .badge {

@@ -43,6 +43,22 @@
         <p class="row"><a href="#remote">Manage public access</a> <a href="#kup" data-capability="desktop">Manage Desktop Push</a></p>
       </article>
     </div>
+    <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
+      <h3 id="barkup-title">Collie Barkup <small>Encrypted backups</small></h3>
+      <p id="barkup-status" role="status">Checking…</p>
+      <p id="barkup-location" hidden>Backup folder <code id="barkup-path"></code></p>
+      <p class="row">
+        <button id="barkup-toggle" class="secondary" type="button" disabled>Enable Barkup</button>
+        <button id="barkup-pair" class="secondary" type="button" hidden disabled>Create local pairing offer</button>
+      </p>
+      <p id="barkup-message" role="status" hidden></p>
+      <div id="barkup-offer" hidden>
+        <p>Use this single-use offer in a backup client on this computer. Keep it private.</p>
+        <label>Pairing offer<textarea id="barkup-payload" rows="4" readonly autocomplete="off" spellcheck="false"></textarea></label>
+        <p class="row"><button id="barkup-copy" class="secondary" type="button">Copy offer</button>
+          <span>Expires in <span id="barkup-expiry"></span></span></p>
+      </div>
+    </article>
     <p id="background-state">Checking the background supervisor…</p>
     <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button></p>
     <p id="services-message" role="status" hidden></p>

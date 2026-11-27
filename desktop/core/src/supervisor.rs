@@ -3,6 +3,7 @@
 #[cfg(feature = "desktop")]
 use crate::kup::{Current, Kup};
 use crate::{
+    barkup::Barkup,
     enrollment, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
@@ -128,6 +129,7 @@ pub struct Supervisor {
     bins: Bins,
     settings: Settings,
     whistle: Sidecar,
+    barkup: Option<Barkup>,
     services: Mutex<Services>,
     /// Serialize policy, service toggles and imports without blocking status during an import.
     changes: Mutex<()>,
@@ -274,8 +276,8 @@ struct RemoteRun {
     tunnel: Option<Sidecar>,
 }
 
-const BACKOFF: Duration = Duration::from_secs(1);
-const MAX_BACKOFF: Duration = Duration::from_secs(30);
+pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
+pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
 fn has_enrollment(dirs: &Dirs, devices: Option<&[enrollment::Device]>) -> bool {
     devices.map_or_else(
@@ -314,6 +316,7 @@ fn start_remote(
     let provider = Sidecar::new(
         Spec {
             program: bins.whistle.clone(),
+            clear_env: false,
             args: vec![],
             envs: vec![
                 (
@@ -332,6 +335,7 @@ fn start_remote(
         Sidecar::new(
             Spec {
                 program: t.program,
+                clear_env: false,
                 args: t.args,
                 envs: t.envs,
                 log: dirs.logs().join("tunnel.log"),
@@ -373,6 +377,7 @@ fn relay(dirs: &Dirs, bins: &Bins, env: &[(String, String)], wanted: bool) -> Si
     Sidecar::new(
         Spec {
             program: bins.colliesocket.clone(),
+            clear_env: false,
             args: vec![
                 "-c".into(),
                 dirs.colliesocket_config().display().to_string(),
@@ -695,6 +700,7 @@ impl Supervisor {
     }
 
     fn status(&self) -> Status {
+        let barkup = self.barkup.as_ref().map(Barkup::status);
         let services = self.services.lock().unwrap();
         let (devices, devices_verified) = self.devices(&services.relay_env);
         let enrolled = has_enrollment(&self.dirs, devices_verified.then_some(&devices));
@@ -731,6 +737,7 @@ impl Supervisor {
             devices,
             devices_verified,
             remote,
+            barkup,
         }
     }
 
@@ -1050,6 +1057,28 @@ impl Supervisor {
                 self.whistle.set_wanted(enabled);
                 self.status_reply()
             }
+            Request::SetBarkup { enabled } => {
+                let Some(barkup) = &self.barkup else {
+                    return Reply::err("Barkup is available in Pack desktop");
+                };
+                let _change = self.changes.lock().unwrap();
+                if self.stop.load(Ordering::SeqCst) {
+                    return Reply::err("background services are stopping");
+                }
+                match barkup.set_enabled(enabled) {
+                    Ok(()) => self.status_reply(),
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::BarkupPairCreate => match self.barkup.as_ref().map(Barkup::pair) {
+                Some(Ok(offer)) => Reply {
+                    ok: true,
+                    detail: serde_json::to_value(offer).ok(),
+                    ..Default::default()
+                },
+                Some(Err(error)) => Reply::err(error),
+                None => Reply::err("Barkup is available in Pack desktop"),
+            },
             Request::CheckRoute => {
                 let url = match self.services.lock().unwrap().remote.as_ref() {
                     Some(r) => r.route.public_url(),
@@ -1258,6 +1287,7 @@ fn run_impl(
     let whistle = Sidecar::new(
         Spec {
             program: bins.whistle.clone(),
+            clear_env: false,
             args: vec![],
             envs: vec![(
                 "WHISTLE_LISTEN".into(),
@@ -1287,11 +1317,21 @@ fn run_impl(
             }
         },
     );
+    let barkup = desktop_integration.then(|| {
+        let service = Barkup::new(&dirs, &bins);
+        if service.enabled() {
+            if let Err(error) = service.set_enabled(true) {
+                log(&dirs, &format!("Barkup not started: {error}"));
+            }
+        }
+        service
+    });
     let sup = Arc::new(Supervisor {
         dirs: dirs.clone(),
         bins,
         settings,
         whistle,
+        barkup,
         services: Mutex::new(Services {
             colliesocket,
             relay_env: env,
@@ -1367,6 +1407,9 @@ fn run_impl(
     let mut services = sup.services.lock().unwrap();
     services.remote = None;
     sup.whistle.stop();
+    if let Some(barkup) = &sup.barkup {
+        barkup.stop();
+    }
     services.colliesocket.stop();
     let _ = fs::remove_file(&sock);
     drop(lock);

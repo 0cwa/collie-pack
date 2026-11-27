@@ -10,6 +10,7 @@
 //!   Tailscale Funnel or a URL the user serves.
 //! * [`enrollment`] stages a chosen enrollment file as a private copy and hands it to CollieSocket.
 
+mod barkup;
 pub mod client;
 pub mod enrollment;
 #[cfg(feature = "desktop")]

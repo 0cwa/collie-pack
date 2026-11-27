@@ -19,19 +19,20 @@ finish-args:
   - --device=dri
   # No --filesystem: enrollment files come through the file chooser portal.
 modules:
-  # Prebuilt sidecars (desktop/test/build-sidecars.sh): Collie Whistle is in a private repository, so it cannot be
-  # fetched here. Pins: Whistle 04eef194746aaacc36e98807fe85e7497cf56f54, Socket f8db2525d9ea25661efd4903037cc3f2ecdbe918.
-  # Installed as /app/bin/collie-whistle and /app/bin/colliesocket, next to the app.
+  # Prebuilt sidecars from desktop/test/build-sidecars.sh, installed next to the app.
   - name: sidecars
     buildsystem: simple
     build-commands:
       - install -Dm755 collie-whistle /app/bin/collie-whistle
       - install -Dm755 colliesocket /app/bin/colliesocket
+      - install -Dm755 collie-barkup /app/bin/collie-barkup
     sources:
       - type: file
         path: sidecars/collie-whistle
       - type: file
         path: sidecars/colliesocket
+      - type: file
+        path: sidecars/collie-barkup
 
   # Cloudflare Tunnel's connector, for the optional Cloudflare route. Pinned release binary, checked by its digest.
   - name: cloudflared

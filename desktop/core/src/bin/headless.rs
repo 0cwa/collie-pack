@@ -48,7 +48,7 @@ Usage:\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
-  collie-pack-headless web [--listen 127.0.0.1:18090] [--allow-non-loopback]\n";
+  collie-pack-headless web [--listen <loopback-addr:port>] (default 127.0.0.1:18090)\n";
 
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
@@ -755,7 +755,6 @@ fn route_check(dirs: &Dirs) -> Result<(), String> {
 
 fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     let mut addr: SocketAddr = "127.0.0.1:18090".parse().unwrap();
-    let mut allow_non_loopback = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
@@ -768,14 +767,16 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 i += 2;
             }
             "--allow-non-loopback" => {
-                allow_non_loopback = true;
-                i += 1;
+                return Err(
+                    "--allow-non-loopback was removed. Use a loopback --listen address and a local TLS reverse proxy or secure tunnel for remote access."
+                        .into(),
+                );
             }
             other => return Err(format!("unknown web option {other:?}")),
         }
     }
-    if !addr.ip().is_loopback() && !allow_non_loopback {
-        return Err("non-loopback web binding requires --allow-non-loopback".into());
+    if !addr.ip().is_loopback() {
+        return Err("the web UI only listens on loopback addresses (127.0.0.1 or ::1)".into());
     }
     let listener = TcpListener::bind(addr).map_err(|e| format!("cannot listen on {addr}: {e}"))?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
@@ -1589,11 +1590,22 @@ mod tests {
     }
 
     #[test]
-    fn web_rejects_non_loopback_binding_without_opt_in() {
+    fn web_rejects_non_loopback_binding_with_or_without_removed_opt_in() {
         let d = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(d.path());
-        let error = web_command(&dirs, &["--listen".into(), "0.0.0.0:18090".into()]).unwrap_err();
-        assert!(error.contains("requires --allow-non-loopback"));
+        // Reserve the port so a regression fails without opening a network listener.
+        let reserved = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("0.0.0.0:{}", reserved.local_addr().unwrap().port());
+        let mut args = vec!["--listen".into(), address, "--allow-non-loopback".into()];
+        let error = web_command(&dirs, &args).unwrap_err();
+        assert!(
+            error.contains("--allow-non-loopback was removed"),
+            "{error}"
+        );
+
+        args.pop();
+        let error = web_command(&dirs, &args).unwrap_err();
+        assert!(error.contains("only listens on loopback"), "{error}");
         assert!(!dirs.socket().exists());
     }
     #[test]

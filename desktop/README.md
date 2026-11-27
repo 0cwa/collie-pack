@@ -34,10 +34,13 @@ collie-pack-headless route check
 ```
 
 `pair start` prints the QR payload and waits for pairing to finish, expire or be
-cancelled. Ctrl-C cancels the active session. Use `--listen addr:port` and
-`--submit-url https://name.example/pairing/v1/submit` only when an intentional
-reverse proxy or custom route is already configured; Pack does not create proxy
-access. `--json` writes only the machine-readable QR payload to stdout.
+cancelled. Ctrl-C cancels the active session. By default, Pack listens on the
+private IPv4 address it advertises. If that address is unavailable, the QR
+supports offline submission with `pair submit`. For an existing HTTPS reverse
+proxy, supply its backend with `--listen 127.0.0.1:18091` and advertise the
+public URL with `--submit-url https://name.example/pairing/v1/submit`. A custom
+submit URL requires an explicit `--listen` address. `--json` writes only the
+machine-readable QR payload to stdout.
 Omit `--account-id` to select the only active encrypted bridge when pairing, or
 when the receiver ID identifies a single enrollment for revocation.
 

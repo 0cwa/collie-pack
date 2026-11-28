@@ -59,7 +59,7 @@ modules:
       - install -Dm755 target/release/collie-pack /app/bin/collie-pack
       - install -Dm644 flatpak/dev.collie.Pack.desktop /app/share/applications/dev.collie.Pack.desktop
       - install -Dm644 flatpak/dev.collie.Pack.metainfo.xml /app/share/metainfo/dev.collie.Pack.metainfo.xml
-      - install -Dm644 flatpak/dev.collie.Pack.svg /app/share/icons/hicolor/scalable/apps/dev.collie.Pack.svg
+      - install -Dm644 ui/assets/collie-icon.png /app/share/icons/hicolor/256x256/apps/dev.collie.Pack.png
     sources:
       - type: dir
         path: ..

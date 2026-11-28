@@ -171,7 +171,7 @@ function showHosting(st) {
   const remote = st?.remote;
   const local = st?.local_provider_enabled;
   say($('colliesocket'), ...sidecarText(st?.colliesocket));
-  say($('whistle'), local ? sidecarText(st.whistle)[0] : 'Off');
+  say($('whistle'), local ? (st.whistle.responding ? 'Ready' : sidecarText(st.whistle)[0]) : 'Off');
   const whistleStatuses = [];
   if (remote) whistleStatuses.push(`Public on :18081${remote.provider.responding ? '' : ` · ${sidecarText(remote.provider)[0]}`}`);
   if (local) whistleStatuses.push(`Local KDE on :18080${st.whistle.responding ? '' : ` · ${sidecarText(st.whistle)[0]}`}`);
@@ -345,7 +345,7 @@ function providerText(details) {
   return settings.length ? `${details.provider} (${settings.join(', ')})` : details.provider;
 }
 function updateKupControls() {
-  $('kup-local-endpoint').hidden = !hosting?.whistle?.responding;
+  $('kup-local-endpoint').hidden = $('kup-switch').hidden && !hosting?.whistle?.responding;
   $('kup-local-warning').hidden = kup?.state !== 'ours' || !!hosting?.local_provider_enabled;
 }
 function showKup(k) {

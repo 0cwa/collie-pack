@@ -117,7 +117,9 @@ if curl -fsS -m 2 "$OUR_URL/v1/health" >/dev/null 2>&1; then
 fi
 assert_provider 'https://unifiedpush.kde.org/'
 note "--- switching KDE to Pack in one click"
-open_provider_action
+open_view 4
+shot "1-before-kde-switch"
+xdotool key --clearmodifiers Tab Return
 waitfor 15 provider_is 18080 || fail "the app did not set KUnifiedPush to Collie Whistle in one click"
 health=$(curl -sS -m 3 -w ' %{http_code}' "$OUR_URL/v1/health") || fail "Whistle health endpoint did not respond"
 [[ "$health" == *' 200' ]] || fail "Whistle health check failed: $health"

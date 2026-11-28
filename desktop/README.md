@@ -83,7 +83,7 @@ linked-device pairing and revocation remain to be verified.
 
 ## Desktop Push & System
 
-The view shows KDE's current provider URL and authentication method, and Pack's local endpoint when running (`http://127.0.0.1:18080`, loopback only, no auth). **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.
+The view shows KDE's current provider and Pack's local endpoint (`http://127.0.0.1:18080`, this computer only) when you can switch to it or it is ready. **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.
 
 **System** contains the background supervisor and start-at-login controls. Leaving the window keeps hosting active. The desktop controls autostart through its Background portal.
 

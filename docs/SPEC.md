@@ -17,7 +17,7 @@ Repository ownership and cross-repository rules live in
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
 | Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy first; Collie Fetch has not started |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
-| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | Local path built; single-use QR pairing with a temporary LAN submit listener and manual enrollment; optional public routes to a token-guarded provider, with live tunnel, Flatpak bundle and phone acceptance remaining |
+| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
 
 **Wake path.** Signal → CollieSocket → push server → phone distributor → Collie IM.
 CollieSocket encrypts wakes with RFC 8291. The push server (Whistle or ntfy)
@@ -33,9 +33,9 @@ Collie Whistle is the optional inbound UnifiedPush server and the only Pack
 service a public tunnel or reverse proxy exposes.
 
 **Settings and fallback.** Configure the server URL and subscriber credentials
-in the phone distributor before exporting enrollment. Collie IM owns the
+in the phone distributor before pairing. Collie IM owns the
 relay link and the only active fallback today, automatic Signal WebSocket.
-Pack hosts services and imports enrollment. Multi-provider push failover is
+Pack hosts services and pairs phones. Multi-provider push failover is
 deferred to Collie Fetch.
 
 ## Reaching the provider
@@ -145,7 +145,7 @@ explicit action with a saved restore point. It ships no D-Bus distributor of its
 "new Signal activity" notice is optional and off by default. Flatpak comes first.
 
 The [desktop guide](../desktop/README.md) owns lifecycle, local provider,
-KUnifiedPush setup, import, packaging and test instructions. The separate
+KUnifiedPush setup, pairing, packaging and test instructions. The separate
 supervisor keeps hosting after the window closes and can start at login through
 the Background portal. Phone enrollment uses public ntfy, an independently
 reachable HTTPS provider, or [Push Server & Public Access](../desktop/README.md#push-server--public-access),
@@ -164,12 +164,18 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
 
 1. Phase 1 — enrollment introspection and desktop/hosted endpoint and token policy.
 2. Phase 2 — Pack's four Services/Devices views and Collie IM UX cleanup.
-3. Phase 3 — headless Compose, CLI and shared web UI implemented; container image smoke remains unverified.
+3. Phase 3 — headless Compose, CLI and shared web UI implemented. Seven config
+   variants passed. Equivalent pinned AMD64 test images passed relay-only,
+   authenticated optional Whistle and pairing through container replacement.
+   The exact wrappers stopped at the host policy for the Docker Hub Rust image.
+   Equivalent upstream inputs ran natively on ARM64. Full ARM64 Compose and
+   wrapper runs remain unverified.
 4. Phase 4a — single-use `pair_bridge` QR pairing is the primary desktop flow.
    Desktop uses a temporary single-use private-LAN submit listener when it can
-   select a safe address; otherwise the QR remains an offline offer. HTTPS is
-   required when exposed outside a trusted local network. Compose keeps its
-   local container exec submit flow. Keep file import as manual setup.
+   select a safe address. While the QR is active, the shared Devices view can
+   accept sealed text from the phone when direct submit fails. HTTPS is required
+   when exposed outside a trusted local network. Compose keeps its local
+   container exec flow and file-based recovery stays in the CLI.
 5. Phase 4b — Pack exposes CollieSocket v4 receiver status and per-device
    revocation. Desktop and headless add single-use `add_receiver` offers with the
    bridge device ID in the transport wrapper. A v3 primary can keep its enrollment.

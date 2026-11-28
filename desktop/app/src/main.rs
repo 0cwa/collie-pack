@@ -5,10 +5,8 @@
 //!   and at login by the autostart entry the Background portal writes.
 use pack_core::{
     client,
-    enrollment::{self, ImportOutcome},
     kup::{self, Current, Kup},
     paths::{whistle_url, Bins, Dirs, Settings},
-    phone_link::PhoneLink,
     portal,
     proto::{Request, Status},
     remote::{Check, EndpointPolicy, Route},
@@ -406,64 +404,6 @@ fn request_background(app: tauri::State<App>) {
     ask_background(&app);
 }
 
-/// The link (and QR code) Collie IM scans to use this computer's CollieSocket. The supervisor creates the key on
-/// its first start; before that there is nothing to show.
-#[tauri::command]
-async fn get_phone_link(app: tauri::State<'_, App>) -> Result<PhoneLink, String> {
-    let dirs = app.dirs.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let reply = client::request(&dirs, &Request::PhoneLink, Duration::from_secs(6))?;
-        match (reply.ok, reply.detail) {
-            (true, Some(link)) => serde_json::from_value(link)
-                .map_err(|_| "invalid phone link from the supervisor".into()),
-            _ => Err(reply
-                .error
-                .unwrap_or_else(|| "could not read the relay key".into())),
-        }
-    })
-    .await
-    .map_err(|_| "could not read the relay key".to_string())?
-}
-
-/// File chooser (portal) -> private 0600 copy -> the supervisor runs CollieSocket's own `enrollment import --file`
-/// on it and deletes it. The original file is never touched.
-#[tauri::command]
-fn import_enrollment(app: tauri::State<App>) -> ImportOutcome {
-    let failed = |error: String, cleanup_warning| ImportOutcome::Failed {
-        error,
-        cleanup_warning,
-    };
-    let chosen = match portal::choose_file("Choose the enrollment file") {
-        Ok(Some(c)) => c,
-        Ok(None) => return ImportOutcome::Cancelled,
-        Err(e) => return failed(e, None),
-    };
-    let copy = match enrollment::stage_copy(&chosen, &app.dirs.incoming()) {
-        Ok(c) => c,
-        Err(e) => return failed(e, None),
-    };
-    let reply = match client::request(
-        &app.dirs,
-        &Request::ImportEnrollment {
-            path: copy.display().to_string(),
-        },
-        Duration::from_secs(60),
-    ) {
-        Ok(r) => r,
-        Err(e) => return failed(e, enrollment::remove_copy(&copy)),
-    };
-    if reply.ok {
-        ImportOutcome::Imported {
-            cleanup_warning: reply.cleanup_warning,
-        }
-    } else {
-        failed(
-            reply.error.unwrap_or_else(|| "import failed".into()),
-            reply.cleanup_warning,
-        )
-    }
-}
-
 fn window() {
     let dirs = Dirs::from_env().unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -500,7 +440,6 @@ fn window() {
             kup_restore,
             background_status,
             request_background,
-            get_phone_link,
             pairing_create,
             enrollment_revoke,
             pairing_status,
@@ -514,8 +453,7 @@ fn window() {
             barkup_pair_create,
             check_route,
             tuns_ssh_key,
-            phone_login,
-            import_enrollment
+            phone_login
         ])
         .run(tauri::generate_context!())
         .expect("error while running the window");

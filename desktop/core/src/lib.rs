@@ -4,11 +4,11 @@
 //!   restarts them, and answers a window over a Unix socket ([`proto`], [`client`]).
 //! * [`kup`] reads and changes KUnifiedPush's provider over D-Bus.
 //! * [`portal`] is the Flatpak/XDG portal calls: start the supervisor, ask to run in the background
-//!   at login, choose a file.
+//!   at login.
 //! * [`phone_link`] keeps the relay's VAPID key and builds the link Collie IM scans.
 //! * [`remote`] is the optional public route to a second, token-guarded provider: tuns.sh, Cloudflare Tunnel,
 //!   Tailscale Funnel or a URL the user serves.
-//! * [`enrollment`] stages a chosen enrollment file as a private copy and hands it to CollieSocket.
+//! * [`enrollment`] stages a CLI enrollment file as a private copy and hands it to CollieSocket.
 
 mod barkup;
 pub mod client;

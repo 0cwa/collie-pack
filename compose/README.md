@@ -128,7 +128,7 @@ entrypoint to remove one v4 receiver's push access. Back up the relay database
 before the v4 upgrade. Older binaries cannot open the migrated database.
 Real-phone linked-device acceptance remains open.
 
-## Manual / air-gapped setup
+## Command-line enrollment recovery
 
 Set the phone's distributor to the `PUSH_ORIGIN` and configure its subscriber
 credentials. To get the link for the relay in this Compose project, run the

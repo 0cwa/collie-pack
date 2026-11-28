@@ -11,6 +11,7 @@ DATA=$HOME/.var/app/$APP/data/collie-pack
 FIX_V2=/repo/desktop/test/fixtures/enrollment-keyed-v2-legacy.json
 FIX_V3=/repo/desktop/test/fixtures/enrollment-keyed-v3.json
 OUR_URL=http://127.0.0.1:18080
+PAIR_IP=192.168.237.2
 : > "$EV"
 [[ "$HOME" == /fphome && "$XDG_RUNTIME_DIR" == /run/user/0 ]] || { echo "not running in the isolated proof container" >&2; exit 2; }
 
@@ -79,7 +80,7 @@ mkdir -p -m 700 "$XDG_RUNTIME_DIR" "$HOME/.config/KDE" "$HOME/.config/autostart"
 # KUnifiedPush queues Register while Qt reports the system as disconnected. Keep a default route to a dummy link so
 # its queue runs in this no-network namespace; packets to non-loopback addresses are dropped here and cannot leave it.
 ip link add dummy0 type dummy
-ip address add 192.0.2.2/24 dev dummy0
+ip address add "$PAIR_IP/24" dev dummy0
 ip link set dummy0 up
 ip route add default dev dummy0 metric 32767
 sh_ "ip -brief address; ip route"
@@ -171,7 +172,29 @@ open_provider_action
 waitfor 15 provider_is 18080 || fail "switching again did not restore Collie Whistle"
 note "KDE configuration after switching: $(mgmt pushProviderConfiguration Ntfy)"
 
-say "P5. import separate-account legacy v2 and canonical v3 enrollments through the GTK portal"
+say "P5a. Devices opens and cancels a QR-first pairing session"
+pair_listener() {
+  ss -H -ltn | awk -v prefix="$PAIR_IP:" 'index($4, prefix) == 1 {print $4}'
+}
+pair_listener_open() { [[ -n "$(pair_listener)" ]]; }
+pair_listener_closed() { [[ -z "$(pair_listener)" ]]; }
+pair_listener_closed || fail "pairing listener was running before the user selected Pair phone"
+open_view 3
+shot "6-devices-before-pairing"
+xdotool key --clearmodifiers Tab Return
+waitfor 20 pair_listener_open || fail "Pair phone did not start a temporary LAN listener"
+PAIR_ADDRESS=$(pair_listener)
+PAIR_HTTP=$(curl --noproxy '*' -sS -m 5 -o /dev/null -w '%{http_code}' "http://$PAIR_ADDRESS/pairing/v1/submit")
+[[ "$PAIR_HTTP" == 404 ]] || fail "the pairing endpoint did not reject a request without a sealed payload"
+shot "6-devices-pairing"
+# Re-enter Devices to focus the heading, then pass New QR to reach Cancel.
+open_view 2
+open_view 3
+xdotool key --clearmodifiers Tab Tab Return
+waitfor 15 pair_listener_closed || fail "Cancel did not close the temporary pairing listener"
+note "Pair phone opened the LAN pairing listener; Cancel closed it"
+
+say "P5b. stage legacy v2 and canonical v3 fixtures for CLI compatibility"
 python3 - "$FIX_V2" "$FIX_V3" <<'PY'
 import hashlib
 import json
@@ -214,33 +237,27 @@ if old not in text:
 config.write_text(text.replace(old, new, 1), encoding="utf-8")
 PY
 note "the isolated test config allows only the fixture's synthetic HTTPS endpoint host"
-# The Devices view gates the relay link and import on the distributor and privacy checkboxes.
-enrollment_consent_set=0
-open_enrollment_chooser() {
-  if [[ "$enrollment_consent_set" == 1 ]]; then
-    # The first import returns focus to the import button in the same checklist.
-    xdotool windowfocus "$WID"
-    xdotool key --clearmodifiers Return
-    return
-  fi
-  open_view 3
-  xdotool key --clearmodifiers Tab space
-  sleep 2
-  xdotool key --clearmodifiers Tab Tab space
-  enrollment_consent_set=1
-  xdotool key --clearmodifiers Tab Return
-}
-
 import_fixture() {
   local version=$1 fixture=$2 expected=$3 account_id input status ready
-  input="$W/enrollment-v$version.json"
-  cp "$fixture" "$input"; chmod 644 "$input"
+  input="$INC/proof-enrollment-v$version.json"
+  install -m 600 "$fixture" "$input"
   account_id=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["account_id"])' "$fixture")
-  note "--- importing the isolated v$version fixture through the GTK portal"
-  open_enrollment_chooser
-  waitfor 20 xdotool search --onlyvisible --name "^Choose the enrollment file$" || fail "the GTK file chooser did not open for v$version"
-  shot "6-v$version-file-chooser"
-  xdotool key ctrl+l; sleep 1; xdotool type --delay 30 "$input"; sleep 1; xdotool key Return
+  note "--- submitting the isolated v$version fixture to the supervisor"
+  python3 - "$XDG_RUNTIME_DIR/app/$APP/supervisor.sock" "$input" <<'PYTHON'
+import json
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    connection.settimeout(35)
+    connection.connect(sys.argv[1])
+    request = {"cmd": "import_enrollment", "path": sys.argv[2]}
+    connection.sendall((json.dumps(request) + "\n").encode())
+    with connection.makefile("rb") as reply:
+        result = json.loads(reply.readline())
+    if not result["ok"] or result.get("cleanup_warning"):
+        raise SystemExit("the supervisor did not import and clean up the staged fixture")
+PYTHON
   waitfor 30 test -f "$DATA/enrolled" || fail "the v$version enrollment was not imported"
   waitfor 20 test -f "$DATA/logs/colliesocket.log" || fail "CollieSocket was not started after v$version enrollment"
   waitfor 15 bash -c "[ -z \"\$(find '$INC' -maxdepth 1 -type f -print -quit)\" ]" || fail "the v$version staged enrollment copy was not deleted"

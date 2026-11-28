@@ -489,7 +489,7 @@ dependencies = [
 
 [[package]]
 name = "collie-pack"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "pack-core",
  "serde",
@@ -2468,7 +2468,7 @@ dependencies = [
 
 [[package]]
 name = "pack-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64 0.21.7",
  "libc",

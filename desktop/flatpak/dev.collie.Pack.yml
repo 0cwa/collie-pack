@@ -10,8 +10,9 @@ finish-args:
   # Collie Whistle listens on 127.0.0.1 and the host's KUnifiedPush connects to that address, so the
   # sandbox shares the host network namespace. CollieSocket also needs the network for Signal.
   - --share=network
-  # The only D-Bus permission beyond the portals: KUnifiedPush's Management interface (setPushProvider).
+  # KUnifiedPush settings and KDE's system tray registration.
   - --talk-name=org.unifiedpush.Distributor.kde
+  - --talk-name=org.kde.StatusNotifierWatcher
   # The window (WebKitGTK).
   - --share=ipc
   - --socket=wayland

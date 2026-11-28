@@ -1192,9 +1192,9 @@ fn static_file(path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/app.js"),
         ),
-        "/assets/collie-icon.svg" => (
-            "image/svg+xml",
-            include_bytes!("../../../ui/assets/collie-icon.svg"),
+        "/assets/collie-icon.png" => (
+            "image/png",
+            include_bytes!("../../../ui/assets/collie-icon.png"),
         ),
         "/assets/manrope.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/manrope.ttf")),
         "/assets/sora.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/sora.ttf")),
@@ -1640,6 +1640,10 @@ mod tests {
             .to_string();
         let js = std::str::from_utf8(include_bytes!("../../../ui/app.js")).unwrap();
         assert!(html.contains("data-capability=\"desktop\""));
+        let (_, mime, icon) = static_file("/assets/collie-icon.png").expect("Pack icon");
+        assert!(html.contains("src=\"assets/collie-icon.png\""));
+        assert_eq!(mime, "image/png");
+        assert!(icon.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(js.contains("document.body.classList.add('headless')"));
     }
     #[test]

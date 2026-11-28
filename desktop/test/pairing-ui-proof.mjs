@@ -106,13 +106,13 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify(result));
   }
   const file = req.url === '/' || req.url.startsWith('/#') ? 'index.html' : req.url.slice(1).split('?')[0];
-  const allowed = new Set(['index.html', 'app.js', 'style.css', 'assets/collie-icon.svg',
+  const allowed = new Set(['index.html', 'app.js', 'style.css', 'assets/collie-icon.png',
     'assets/manrope.ttf', 'assets/sora.ttf']);
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
   const contents = await readFile(path.join(root, 'desktop/ui', file));
   const type = file.endsWith('.js') ? 'text/javascript'
     : file.endsWith('.css') ? 'text/css'
-      : file.endsWith('.svg') ? 'image/svg+xml' : file.endsWith('.ttf') ? 'font/ttf' : 'text/html';
+      : file.endsWith('.png') ? 'image/png' : file.endsWith('.ttf') ? 'font/ttf' : 'text/html';
   res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` });
   res.end(contents);
 });
@@ -209,6 +209,7 @@ try {
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
+  await waitFor(() => evaluate("document.querySelector('header img').naturalWidth > 0"), 'Pack icon did not load');
   assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401);
   await evaluate("void setTimeout(() => document.querySelector('#web-sign-in').click(), 0)");
   await waitFor(() => dialog, 'web sign-in did not prompt for a session token');

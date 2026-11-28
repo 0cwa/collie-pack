@@ -20,6 +20,9 @@ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-22
 let offer;
 let currentPayload;
 let remote = null;
+let extraDevices = [];
+let phoneProvider;
+let nextPairingError;
 const apiCalls = [];
 const cancelled = [];
 let offerCount = 0;
@@ -37,8 +40,8 @@ const status = () => ({
   whistle: { state: 'running', responding: true, restarts: 0 },
   colliesocket: { state: primaryPaired ? 'running' : 'not-enrolled', responding: primaryPaired, restarts: 0 },
   enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
-  devices: linkedPaired ? [primary, linked] : primaryPaired ? [primary] : [],
-  devices_verified: true, phone_provider: primaryPaired ? 'this_computer' : 'no_active_device', remote
+  devices: [...(linkedPaired ? [primary, linked] : primaryPaired ? [primary] : []), ...extraDevices],
+  devices_verified: true, phone_provider: phoneProvider || (primaryPaired ? 'this_computer' : 'no_active_device'), remote
 });
 
 const server = http.createServer(async (req, res) => {
@@ -64,6 +67,12 @@ const server = http.createServer(async (req, res) => {
     }
     const route = req.url.slice('/api/'.length);
     apiCalls.push(route);
+    if (nextPairingError?.route === route) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      const { error } = nextPairingError;
+      nextPairingError = undefined;
+      return res.end(JSON.stringify({ error }));
+    }
     let result;
     if (route === 'supervisor_status') result = status();
     else if (route === 'pairing_create') {
@@ -217,6 +226,11 @@ try {
   await cdp('Page.handleJavaScriptDialog', { accept: true, promptText: token });
   await evaluate("document.querySelector('nav a[href=\"#enroll\"]').click()");
   await waitFor(() => evaluate("!document.querySelector('#pair-new').disabled"), 'Pair phone did not become available');
+  assert.ok(await evaluate("document.activeElement.id === 'enroll-title' && getComputedStyle(document.activeElement).outlineStyle === 'none'"));
+  for (const type of ['keyDown', 'keyUp']) {
+    await cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+  }
+  assert.ok(await evaluate("document.activeElement.id === 'pair-new' && getComputedStyle(document.activeElement).outlineStyle === 'solid'"));
   assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Pair phone');
   assert.equal(await evaluate("document.querySelector('#enroll input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
   assert.equal(await evaluate("document.querySelector('#pair-linked-row').hidden"), true);
@@ -245,6 +259,10 @@ try {
     await waitFor(() => evaluate(`document.querySelector('#pair-result').textContent.includes(${JSON.stringify(result)})`), 'consumed QR did not show a result');
     assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
   }
+  nextPairingError = { route: 'pairing_create', error: 'unexpected diagnostic mentioning invalid_enrollment' };
+  await click('#pair-new');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('Could not create a QR')"), 'QR error did not show a plain fallback');
+  assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /invalid_enrollment|diagnostic/);
   await showQr(1);
   assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /could not open a pairing address/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false);
@@ -261,6 +279,15 @@ try {
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /different QR/);
   assert.equal(apiCalls.includes('pairing_submit'), false);
   await enter(signedRequest);
+  for (const code of ['epoch_conflict', 'invalid_enrollment']) {
+    const requestsBefore = apiCalls.filter(route => route === 'pairing_submit').length;
+    nextPairingError = { route: 'pairing_submit', error: code };
+    await click('#pair-submit');
+    await waitFor(() => apiCalls.filter(route => route === 'pairing_submit').length > requestsBefore
+      && evaluate("!document.querySelector('#pair-submit').disabled && document.querySelector('#pair-result').textContent.includes('CollieSocket rejected this pairing request')"),
+    'relay rejection did not show a plain recovery message');
+    assert.doesNotMatch(await evaluate("document.querySelector('#pair-result').textContent"), /epoch_conflict|invalid_enrollment/);
+  }
   await click('#pair-submit');
   await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('Pairing request accepted. Check Collie IM')"), 'pasted request did not report acceptance');
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').value"), true);
@@ -271,6 +298,9 @@ try {
   await submitQr('pair_bridge');
   await waitFor(() => evaluate("!document.querySelector('#pair-linked').disabled"), 'linked pairing did not become available');
   await showQr(3);
+  nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled')"), 're-pair was not cancelled');
   assert.deepEqual(cancelled, [ids[2]]);
@@ -278,10 +308,24 @@ try {
 
   await showQr(4, '#pair-linked');
   await submitQr('add_receiver');
-  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted v4.*https:\/\/new\.example\.test/);
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
-  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted v3\s+Primary · Active/);
-  assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Linked tablet\s+Encrypted v4\s+Linked · Active/);
+  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Primary · Active/);
+  assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked · Active/);
+  const relayMode = () => evaluate("document.querySelector('#relay-mode').textContent");
+  assert.equal(await relayMode(), 'Encrypted CollieSocket', 'encrypted versions have the same protection summary');
+  const legacy = { label: 'Legacy phone', mode: 'legacy_unkeyed', active: true, endpoint_origin: 'https://legacy.example.test' };
+  extraDevices = [legacy];
+  await waitFor(async () => await relayMode() === 'Mixed encrypted and legacy push', 'active legacy and encrypted devices were not shown as mixed');
+  assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Legacy phone\s+Legacy MollySocket/);
+  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /unencrypted notification signals.*manual/);
+  extraDevices = [{ ...legacy, active: null }];
+  await waitFor(async () => await relayMode() === 'Encrypted CollieSocket · Some devices unverified', 'uncertain activity was treated as confirmed legacy use');
+  assert.equal(await evaluate("document.querySelector('#legacy-push-note').hidden"), true);
+  extraDevices = [{ label: 'Unknown phone', mode: 'unknown', active: true }];
+  await waitFor(() => evaluate("document.querySelector('#devices-list li:last-child').innerText.includes('Push type unverified')"), 'unknown push type did not have a plain label');
+  extraDevices = [];
+  await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'test devices remained visible');
   const confirmRevocation = async accept => {
     dialog = undefined;
     await evaluate("void setTimeout(() => document.querySelector('.device-revoke').click(), 0)");
@@ -296,7 +340,7 @@ try {
   await waitFor(() => evaluate("document.querySelector('#devices-list li:last-child').innerText.includes('Revoked')"), 'revoked state did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary · Active/);
   assert.equal(await evaluate("document.querySelector('.device-revoke')"), null);
-  assert.equal(apiCalls.filter(route => route === 'pairing_submit').length, 1);
+  assert.equal(apiCalls.filter(route => route === 'pairing_submit').length, 3);
   assert.ok(!apiCalls.some(route => ['import_enrollment', 'get_phone_link'].includes(route)));
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only',
     route: { kind: 'url' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: false } };
@@ -309,8 +353,17 @@ try {
   assert.equal(await evaluate("document.querySelector('#remote-tls').textContent"), 'Your HTTPS proxy');
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
-  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Encrypted Signal wakes.*Legacy unkeyed MollySocket/s);
+  await click('#hosting details summary');
+  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted notification signals/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
+  phoneProvider = 'unverified';
+  await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('phone is set up to receive push')"), 'unverified push destination was not explained');
+  phoneProvider = 'different_origin';
+  await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('receive push from a server other than')"), 'different push destination was not explained');
+  assert.doesNotMatch(await evaluate("document.querySelector('#provider-warning').innerText"), /enrolled|endpoint/);
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 4);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 2);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   console.log('Headless browser proof passed: primary QR and re-pair, linked QR, unavailable routes, active endpoints and v4 revocation.');
 } catch (error) {

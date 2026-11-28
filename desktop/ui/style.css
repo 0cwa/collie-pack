@@ -21,6 +21,9 @@
   --gold: #ee9024;
   --ink: var(--bark);
   --paper: #f9fbf4;
+  --card: #fffef9;
+  --masthead: var(--bark);
+  --sidebar: #302018;
   --rule: var(--lichen);
   --soft: var(--mist);
   --muted: #574b3d;
@@ -34,6 +37,9 @@
   :root {
     --ink: var(--mist);
     --paper: var(--bark);
+    --card: #2e1e16;
+    --masthead: #1c100c;
+    --sidebar: #2b1a13;
     --rule: #687e59;
     --soft: #38251b;
     --muted: var(--lichen);
@@ -61,7 +67,7 @@ body {
   gap: .75rem;
   align-items: center;
   padding: .875rem clamp(1rem, 4vw, 1.75rem);
-  background: var(--bark);
+  background: var(--masthead);
   color: var(--mist);
 }
 
@@ -79,9 +85,9 @@ nav {
   gap: .125rem .75rem;
   align-content: start;
   padding: .25rem clamp(1rem, 4vw, 1.75rem);
-  background: var(--bark);
+  background: var(--sidebar);
   color: var(--mist);
-  border-block-end: 2px solid var(--gold);
+  border-block-end: 1px solid #ffffff24;
   --focus: var(--gold);
 }
 
@@ -107,7 +113,7 @@ main {
 
 @media (min-width: 44rem) {
   .workspace { display: grid; grid-template-columns: 13rem minmax(0, 1fr); }
-  nav { flex-direction: column; padding-block: .75rem; border: 0; }
+  nav { flex-direction: column; padding-block: .75rem; border-block-end: 0; border-inline-end: 1px solid #ffffff24; }
 }
 
 section p { margin: .45rem 0 0; }
@@ -156,6 +162,7 @@ button.secondary { border-color: var(--rule); background: transparent; color: va
 button:not(:disabled):hover { text-decoration: underline; text-underline-offset: .2em; }
 button:disabled { cursor: default; background: var(--soft); color: var(--muted); border-color: var(--rule); }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+main h2[tabindex="-1"]:focus { outline: none; }
 ::selection { background: var(--forest); color: var(--mist); }
 [hidden] { display: none !important; }
 
@@ -176,27 +183,24 @@ h3 small, .choices small { display: block; color: var(--muted); font: 500 .8125r
 h3 small { margin-top: .25rem; }
 
 .route {
+  display: grid;
   list-style: none;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .75rem;
   padding: 0;
   margin: 1.65rem 0 1.2rem;
 }
-.route li { border-block-start: 1px solid var(--rule); padding: .65rem .5rem 0 0; position: relative; }
-.route li:last-child { border-color: transparent; }
-.route li::before {
-  content: "";
-  position: absolute;
-  inset: -.25rem auto auto 0;
-  width: .45rem;
-  height: .45rem;
-  background: var(--ok);
-  border-radius: 50%;
+.route li { border-inline-start: 1px solid var(--rule); padding: .15rem .65rem; }
+@media (min-width: 57rem) {
+  .route { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .route li { border-inline-start: 0; border-block-start: 1px solid var(--rule); padding: .55rem 0 0; }
 }
 .route li span { display: block; color: var(--muted); }
 
 .services { display: grid; gap: .85rem; margin-top: 1rem; }
 @media (min-width: 57rem) { .services { grid-template-columns: 1fr 1fr; } }
 .service, .callout { border: 1px solid var(--rule); border-radius: .8rem; padding: .85rem 1rem; }
+.service { background: var(--card); }
 .service h3, .callout h3, .choices h3 { margin-top: 0; }
 .barkup-service { margin-block-start: .85rem; }
 .callout { background: var(--soft); margin: 1rem 0; }
@@ -224,7 +228,7 @@ h3 small { margin-top: .25rem; }
 .fields input { width: min(18rem, 100%); }
 .fields textarea, textarea { width: min(36rem, 100%); padding: .4rem .5rem; border: 1px solid var(--rule); border-radius: .375rem; background: transparent; color: var(--ink); font: inherit; }
 textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui-monospace, monospace; font-size: .8125rem; }
-.pairing { margin: 1rem 0; padding: .85rem 1rem; border: 2px solid var(--gold); border-radius: .8rem; background: var(--soft); }
+.pairing { margin: 1rem 0; padding: .85rem 1rem; border: 1px solid var(--rule); border-radius: .8rem; background: var(--soft); }
 .pairing > :first-child { margin-top: 0; }
 .pairing .phone-link svg { width: min(20rem, 100%); }
 .facts > div { grid-template-columns: minmax(9rem, 12rem) minmax(0, 1fr); }

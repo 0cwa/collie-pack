@@ -76,15 +76,13 @@ function sidecarText(s) {
   return s.last_exit ? ['Restarting…', 'bad'] : ['Starting…', ''];
 }
 
+const encryptedPush = 'Encrypted CollieSocket';
+const legacyPush = 'Legacy MollySocket';
+const unknownPush = 'Push type unverified';
+
 function modeText(device) {
-  switch (device.mode) {
-    case 'legacy_unkeyed': return 'Legacy Unkeyed';
-    case 'encrypted_v4': return 'Encrypted v4';
-    case 'encrypted_v3': return 'Encrypted v3';
-    case 'encrypted_v2': return 'Encrypted v2 · RFC 8291';
-    case 'encrypted_v1': return 'Encrypted v1 · RFC 8291';
-    default: return 'Mode unverified';
-  }
+  if (device.mode === 'legacy_unkeyed') return legacyPush;
+  return /^encrypted_v[1-4]$/.test(device.mode) ? encryptedPush : unknownPush;
 }
 
 let lastDevices;
@@ -98,15 +96,21 @@ function showDevices(st) {
     : 'Pack could not verify the devices yet.';
   say(empty, text);
   list.hidden = devices.length === 0;
-  const active = devices.filter(d => d.active === true || d.active == null);
-  const modes = [...new Set(active.map(modeText))];
-  $('relay-mode').hidden = modes.length === 0;
-  $('relay-mode').textContent = modes.length > 1 ? 'Mixed enrollment modes' : modes[0] || '';
+  const active = devices.filter(d => d.active === true);
+  const modes = new Set(active.map(modeText));
+  const encrypted = modes.has(encryptedPush);
+  const legacy = modes.has(legacyPush);
+  const incomplete = modes.has(unknownPush) || devices.some(d => d.active == null)
+    || (st?.devices_verified === false && (st.enrolled || devices.length > 0));
+  const known = encrypted && legacy ? 'Mixed encrypted and legacy push'
+    : encrypted ? encryptedPush : legacy ? legacyPush : '';
+  feedback('relay-mode', incomplete ? (known ? `${known} · Some devices unverified` : unknownPush) : known, 'badge');
+  $('legacy-push-note').hidden = !legacy;
   const key = JSON.stringify(devices);
   if (key === lastDevices) return;
   lastDevices = key;
   const endpoints = $('relay-endpoints');
-  const origins = [...new Set(active.map(d => d.endpoint_origin || 'Endpoint origin unverified'))];
+  const origins = [...new Set(active.map(d => d.endpoint_origin || 'Push server unverified'))];
   endpoints.replaceChildren();
   endpoints.hidden = origins.length === 0;
   for (const origin of origins) {
@@ -152,8 +156,8 @@ function showDevices(st) {
           await invoke('enrollment_revoke', { accountId: device.account_id, receiverId: device.receiver_id });
           feedback('devices-result', `Push access revoked for ${title.textContent}.`, 'ok');
           await refreshHosting();
-        } catch (error) {
-          feedback('devices-result', `Could not revoke push access: ${error}`, 'bad');
+        } catch {
+          feedback('devices-result', 'Could not revoke push access. Refresh the device list and try again.', 'bad');
         } finally { revoke.disabled = false; }
       });
       item.append(revoke);
@@ -180,20 +184,20 @@ function showHosting(st) {
   const provider = {
     this_computer: 'This computer',
     external: 'External provider',
-    different_origin: 'Endpoint differs',
+    different_origin: 'Different push server',
     public_unavailable: 'Public server starting or unavailable',
     no_active_device: 'Waiting for device',
-    unverified: 'Endpoint unverified'
+    unverified: 'Push server unverified'
   };
-  $('provider-route').textContent = st ? provider[st.phone_provider] || 'Endpoint unverified' : 'Supervisor stopped';
+  $('provider-route').textContent = st ? provider[st.phone_provider] || 'Push server unverified' : 'Supervisor stopped';
   const policyNote = remote?.endpoint_policy === 'allow_external'
     ? 'The relay permits external providers subject to its configuration.'
-    : 'The current relay policy blocks sends to the other origin. Set ntfy to the Pack URL and pair again, or allow external providers.';
+    : 'Pack sends only to its own public push server. Set ntfy to the Pack URL and pair again, or allow external push providers.';
   let warning = '';
   if (remote && st.phone_provider === 'different_origin') {
-    warning = `An active device uses an endpoint outside ${remote.public_url}. ${policyNote}`;
+    warning = `At least one phone is set up to receive push from a server other than ${remote.public_url}. ${policyNote}`;
   } else if (remote && st.phone_provider === 'unverified' && st.enrolled) {
-    warning = `Pack cannot verify whether the enrolled endpoint matches ${remote.public_url}.`;
+    warning = `Pack cannot verify whether the phone is set up to receive push from ${remote.public_url}.`;
   }
   $('provider-warning').textContent = warning;
   $('provider-warning').hidden = !warning;
@@ -345,7 +349,7 @@ function providerText(details) {
   return settings.length ? `${details.provider} (${settings.join(', ')})` : details.provider;
 }
 function updateKupControls() {
-  $('kup-local-endpoint').hidden = $('kup-switch').hidden && !hosting?.whistle?.responding;
+  $('kup-local-endpoint').hidden = !hosting?.whistle?.responding;
   $('kup-local-warning').hidden = kup?.state !== 'ours' || !!hosting?.local_provider_enabled;
 }
 function showKup(k) {
@@ -465,7 +469,7 @@ function showRemote(r, online) {
   if (r) {
     $('remote-url').textContent = r.public_url;
     $('remote-tls').textContent = r.tls_ends;
-    $('remote-policy').textContent = r.endpoint_policy === 'allow_external' ? 'External providers allowed by relay configuration' : 'This origin only · up=1 required';
+    $('remote-policy').textContent = r.endpoint_policy === 'allow_external' ? 'External providers allowed by relay configuration' : 'Pack’s public push server only';
     say($('remote-provider'), ...sidecarText(r.provider));
     say($('remote-tunnel'), ...tunnelText(r));
   }
@@ -626,6 +630,19 @@ function retirePairing() {
   $('pair-box').hidden = true;
   $('pair-route-help').hidden = true;
 }
+function pairingErrorText(error, fallback) {
+  const code = typeof error === 'string' ? error : error?.message;
+  switch (code) {
+    case 'session_expired': return 'This QR expired. Create a new QR and scan it in Collie IM.';
+    case 'invalid_session': return 'This QR is no longer available. Create a new QR and scan it in Collie IM.';
+    case 'session_consumed': return 'This QR was already used. Check Authorized devices before pairing again.';
+    case 'epoch_conflict':
+    case 'idempotency_conflict':
+    case 'invalid_enrollment':
+      return 'CollieSocket rejected this pairing request. Scan a new QR in Collie IM and try again.';
+    default: return fallback;
+  }
+}
 async function newPairing(intent) {
   if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
   pairingBusy = true;
@@ -656,7 +673,9 @@ async function newPairing(intent) {
       ? 'If the phone can’t reach Pack, connect both devices to the same trusted private network, or paste the request from Collie IM.'
       : 'Pack could not open a pairing address. Connect both devices to the same trusted private network for automatic pairing, or paste the request from Collie IM.';
     updatePairingClock();
-  } catch (error) { feedback('pair-msg', `Could not create pairing offer: ${error}`, 'bad'); }
+  } catch (error) {
+    feedback('pair-msg', pairingErrorText(error, 'Could not create a QR. Check that background services are running and try again.'), 'bad');
+  }
   finally { pairingBusy = false; updatePairingControls(); }
 }
 function updatePairingClock() {
@@ -676,9 +695,10 @@ function showPaired(device, pasted = false, warning) {
   const result = pasted ? 'Pairing request accepted. Check Collie IM on your phone.'
     : pairingSession?.intent === 'add_receiver' ? 'Linked device paired.' : 'Phone paired.';
   const status = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
-    ? `${modeText(device)} · ${device.endpoint_origin || 'provider origin unverified'}.`
+    ? `${modeText(device)} · ${device.endpoint_origin || 'Push server unverified'}.`
     : 'Device status could not yet be verified.';
-  feedback('pair-result', [result, status, warning].filter(Boolean).join(' '), 'ok');
+  const saveWarning = warning ? 'Pack could not save its local pairing status. Check Authorized devices.' : '';
+  feedback('pair-result', [result, status, saveWarning].filter(Boolean).join(' '), 'ok');
   retirePairing();
   updatePairingControls();
   feedback('pair-msg', '');
@@ -695,7 +715,9 @@ async function refreshPairing() {
     } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
       retirePairing();
       updatePairingControls();
-      feedback('pair-msg', `Pairing ${state}. Select Pair phone to try again.`, 'bad');
+      feedback('pair-msg', state === 'expired'
+        ? pairingErrorText('session_expired')
+        : 'This QR is no longer available. Create a new QR to try again.', 'bad');
     }
   } catch { /* The active offer remains visible; the next poll can recover. */ }
   finally { pairingPoll = false; }
@@ -711,13 +733,15 @@ $('pair-cancel').addEventListener('click', async () => {
     await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
     retirePairing();
     feedback('pair-msg', 'Pairing cancelled.');
-  } catch (error) { feedback('pair-msg', `Could not cancel the pairing session: ${error}`, 'bad'); }
+  } catch (error) {
+    feedback('pair-msg', pairingErrorText(error, 'Could not cancel this QR. Try again or wait for it to expire.'), 'bad');
+  }
   finally { pairingBusy = false; updatePairingControls(); }
 });
 $('pair-request').addEventListener('input', ({ currentTarget }) => {
   pairingRequestBytes = currentTarget.value.length <= 11264 ? new TextEncoder().encode(currentTarget.value) : null;
   if (pairingRequestBytes?.length > 11264) pairingRequestBytes = null;
-  feedback('pair-result', currentTarget.value && !pairingRequestBytes ? 'Pairing request exceeds 11,264 bytes.' : '', 'bad');
+  feedback('pair-result', currentTarget.value && !pairingRequestBytes ? 'This pairing request is too long. Copy only the request from Collie IM.' : '', 'bad');
   updatePairingControls();
 });
 $('pair-submit').addEventListener('click', async () => {
@@ -743,7 +767,7 @@ $('pair-submit').addEventListener('click', async () => {
     if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no pairing receipt.');
     showPaired(result.enrollment, true, result.warning);
   } catch (error) {
-    feedback('pair-result', error?.message || String(error), 'bad');
+    feedback('pair-result', pairingErrorText(error, 'Could not accept this pairing request. Copy it again from Collie IM or scan a new QR.'), 'bad');
   } finally {
     pairingBusy = false;
     updatePairingControls();

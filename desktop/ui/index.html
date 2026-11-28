@@ -32,15 +32,20 @@
     <p id="provider-warning" class="callout warning" role="status" hidden></p>
     <div class="services">
       <article class="service">
-        <h3>CollieSocket <small>Encrypted Signal wakes</small></h3>
-        <p class="note">Whistle or ntfy and your distributor pass the encrypted notification signal to Collie IM. Collie IM decrypts it and fetches messages separately. Legacy unkeyed MollySocket sends plaintext signals and cannot authenticate endpoint updates.</p>
+        <h3>CollieSocket</h3>
+        <p class="note">Sends notification signals to your phone’s push server.</p>
         <p id="colliesocket" role="status">Checking…</p>
         <p id="relay-mode" class="badge" hidden></p>
         <ul id="relay-endpoints" class="endpoint-list" hidden></ul>
         <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#enroll">View devices</a></p>
+        <details>
+          <summary>How push is protected</summary>
+          <p>Collie IM decrypts CollieSocket’s notification signal and fetches messages separately. Legacy MollySocket sends unencrypted notification signals and requires manual push server address updates.</p>
+        </details>
       </article>
       <article class="service">
-        <h3>Collie Whistle <small>Self-hosted push server</small></h3>
+        <h3>Collie Whistle</h3>
+        <p class="note">Runs a push server on this computer for your apps.</p>
         <p id="whistle-summary" role="status">Checking…</p>
         <p class="row"><a href="#remote">Manage public access</a> <a href="#kup" data-capability="desktop">Manage Desktop Push</a></p>
       </article>
@@ -76,7 +81,7 @@
         <div><dt>Public Push Server</dt><dd id="remote-provider"></dd></div>
         <div data-public-provider hidden><dt>Configured HTTPS termination</dt><dd id="remote-tls"></dd></div>
         <div><dt>Public route</dt><dd id="remote-tunnel"></dd></div>
-        <div><dt>Relay endpoint policy</dt><dd id="remote-policy"></dd></div>
+        <div><dt>Allowed push servers</dt><dd id="remote-policy"></dd></div>
         <div data-public-provider hidden><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
         <div data-public-provider hidden><dt>Subscriber password</dt><dd><code id="phone-password">••••••</code> <button id="phone-password-show" type="button" class="link" aria-label="Show subscriber password">Show</button></dd></div>
       </dl>
@@ -136,7 +141,7 @@
 
       <div class="policy" id="route-policy" hidden>
         <label><input id="allow-external" type="checkbox"> Allow external push providers while the public server is on</label>
-        <p class="note">By default, CollieSocket sends only to this public URL and requires <code>up=1</code>. Enable this option to keep using ntfy.sh or another provider, subject to your relay configuration.</p>
+        <p class="note">By default, CollieSocket sends only to Pack’s public push server. Allow external push providers to keep using ntfy.sh or another server permitted by the relay.</p>
       </div>
       <p class="row"><button id="remote-save" type="submit" disabled>Enable public server</button> <button id="remote-cancel" type="button" class="secondary" hidden>Cancel</button></p>
     </form>
@@ -151,7 +156,7 @@
       <p class="row"><button id="pair-new" type="button" aria-describedby="pair-readiness" disabled>Pair phone</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel</button></p>
       <div class="fields" id="pair-account-field" hidden><label>Account for linked device<select id="pair-account"></select></label></div>
       <p class="row" id="pair-linked-row" hidden><button id="pair-linked" class="secondary" type="button" disabled>Add linked device</button></p>
-      <p class="note">Your push provider can see IP addresses, timing and topics. CollieSocket encrypts the wake payload.</p>
+      <p class="note">Your push provider can see IP addresses, timing and topics. CollieSocket encrypts the notification signal.</p>
       <p id="pair-msg" role="status" hidden></p>
       <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br>Expires in <span id="pair-countdown"></span></figcaption></figure>
       <p id="pair-route-help" class="note" hidden>If your phone can’t reach Pack, check that it’s on the same trusted private network, then try a new QR.</p>
@@ -164,6 +169,7 @@
       <p id="pair-result" role="status" hidden></p>
     </section>
     <h3>Authorized devices</h3>
+    <p id="legacy-push-note" class="note" hidden>Legacy MollySocket sends unencrypted notification signals and requires manual push server address updates.</p>
     <p id="devices-empty" role="status">Checking device status…</p>
     <ul id="devices-list" class="device-list" hidden></ul>
     <p id="devices-result" role="status" hidden></p>
@@ -178,7 +184,7 @@
       <div><dt>Local KDE Provider</dt><dd id="whistle">Checking…</dd></div>
     </dl>
     <div id="kup-switch" hidden>
-      <p class="note" id="kup-switch-note">Pack starts the local provider and switches KDE in one step. KDE apps reconnect and you can restore the previous provider.</p>
+      <p class="note" id="kup-switch-note">Pack starts its local push server and switches KDE to <code>http://127.0.0.1:18080</code> on this computer. KDE apps reconnect and you can restore the previous provider.</p>
       <p class="row"><button id="kup-set" type="button" aria-describedby="kup-switch-note">Use Pack</button></p>
     </div>
     <p id="kup-saved" class="note" hidden></p>

@@ -1,5 +1,7 @@
 # Collie Pack
 
+<img src="desktop/ui/assets/collie-icon.png" width="64" height="64" alt="Three Collies icon">
+
 Collie Pack is the Tauri 2 Linux/KDE desktop application for self-hosted Collie
 push notifications. It runs CollieSocket and Collie Whistle as independent
 sidecars, with optional remote phone routes (tuns.sh, Cloudflare Tunnel,

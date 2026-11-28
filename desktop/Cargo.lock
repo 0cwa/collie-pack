@@ -491,11 +491,13 @@ dependencies = [
 name = "collie-pack"
 version = "0.2.0"
 dependencies = [
+ "glib",
  "pack-core",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
+ "zbus",
 ]
 
 [[package]]

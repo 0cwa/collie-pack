@@ -85,7 +85,7 @@ linked-device pairing and revocation remain to be verified.
 
 The view shows KDE's current provider and Pack's local endpoint (`http://127.0.0.1:18080`, this computer only) when you can switch to it or it is ready. **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.
 
-**System** contains the background supervisor and start-at-login controls. Leaving the window keeps hosting active. The desktop controls autostart through its Background portal.
+**System** contains the background supervisor and start-at-login controls. Leaving the window keeps hosting active. Click the Collie Pack icon in KDE’s system tray to reopen the window while the supervisor is running. The desktop controls autostart through its Background portal.
 
 On upgrade, preserve Pack's data directory and the phone's distributor registration. Restart background services so the updated supervisor takes over, then check hosting and test push. Before uninstalling, use **Restore previous provider** if Pack saved your KDE settings, or change them in KDE System Settings. Stop hosting, disable desktop autostart, switch affected phone apps to another provider, then remove Pack. Pack's data directory contains the linked-device database and logs; remove it only if you intend to discard that state. Delete remaining enrollment copies and unlink the corresponding Signal device when retiring it. Uninstalling Pack does not delete data held by a third-party provider.
 

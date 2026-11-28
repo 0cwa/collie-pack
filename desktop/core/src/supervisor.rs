@@ -1228,12 +1228,22 @@ impl Supervisor {
 
 /// Run until asked to stop (a `stop` request, SIGTERM or SIGINT). Returns `AlreadyRunning` if another one holds the lock.
 pub fn run(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
-    run_impl(dirs, bins, settings, cfg!(feature = "desktop"))
+    run_with_ready_callback(dirs, bins, settings, || {})
+}
+
+/// Run a callback after the single supervisor has bound its private control socket.
+pub fn run_with_ready_callback(
+    dirs: Dirs,
+    bins: Bins,
+    settings: Settings,
+    ready: impl FnOnce(),
+) -> Result<(), Error> {
+    run_impl(dirs, bins, settings, cfg!(feature = "desktop"), ready)
 }
 
 /// Run the same sidecar supervisor without probing KDE's D-Bus provider.
 pub fn run_headless(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
-    run_impl(dirs, bins, settings, false)
+    run_impl(dirs, bins, settings, false, || {})
 }
 
 fn run_impl(
@@ -1241,6 +1251,7 @@ fn run_impl(
     bins: Bins,
     settings: Settings,
     desktop_integration: bool,
+    ready: impl FnOnce(),
 ) -> Result<(), Error> {
     private_dir(&dirs.runtime)?;
     let lock = OpenOptions::new()
@@ -1381,6 +1392,7 @@ fn run_impl(
         &dirs,
         &format!("supervisor started, pid {}", std::process::id()),
     );
+    ready();
     while !TERM.load(Ordering::SeqCst) && !sup.stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((conn, _)) => {

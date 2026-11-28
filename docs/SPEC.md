@@ -146,8 +146,9 @@ explicit action with a saved restore point. It ships no D-Bus distributor of its
 
 The [desktop guide](../desktop/README.md) owns lifecycle, local provider,
 KUnifiedPush setup, pairing, packaging and test instructions. The separate
-supervisor keeps hosting after the window closes and can start at login through
-the Background portal. Phone enrollment uses public ntfy, an independently
+supervisor keeps hosting after the window closes and owns the KDE system tray
+icon that reopens the window. It can start at login through the Background
+portal. Phone enrollment uses public ntfy, an independently
 reachable HTTPS provider, or [Push Server & Public Access](../desktop/README.md#push-server--public-access),
 which adds a token-guarded provider on `127.0.0.1:18081` behind tuns.sh,
 Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address. Live tunnel and

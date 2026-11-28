@@ -17,7 +17,7 @@ finish-args:
   - --socket=wayland
   - --socket=fallback-x11
   - --device=dri
-  # No --filesystem: enrollment files come through the file chooser portal.
+  # No --filesystem: Pack keeps its state in the private application directory.
 modules:
   # Prebuilt sidecars from desktop/test/build-sidecars.sh, installed next to the app.
   - name: sidecars

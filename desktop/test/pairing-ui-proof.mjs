@@ -2,7 +2,7 @@
 // Headless real-browser acceptance for the shared Devices UI. No user profile or external account is used.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -10,31 +10,35 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../..');
 const browserBin = process.argv[2] || '/usr/lib64/trivalent/trivalent';
 const token = 'pairing-ui-test-token';
-const expectedRequest = Buffer.from('{"pairing_version":1,"session_id":"22222222-2222-4222-8222-222222222222","ciphertext":"synthetic"}');
-const offerJson = (sessionId, label, intent, withOrigin) => ` { "pairing_version":1,"session_id":"${sessionId}","intent":${JSON.stringify(intent)},"expires_at":${Math.floor(Date.now() / 1000) + 300},"host_label":${JSON.stringify(label)}${withOrigin ? ',"provider_origin":"https://push.example.test"' : ''},"vapid_public_key":"public","server_public_key":"server" } `;
-const firstSessionId = '11111111-1111-4111-8111-111111111111';
-let expectedOffer = '';
-let offer = { session_id: firstSessionId };
-let currentOfferJson = '';
-let exactReceipt = '{"pairing_version":1,"session_id":"11111111-1111-4111-8111-111111111111","intent":"pair_bridge","nonce":"AAECAwQFBgcICQoL","ciphertext":"authenticated-receipt"}';
+const offerJson = (sessionId, label, intent, origin) => ' ' + JSON.stringify({
+  pairing_version: 1, session_id: sessionId, intent, expires_at: Math.floor(Date.now() / 1000) + 300,
+  host_label: label, ...(origin ? { provider_origin: 'https://push.example.test' } : {}),
+  vapid_public_key: 'public', server_public_key: 'server'
+}) + ' ';
+const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222',
+  '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444'];
+let offer;
+let currentPayload;
+let remote = null;
 const apiCalls = [];
+const cancelled = [];
 let offerCount = 0;
-let cancelled = false;
-let importedSession;
-const automaticSession = '33333333-3333-4333-8333-333333333333';
+let consumedSession;
+const signedRequest = ' {"session_id":"11111111-1111-4111-8111-111111111111","ciphertext":"synthetic"} ';
+let primaryPaired = false;
+let linkedPaired = false;
 const accountId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const receiverId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-const offlineDevice = { account_id: accountId, device_id: 2, label: 'Primary phone', is_primary: true, mode: 'encrypted_v3', active: true, endpoint_origin: 'https://push.example.test' };
-const automaticDevice = { account_id: accountId, device_id: 2, receiver_id: receiverId, label: 'Linked tablet', is_primary: false, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://new.example.test' };
-let receivedRequest;
+const primary = { account_id: accountId, device_id: 2, label: 'Primary phone', is_primary: true, mode: 'encrypted_v3', active: true, endpoint_origin: 'https://push.example.test' };
+const linked = { account_id: accountId, device_id: 2, receiver_id: receiverId, label: 'Linked tablet', is_primary: false, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://new.example.test' };
 
 const status = () => ({
   supervisor_pid: 42, pairing_host_label: 'Browser Pack', whistle_url: 'http://127.0.0.1:18080',
   whistle: { state: 'running', responding: true, restarts: 0 },
-  colliesocket: { state: importedSession ? 'running' : 'not-enrolled', responding: !!importedSession, restarts: 0 },
-  enrolled: !!importedSession, relay_enabled: true, local_provider_enabled: false,
-  devices: importedSession === automaticSession ? [offlineDevice, automaticDevice] : importedSession ? [offlineDevice] : [],
-  devices_verified: true, phone_provider: importedSession ? 'this_computer' : 'no_active_device', remote: null
+  colliesocket: { state: primaryPaired ? 'running' : 'not-enrolled', responding: primaryPaired, restarts: 0 },
+  enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
+  devices: linkedPaired ? [primary, linked] : primaryPaired ? [primary] : [],
+  devices_verified: true, phone_provider: primaryPaired ? 'this_computer' : 'no_active_device', remote
 });
 
 const server = http.createServer(async (req, res) => {
@@ -43,13 +47,15 @@ const server = http.createServer(async (req, res) => {
   const body = Buffer.concat(chunks);
   if (req.method === 'POST' && req.url === '/pairing/v1/submit') {
     const request = JSON.parse(body);
-    if (request.session_id !== automaticSession || offer.session_id !== automaticSession || importedSession === automaticSession) {
+    if (request.session_id !== offer.session_id || offerCount === 1 || cancelled.includes(offer.session_id) || consumedSession === offer.session_id) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       return res.end('{"error":"invalid_session"}');
     }
-    importedSession = automaticSession;
+    consumedSession = offer.session_id;
+    if (offer.intent === 'add_receiver') linkedPaired = true;
+    else primaryPaired = true;
     res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ ...JSON.parse(exactReceipt), session_id: automaticSession, intent: offer.intent }));
+    return res.end(JSON.stringify({ pairing_version: 1, session_id: consumedSession, intent: offer.intent, nonce: 'AAECAwQFBgcICQoL', ciphertext: 'synthetic-receipt' }));
   }
   if (req.url.startsWith('/api/')) {
     if (req.headers.authorization !== `Bearer ${token}`) {
@@ -61,36 +67,36 @@ const server = http.createServer(async (req, res) => {
     let result;
     if (route === 'supervisor_status') result = status();
     else if (route === 'pairing_create') {
-      offerCount++;
-      const sessionId = [firstSessionId, '22222222-2222-4222-8222-222222222222', automaticSession][offerCount - 1];
+      const sessionId = ids[offerCount++];
       const { hostLabel, intent, accountId: selectedAccount } = JSON.parse(body);
-      assert.equal(intent, offerCount === 3 ? 'add_receiver' : 'pair_bridge');
-      assert.equal(selectedAccount, null, 'the only active account can be selected by Pack');
-      currentOfferJson = offerJson(sessionId, hostLabel, intent, offerCount === 1);
-      const submitUrl = `http://127.0.0.1:${server.address().port}/pairing/v1/submit`;
+      assert.equal(hostLabel, 'Browser Pack');
+      assert.equal(intent, offerCount === 4 ? 'add_receiver' : 'pair_bridge');
+      assert.equal(selectedAccount, null, 'Pack can select the only active account');
+      const signedOffer = offerJson(sessionId, hostLabel, intent, offerCount === 2);
+      const submitUrl = 'http://127.0.0.1:' + server.address().port + '/pairing/v1/submit';
       const bridgeField = intent === 'add_receiver' ? ',"bridge_device_id":2' : '';
-      const payload = offerCount === 2 ? currentOfferJson :
-        `{"collie_pairing_transport":1,"submit_url":"${submitUrl}"${bridgeField},"offer":${currentOfferJson}}`;
-      if (offerCount === 1) expectedOffer = payload;
-      offer = JSON.parse(currentOfferJson);
-      cancelled = false;
-      result = { offer_json: currentOfferJson, payload_json: payload, offer, size: 21, path: 'M0 0h1v1z' };
+      currentPayload = offerCount === 1 ? signedOffer :
+        '{"collie_pairing_transport":1,"submit_url":' + JSON.stringify(submitUrl) + bridgeField + ',"offer":' + signedOffer + '}';
+      offer = JSON.parse(signedOffer);
+      result = { offer_json: signedOffer, payload_json: currentPayload, offer, size: 21, path: 'M' + offerCount + ' 0h1v1z' };
     } else if (route === 'pairing_status') {
-      const consumed = importedSession === offer.session_id;
-      result = { ...offer, state: cancelled ? 'cancelled' : consumed ? 'consumed' : 'active' };
-      if (consumed) result.enrollment = importedSession === automaticSession ? automaticDevice : offlineDevice;
-    }
-    else if (route === 'pairing_cancel') { cancelled = true; result = { ...offer, state: 'cancelled' }; }
-    else if (route === 'pairing_submit') {
-      receivedRequest = Buffer.from(JSON.parse(body).requestBase64, 'base64');
-      assert.deepEqual(receivedRequest, expectedRequest);
-      await new Promise(resolve => setTimeout(resolve, 300));
-      importedSession = offer.session_id;
-      exactReceipt = `{"pairing_version":1,"session_id":"${offer.session_id}","intent":"pair_bridge","nonce":"AAECAwQFBgcICQoL","ciphertext":"authenticated-receipt"}`;
-      result = { receipt_json: exactReceipt, enrollment: status().devices[0] };
+      const consumed = consumedSession === offer.session_id;
+      result = { ...offer, state: cancelled.includes(offer.session_id) ? 'cancelled' : consumed ? 'consumed' : 'active' };
+      if (consumed) result.enrollment = offer.intent === 'add_receiver' ? linked : primary;
+    } else if (route === 'pairing_cancel') {
+      const { sessionId } = JSON.parse(body);
+      assert.equal(sessionId, offer.session_id);
+      cancelled.push(sessionId);
+      result = { ...offer, state: 'cancelled' };
+    } else if (route === 'pairing_submit') {
+      assert.equal(offer.session_id, ids[0]);
+      assert.equal(Buffer.from(JSON.parse(body).requestBase64, 'base64').toString(), signedRequest);
+      consumedSession = offer.session_id;
+      primaryPaired = true;
+      result = { receipt_json: '{"ciphertext":"synthetic-receipt"}', enrollment: primary };
     } else if (route === 'enrollment_revoke') {
       assert.deepEqual(JSON.parse(body), { accountId, receiverId });
-      Object.assign(automaticDevice, { active: false, state: 'revoked', endpoint_origin: null });
+      Object.assign(linked, { active: false, state: 'revoked', endpoint_origin: null });
       result = { revoked: true };
     } else {
       res.writeHead(404);
@@ -200,97 +206,79 @@ try {
   }
   await cdp('Page.enable');
   await cdp('Runtime.enable');
-  await cdp('Page.addScriptToEvaluateOnNewDocument', { source: `sessionStorage.setItem('collie-pack-token', ${JSON.stringify(token)});` });
-  await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#enroll` });
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
+  await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
+  assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401);
+  await evaluate("void setTimeout(() => document.querySelector('#web-sign-in').click(), 0)");
+  await waitFor(() => dialog, 'web sign-in did not prompt for a session token');
+  assert.equal(dialog.type, 'prompt');
+  await cdp('Page.handleJavaScriptDialog', { accept: true, promptText: token });
+  await evaluate("document.querySelector('nav a[href=\"#enroll\"]').click()");
+  await waitFor(() => evaluate("!document.querySelector('#pair-new').disabled"), 'Pair phone did not become available');
+  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Pair phone');
+  assert.equal(await evaluate("document.querySelector('#enroll input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
+  assert.equal(await evaluate("document.querySelector('#pair-linked-row').hidden"), true);
+  assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), true);
+
+  async function click(selector) {
+    await evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
   }
-  await waitFor(() => evaluate("document.querySelector('#pair-host-label').value === 'Browser Pack'"), 'hosting status did not arrive');
-  assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401, 'pairing API must reject unauthenticated browser requests');
-  assert.equal(await evaluate("document.querySelector('#manual-setup').open"), false, 'Manual setup should start collapsed');
-  assert.equal(await evaluate("document.querySelector('#pair-offline').open"), false, 'Encrypted request fallback should start collapsed');
-  assert.equal(await evaluate("document.querySelector('#pair-new').disabled"), true, 'pairing consent must be required');
-  assert.equal(await evaluate("document.querySelector('#pair-linked').hidden"), true, 'linked pairing requires an active bridge');
-  await evaluate("document.querySelector('#manual-setup summary').click()");
-  assert.equal(await evaluate("document.querySelector('#manual-setup').open"), true, 'Manual / air-gapped setup should expand');
-  await evaluate("document.querySelector('#pair-consent').click(); document.querySelector('#pair-consent').dispatchEvent(new Event('change', {bubbles:true}))");
-  await evaluate("document.querySelector('#pair-new').click()");
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.querySelector('#pair-offer-json').textContent.length > 0")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
+  async function showQr(number, button = '#pair-new') {
+    await click(button);
+    await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M" + number + " 0h1v1z'"), 'QR was not rendered');
+    assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
+    assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   }
-  assert.equal(await evaluate("document.querySelector('#pair-offer-json').textContent"), expectedOffer, 'QR must preserve exact wrapper bytes');
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Waiting for phone/);
-  assert.equal(await evaluate("document.querySelector('#pair-qr path').getAttribute('d')"), 'M0 0h1v1z', 'QR must render');
-  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
-  assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'https://push.example.test');
-  assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
-  for (let i = 0; i < 50 && !apiCalls.includes('pairing_status'); i++) {
-    await new Promise(resolve => setTimeout(resolve, 100));
+  async function submitQr(intent) {
+    const wrapper = JSON.parse(currentPayload);
+    assert.equal(wrapper.offer.intent, intent);
+    if (intent === 'add_receiver') assert.equal(wrapper.bridge_device_id, 2);
+    const submitted = await fetch(wrapper.submit_url, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session_id: wrapper.offer.session_id })
+    });
+    assert.equal(submitted.status, 200);
+    assert.equal((await submitted.json()).session_id, wrapper.offer.session_id);
+    const result = intent === 'add_receiver' ? 'Linked device paired' : 'Phone paired';
+    await waitFor(() => evaluate(`document.querySelector('#pair-result').textContent.includes(${JSON.stringify(result)})`), 'consumed QR did not show a result');
+    assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
   }
-  await evaluate("document.querySelector('#pair-cancel').click()");
-  await new Promise(resolve => setTimeout(resolve, 100));
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/i);
-  await evaluate("document.querySelector('#pair-host-label').value = 'Edited Pack'; document.querySelector('#pair-new').click()");
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.querySelector('#pair-session').textContent.includes('2222')")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
+  await showQr(1);
+  assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /could not open a pairing address/);
+  assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#pair-fallback').open"), false);
+  await click('#pair-fallback summary');
+  async function enter(text) {
+    await evaluate("document.querySelector('#pair-request').value = " + JSON.stringify(text)
+      + "; document.querySelector('#pair-request').dispatchEvent(new Event('input'))");
   }
-  assert.equal(await evaluate("document.querySelector('#pair-offer-json').textContent"), currentOfferJson, 'second offer bytes must be exact');
-  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Edited Pack');
-  assert.equal(await evaluate("document.querySelector('#pair-provider').textContent"), 'Unspecified — chosen in ntfy on your phone');
-  await evaluate("document.querySelector('#pair-offline summary').click()");
-  await evaluate("document.querySelector('#pair-request').value = '{\"session_id\":\"different-session\"}'; document.querySelector('#pair-request').dispatchEvent(new Event('input')); document.querySelector('#pair-submit').click()");
+  await enter('x'.repeat(11265));
+  assert.equal(await evaluate("document.querySelector('#pair-submit').disabled"), true);
+  await enter('{"session_id":"different-session"}');
+  await click('#pair-submit');
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /different QR/);
-  await evaluate(`document.querySelector('#pair-request').value = ${JSON.stringify(expectedRequest.toString())}; document.querySelector('#pair-request').dispatchEvent(new Event('input', {bubbles:true}))`);
-  assert.equal(await evaluate("document.querySelector('#pair-submit').disabled"), false, 'valid bounded sealed request should enable submit');
-  const requestFile = path.join(profile, 'sealed-request.json');
-  await writeFile(requestFile, expectedRequest);
-  const documentNode = await cdp('DOM.getDocument');
-  const fileNode = await cdp('DOM.querySelector', { nodeId: documentNode.root.nodeId, selector: '#pair-file' });
-  await cdp('DOM.setFileInputFiles', { files: [requestFile], nodeId: fileNode.nodeId });
-  await waitFor(() => evaluate("!document.querySelector('#pair-request').value && !document.querySelector('#pair-submit').disabled"), 'sealed request file was not read');
-  await evaluate("document.querySelector('#pair-submit').click()");
-  assert.equal(await evaluate("['pair-new','pair-cancel','pair-submit'].every(id => document.getElementById(id).disabled)"), true, 'session actions should be disabled while submitting');
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.querySelector('#pair-result').textContent.includes('Phone paired!')")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.equal(await evaluate("document.querySelector('#pair-receipt')"), null, 'The shared UI should have no receipt control');
-  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted v3.*https:\/\/push\.example\.test/);
-  assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true, 'consumed QR should be retired');
-  await evaluate(`document.querySelector('#pair-request').value = 'x'.repeat(11265); document.querySelector('#pair-request').dispatchEvent(new Event('input', {bubbles:true}))`);
-  assert.equal(await evaluate("document.querySelector('#pair-submit').disabled"), true, 'oversized request must be blocked before submission');
-  assert.equal(apiCalls.filter(x => x === 'pairing_submit').length, 1, 'only the bounded request should reach the API');
-  assert.deepEqual(receivedRequest, expectedRequest);
+  assert.equal(apiCalls.includes('pairing_submit'), false);
+  await enter(signedRequest);
+  await click('#pair-submit');
+  await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('Pairing request accepted. Check Collie IM')"), 'pasted request did not report acceptance');
+  assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').value"), true);
+
+  await showQr(2);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /tap Pair/);
+  assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
+  await submitQr('pair_bridge');
   await waitFor(() => evaluate("!document.querySelector('#pair-linked').disabled"), 'linked pairing did not become available');
-  await evaluate("document.querySelector('#pair-offline summary').click(); document.querySelector('#pair-linked').click()");
-  let automatic;
-  for (let i = 0; i < 100; i++) {
-    automatic = await evaluate("document.querySelector('#pair-offer-json').textContent");
-    if (automatic.includes('33333333-3333-4333-8333-333333333333')) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  const wrapper = JSON.parse(automatic);
-  assert.equal(wrapper.collie_pairing_transport, 1);
-  assert.equal(wrapper.bridge_device_id, 2);
-  assert.equal(wrapper.offer.intent, 'add_receiver');
-  assert.equal(await evaluate("document.querySelector('#pair-qr path').getAttribute('d')"), 'M0 0h1v1z');
-  assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
-  const submitted = await fetch(wrapper.submit_url, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ session_id: wrapper.offer.session_id })
-  });
-  assert.equal(submitted.status, 200);
-  assert.equal((await submitted.json()).session_id, automaticSession);
-  for (let i = 0; i < 100; i++) {
-    if (await evaluate("document.querySelector('#pair-result').textContent.includes('https://new.example.test')")) break;
-    await new Promise(resolve => setTimeout(resolve, 100));
-  }
-  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Phone paired.*Encrypted v4.*https:\/\/new\.example\.test/);
-  assert.equal(await evaluate("document.querySelector('#pair-qr path')"), null);
-  await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'new device did not appear');
+  await showQr(3);
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled')"), 're-pair was not cancelled');
+  assert.deepEqual(cancelled, [ids[2]]);
+  assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
+
+  await showQr(4, '#pair-linked');
+  await submitQr('add_receiver');
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted v4.*https:\/\/new\.example\.test/);
+  await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted v3\s+Primary · Active/);
   assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Linked tablet\s+Encrypted v4\s+Linked · Active/);
   const confirmRevocation = async accept => {
@@ -307,9 +295,23 @@ try {
   await waitFor(() => evaluate("document.querySelector('#devices-list li:last-child').innerText.includes('Revoked')"), 'revoked state did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary · Active/);
   assert.equal(await evaluate("document.querySelector('.device-revoke')"), null);
-  for (const route of ['pairing_create', 'pairing_status', 'pairing_cancel', 'pairing_submit', 'enrollment_revoke']) assert.ok(apiCalls.includes(route), `${route} should be exercised`);
+  assert.equal(apiCalls.filter(route => route === 'pairing_submit').length, 1);
+  assert.ok(!apiCalls.some(route => ['import_enrollment', 'get_phone_link'].includes(route)));
+  remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only',
+    route: { kind: 'url' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: false } };
+  await waitFor(() => evaluate("document.querySelector('#pair-new').disabled"), 'Pair phone allowed an unavailable required push server');
+  assert.equal(await evaluate("document.querySelector('#pair-provider-setup').hidden"), true);
+  await click('nav a[href="#remote"]');
+  assert.equal(await evaluate("document.querySelector('[data-public-provider]').hidden"), true);
+  remote = { ...remote, provider: { state: 'running', responding: true } };
+  await waitFor(() => evaluate("!document.querySelector('[data-public-provider]').hidden"), 'active route details not shown');
+  assert.equal(await evaluate("document.querySelector('#remote-tls').textContent"), 'Your HTTPS proxy');
+  await click('nav a[href="#hosting"]');
+  await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
+  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Encrypted Signal wakes.*Legacy unkeyed MollySocket/s);
+  assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  console.log('Headless browser proof passed: primary and linked QR, countdown, offline upload, receiver list, declined and confirmed revocation, and active primary.');
+  console.log('Headless browser proof passed: primary QR and re-pair, linked QR, unavailable routes, active endpoints and v4 revocation.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

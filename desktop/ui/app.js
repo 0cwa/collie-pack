@@ -25,27 +25,10 @@ async function invoke(command, args) {
   if (desktopTransport) return window.__TAURI__.core.invoke(command, args);
   if (!webToken) throw new Error('A web session token is required.');
   const token = webToken;
-  let payload = args || {};
-  if (command === 'import_enrollment') {
-    const picker = document.createElement('input');
-    picker.type = 'file';
-    picker.accept = '.json,application/json';
-    const file = await new Promise((resolve) => {
-      picker.addEventListener('change', () => resolve(picker.files?.[0] || null), { once: true });
-      picker.addEventListener('cancel', () => resolve(null), { once: true });
-      picker.click();
-    });
-    if (!file) return { outcome: 'cancelled' };
-    if (file.size > 8192) throw new Error('The file is too large to be an enrollment.');
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    let binary = '';
-    for (const byte of bytes) binary += String.fromCharCode(byte);
-    payload = { contents_base64: btoa(binary) };
-  }
   const response = await fetch(`/api/${encodeURIComponent(command)}`, {
     method: 'POST',
     headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(args || {}),
     cache: 'no-store'
   });
   if (response.status === 401 && webToken === token) setWebToken(null);
@@ -110,9 +93,9 @@ function showDevices(st) {
   const list = $('devices-list');
   const empty = $('devices-empty');
   empty.hidden = devices.length > 0;
-  const text = !st ? 'Start background services to read enrollments.'
-    : st.devices_verified ? 'No devices enrolled.'
-    : 'This relay cannot verify its enrollments yet.';
+  const text = !st ? 'Start background services in Overview to view devices.'
+    : st.devices_verified ? 'No devices paired.'
+    : 'Pack could not verify the devices yet.';
   say(empty, text);
   list.hidden = devices.length === 0;
   const active = devices.filter(d => d.active === true || d.active == null);
@@ -139,7 +122,7 @@ function showDevices(st) {
     heading.className = 'row';
     const title = document.createElement('strong');
     const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
-    title.textContent = device.label || device.instance || (role ? `${role} phone` : 'Imported enrollment');
+    title.textContent = device.label || device.instance || (role ? `${role} phone` : 'Existing device');
     const badge = document.createElement('span');
     badge.className = 'badge';
     badge.textContent = modeText(device);
@@ -188,7 +171,7 @@ function showHosting(st) {
   const remote = st?.remote;
   const local = st?.local_provider_enabled;
   say($('colliesocket'), ...sidecarText(st?.colliesocket));
-  say($('whistle'), local ? sidecarText(st.whistle)[0] : 'Off');
+  say($('whistle'), local ? (st.whistle.responding ? 'Ready' : sidecarText(st.whistle)[0]) : 'Off');
   const whistleStatuses = [];
   if (remote) whistleStatuses.push(`Public on :18081${remote.provider.responding ? '' : ` · ${sidecarText(remote.provider)[0]}`}`);
   if (local) whistleStatuses.push(`Local KDE on :18080${st.whistle.responding ? '' : ` · ${sidecarText(st.whistle)[0]}`}`);
@@ -205,7 +188,7 @@ function showHosting(st) {
   $('provider-route').textContent = st ? provider[st.phone_provider] || 'Endpoint unverified' : 'Supervisor stopped';
   const policyNote = remote?.endpoint_policy === 'allow_external'
     ? 'The relay permits external providers subject to its configuration.'
-    : 'The current relay policy blocks sends to the other origin. Reconfigure ntfy and update the enrollment, or explicitly allow external providers.';
+    : 'The current relay policy blocks sends to the other origin. Set ntfy to the Pack URL and pair again, or allow external providers.';
   let warning = '';
   if (remote && st.phone_provider === 'different_origin') {
     warning = `An active device uses an endpoint outside ${remote.public_url}. ${policyNote}`;
@@ -228,7 +211,6 @@ function showHosting(st) {
   if (desktopTransport) showBarkup(st);
   showDevices(st);
   showRemote(remote, !!st);
-  showEnrollmentSetup(st);
   updatePairingControls();
   updateKupControls();
 }
@@ -359,10 +341,11 @@ let kupBusy = false;
 let kupPoll = false;
 function providerText(details) {
   if (!details?.provider) return 'No provider selected';
-  const auth = `auth: ${details.auth_method || 'unknown'}`;
-  return `${details.provider} (${details.url ? details.url + ', ' : ''}${auth})`;
+  const settings = [details.url, details.url && details.auth_method && `auth: ${details.auth_method}`].filter(Boolean);
+  return settings.length ? `${details.provider} (${settings.join(', ')})` : details.provider;
 }
 function updateKupControls() {
+  $('kup-local-endpoint').hidden = $('kup-switch').hidden && !hosting?.whistle?.responding;
   $('kup-local-warning').hidden = kup?.state !== 'ours' || !!hosting?.local_provider_enabled;
 }
 function showKup(k) {
@@ -373,7 +356,6 @@ function showKup(k) {
     : providerText(k.current);
   say($('kup-text'), text, unavailable ? 'bad' : '');
   $('kup-switch').hidden = unavailable || k.state === 'ours' || !!k.saved;
-  $('kup-set').textContent = `Switch from ${k.current?.url || k.current?.provider || 'no provider'} to http://127.0.0.1:18080`;
   $('kup-restore').hidden = !k.saved;
   $('kup-restore').disabled = unavailable || kupBusy;
   $('kup-saved').hidden = !k.saved;
@@ -471,6 +453,9 @@ function tunnelText(r) {
   return r.tunnel.last_exit ? [`Reconnecting · ${r.tunnel.last_exit}`, 'bad'] : ['Starting…', ''];
 }
 function showRemote(r, online) {
+  const providerReady = r?.provider.responding === true;
+  for (const node of document.querySelectorAll('[data-public-provider]')) node.hidden = !providerReady;
+  if (!providerReady) hidePassword();
   const changed = r?.public_url !== shownRemoteUrl;
   if (changed) {
     shownRemoteUrl = r?.public_url;
@@ -577,7 +562,7 @@ $('phone-password-show').addEventListener('click', async ({ currentTarget }) => 
   const request = ++passwordRequest;
   try {
     const login = await invoke('phone_login');
-    if (login && request === passwordRequest && view === 'remote') {
+    if (login && request === passwordRequest && view === 'remote' && hosting?.remote?.provider.responding) {
       $('phone-password').textContent = login.password;
       currentTarget.textContent = 'Hide';
       currentTarget.setAttribute('aria-label', 'Hide subscriber password');
@@ -585,10 +570,6 @@ $('phone-password-show').addEventListener('click', async ({ currentTarget }) => 
   } catch (e) { feedback('remote-msg', `Could not read the subscriber password: ${e}`, 'bad'); }
 });
 
-let setupRoute;
-let shownLink;
-let phoneLinkBusy = false;
-let importingEnrollment = false;
 let pairingSession = null;
 let pairingRequestBytes = null;
 let pairingPoll = false;
@@ -604,12 +585,18 @@ function drawPairingQr(size, path) {
   svg.replaceChildren(shape);
 }
 function updatePairingControls() {
-  const label = $('pair-host-label');
-  if (hosting && !label.dataset.initialized) {
-    if (!label.value) label.value = hosting.pairing_host_label || label.placeholder;
-    label.dataset.initialized = 'true';
-  }
-  $('pair-new').disabled = pairingBusy || !hosting || !$('pair-consent').checked;
+  const remote = hosting?.remote;
+  const canUseExternal = !remote || remote.endpoint_policy === 'allow_external';
+  const managedPushReady = remote?.provider.responding === true;
+  const text = !hosting ? 'Start background services in Overview to pair a phone.'
+    : !canUseExternal && !managedPushReady ? 'Wait for the public push server in Push Server & Public Access, then pair your phone.'
+    : canUseExternal ? 'Set up ntfy with a reachable HTTPS push server on your phone. Pair on the same trusted private network.'
+    : 'Pair on the same trusted private network.';
+  say($('pair-readiness'), text);
+  $('pair-provider-setup').hidden = !managedPushReady;
+  $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
+  $('pair-new').textContent = pairingSession?.intent === 'pair_bridge' ? 'New QR' : 'Pair phone';
+  $('pair-new').disabled = pairingBusy || !hosting || (!canUseExternal && !managedPushReady);
   const accounts = [...new Set((hosting?.devices || [])
     .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
       && d.account_id && /^encrypted_v[1-4]$/.test(d.mode))
@@ -622,54 +609,52 @@ function updatePairingControls() {
     pairingAccounts = accounts;
   }
   $('pair-account-field').hidden = accounts.length < 2;
-  $('pair-linked').hidden = accounts.length === 0;
+  $('pair-linked-row').hidden = accounts.length === 0;
   $('pair-linked').disabled = $('pair-new').disabled || !accountSelect.value;
   $('pair-submit').disabled = pairingBusy || !pairingSession || !pairingRequestBytes?.length;
+  $('pair-request').disabled = pairingBusy || !pairingSession;
   $('pair-cancel').hidden = !pairingSession;
   $('pair-cancel').disabled = pairingBusy;
-  $('pair-request').disabled = $('pair-file').disabled = pairingBusy || !pairingSession;
 }
 function retirePairing() {
   pairingSession = null;
   pairingRequestBytes = null;
   $('pair-request').value = '';
-  $('pair-file').value = '';
-  $('pair-offer-json').textContent = '';
-  $('pair-offer-json').hidden = $('pair-copy-offer').hidden = true;
+  $('pair-fallback').open = false;
+  $('pair-fallback').hidden = true;
   $('pair-qr').replaceChildren();
   $('pair-box').hidden = true;
+  $('pair-route-help').hidden = true;
 }
 async function newPairing(intent) {
-  if (pairingBusy || !hosting || !$('pair-consent').checked) return;
+  if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
   pairingBusy = true;
   updatePairingControls();
-  feedback('pair-msg', 'Creating a fresh single-use offer…');
+  feedback('pair-msg', 'Creating a single-use QR…');
+  feedback('pair-result', '');
   try {
     if (pairingSession) {
       await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
       retirePairing();
     }
-    const label = $('pair-host-label');
     const detail = await invoke('pairing_create', {
-      hostLabel: label.value.trim() || hosting.pairing_host_label || label.placeholder,
+      hostLabel: hosting.pairing_host_label || 'This Collie Pack',
       ttlSeconds: 300,
       intent,
       accountId: intent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null
     });
-    const payload = detail.payload_json || detail.offer_json;
-    $('pair-offer-json').textContent = payload;
-    $('pair-offer-json').hidden = $('pair-copy-offer').hidden = false;
     const offer = detail.offer;
+    const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
     drawPairingQr(detail.size, detail.path);
     $('pair-host').textContent = offer.host_label;
-    $('pair-provider').textContent = offer.provider_origin || 'Unspecified — chosen in ntfy on your phone';
-    $('pair-session').textContent = offer.session_id;
+    $('pair-provider').textContent = offer.provider_origin ? ` · ${offer.provider_origin}` : '';
     $('pair-box').hidden = false;
-    feedback('pair-result', '');
-    const automatic = !!JSON.parse(payload).submit_url;
-    feedback('pair-msg', automatic ? 'Waiting for phone to scan and approve…'
-      : 'Scan in Collie IM, then share the encrypted request using the option below.', 'ok');
+    $('pair-route-help').hidden = false;
+    feedback('pair-msg', 'Scan in Collie IM under Settings → Notifications → Configure UnifiedPush, then tap Pair. Keep this QR private.', 'ok');
+    $('pair-route-help').textContent = transport.submit_url
+      ? 'If the phone can’t reach Pack, connect both devices to the same trusted private network, or paste the request from Collie IM.'
+      : 'Pack could not open a pairing address. Connect both devices to the same trusted private network for automatic pairing, or paste the request from Collie IM.';
     updatePairingClock();
   } catch (error) { feedback('pair-msg', `Could not create pairing offer: ${error}`, 'bad'); }
   finally { pairingBusy = false; updatePairingControls(); }
@@ -677,7 +662,27 @@ async function newPairing(intent) {
 function updatePairingClock() {
   if (!pairingSession) return;
   const remaining = Math.max(0, pairingSession.expires_at - Math.floor(Date.now() / 1000));
+  $('pair-box').hidden = remaining === 0;
+  $('pair-route-help').hidden = remaining === 0;
+  $('pair-fallback').hidden = remaining === 0;
+  if (remaining === 0) {
+    pairingRequestBytes = null;
+    $('pair-request').value = '';
+    $('pair-submit').disabled = true;
+  }
   $('pair-countdown').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+}
+function showPaired(device, pasted = false, warning) {
+  const result = pasted ? 'Pairing request accepted. Check Collie IM on your phone.'
+    : pairingSession?.intent === 'add_receiver' ? 'Linked device paired.' : 'Phone paired.';
+  const status = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
+    ? `${modeText(device)} · ${device.endpoint_origin || 'provider origin unverified'}.`
+    : 'Device status could not yet be verified.';
+  feedback('pair-result', [result, status, warning].filter(Boolean).join(' '), 'ok');
+  retirePairing();
+  updatePairingControls();
+  feedback('pair-msg', '');
+  void refreshHosting();
 }
 async function refreshPairing() {
   if (!pairingSession || pairingBusy || pairingPoll || view !== 'enroll') return;
@@ -686,19 +691,11 @@ async function refreshPairing() {
   try {
     const { state, enrollment: device } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session === pairingSession && !pairingBusy && state === 'consumed') {
-      if (['encrypted_v3', 'encrypted_v4'].includes(device?.mode)) {
-        feedback('pair-result', `Phone paired. ${modeText(device)} · ${device.endpoint_origin || 'provider origin unverified'}.`, 'ok');
-      } else {
-        feedback('pair-result', 'Phone paired! Device status could not yet be verified.', 'ok');
-      }
-      retirePairing();
-      updatePairingControls();
-      feedback('pair-msg', '');
-      void refreshHosting();
+      showPaired(device);
     } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
       retirePairing();
       updatePairingControls();
-      feedback('pair-msg', `Pairing session ${state}. Create a new QR to continue.`, state === 'consumed' ? 'ok' : 'bad');
+      feedback('pair-msg', `Pairing ${state}. Select Pair phone to try again.`, 'bad');
     }
   } catch { /* The active offer remains visible; the next poll can recover. */ }
   finally { pairingPoll = false; }
@@ -706,7 +703,6 @@ async function refreshPairing() {
 $('pair-new').addEventListener('click', () => newPairing('pair_bridge'));
 $('pair-linked').addEventListener('click', () => newPairing('add_receiver'));
 $('pair-account').addEventListener('change', updatePairingControls);
-$('pair-consent').addEventListener('change', updatePairingControls);
 $('pair-cancel').addEventListener('click', async () => {
   if (pairingBusy || !pairingSession) return;
   pairingBusy = true;
@@ -714,138 +710,43 @@ $('pair-cancel').addEventListener('click', async () => {
   try {
     await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
     retirePairing();
-    feedback('pair-msg', 'Pairing cancelled. Select New QR when ready.');
+    feedback('pair-msg', 'Pairing cancelled.');
   } catch (error) { feedback('pair-msg', `Could not cancel the pairing session: ${error}`, 'bad'); }
   finally { pairingBusy = false; updatePairingControls(); }
 });
-$('pair-request').addEventListener('input', () => {
-  const text = $('pair-request').value;
-  pairingRequestBytes = text.length <= 11264 ? new TextEncoder().encode(text) : null;
+$('pair-request').addEventListener('input', ({ currentTarget }) => {
+  pairingRequestBytes = currentTarget.value.length <= 11264 ? new TextEncoder().encode(currentTarget.value) : null;
   if (pairingRequestBytes?.length > 11264) pairingRequestBytes = null;
-  $('pair-file').value = '';
-  if (text && !pairingRequestBytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
+  feedback('pair-result', currentTarget.value && !pairingRequestBytes ? 'Pairing request exceeds 11,264 bytes.' : '', 'bad');
   updatePairingControls();
-});
-$('pair-file').addEventListener('change', async ({ currentTarget }) => {
-  const file = currentTarget.files?.[0];
-  const session = pairingSession;
-  pairingRequestBytes = null;
-  updatePairingControls();
-  try {
-    const bytes = file && file.size <= 11264 ? new Uint8Array(await file.arrayBuffer()) : null;
-    if (session !== pairingSession || file !== currentTarget.files?.[0]) return;
-    pairingRequestBytes = bytes;
-    $('pair-request').value = '';
-    if (file && !bytes) feedback('pair-result', 'Sealed request exceeds 11264 bytes.', 'bad');
-  } catch {
-    if (session === pairingSession && file === currentTarget.files?.[0]) {
-      feedback('pair-result', 'Could not read the sealed request file.', 'bad');
-    }
-  } finally { updatePairingControls(); }
-});
-$('pair-copy-offer').addEventListener('click', async () => {
-  try { await navigator.clipboard.writeText($('pair-offer-json').textContent); feedback('pair-msg', 'Exact QR payload copied.', 'ok'); }
-  catch { feedback('pair-msg', 'Clipboard unavailable; select the payload in the offline setup details.', 'bad'); }
 });
 $('pair-submit').addEventListener('click', async () => {
-  if (pairingBusy || !pairingSession || !pairingRequestBytes?.length) return;
+  if ($('pair-submit').disabled) return;
   let sessionId;
-  try { sessionId = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(pairingRequestBytes))?.session_id; }
-  catch {
-    feedback('pair-result', 'Choose the sealed request JSON from Collie IM.', 'bad');
+  try {
+    sessionId = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(pairingRequestBytes))?.session_id;
+  } catch {
+    feedback('pair-result', 'Paste the pairing request from Collie IM.', 'bad');
     return;
   }
   if (sessionId !== pairingSession.session_id) {
-    feedback('pair-result', 'This request is for a different QR. Scan the current offer in Collie IM.', 'bad');
+    feedback('pair-result', 'This request is for a different QR. Scan the current QR in Collie IM.', 'bad');
     return;
   }
   pairingBusy = true;
   updatePairingControls();
-  let binary = '';
-  for (const byte of pairingRequestBytes) binary += String.fromCharCode(byte);
-  feedback('pair-result', 'Verifying sealed request and importing enrollment…');
+  feedback('pair-result', 'Verifying pairing request…');
+  let bytes = '';
+  for (const byte of pairingRequestBytes) bytes += String.fromCharCode(byte);
   try {
-    const result = await invoke('pairing_submit', { requestBase64: btoa(binary) });
-    if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no receipt.');
-    retirePairing();
-    feedback('pair-msg', '');
-    const device = result.enrollment;
-    const summary = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
-      ? `${modeText(device)} enrollment imported. Provider ${device.endpoint_origin || 'origin unverified'}.`
-      : 'Enrollment imported. Device status could not yet be verified.';
-    feedback('pair-result', result.warning ? `${summary} ${result.warning}` : `Phone paired! ${summary}`, 'ok');
-    void refreshHosting();
+    const result = await invoke('pairing_submit', { requestBase64: btoa(bytes) });
+    if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no pairing receipt.');
+    showPaired(result.enrollment, true, result.warning);
   } catch (error) {
     feedback('pair-result', error?.message || String(error), 'bad');
-    void refreshHosting();
-  }
-  finally { pairingBusy = false; updatePairingControls(); }
-});
-function updateEnrollmentSteps() {
-  const configured = $('distributor-ready').checked && !!hosting;
-  $('enroll-link-step').hidden = !configured;
-  $('enroll-import-step').hidden = !configured;
-  $('enroll-import').disabled = importingEnrollment || !configured || !shownLink || !$('enroll-consent').checked;
-  if (configured && view === 'enroll') refreshPhoneLink();
-}
-function showEnrollmentSetup(st) {
-  const remote = st?.remote;
-  const key = JSON.stringify([!!st, remote?.public_url, remote?.endpoint_policy]);
-  if (setupRoute !== key) {
-    setupRoute = key;
-    $('distributor-ready').checked = false;
-    $('enroll-consent').checked = false;
-  }
-  $('distributor-ready').disabled = !st;
-  $('phone-server').hidden = !remote;
-  $('phone-server-external').hidden = !!remote;
-  if (remote) {
-    $('phone-server-url').textContent = remote.public_url;
-    $('phone-external-option').hidden = remote.endpoint_policy !== 'allow_external';
-  }
-  if (!st) {
-    shownLink = null;
-    $('link-box').hidden = true;
-  }
-  updateEnrollmentSteps();
-}
-async function refreshPhoneLink() {
-  if (phoneLinkBusy || shownLink || !hosting || !$('distributor-ready').checked) return;
-  phoneLinkBusy = true;
-  try {
-    const link = await invoke('get_phone_link');
-    const svg = $('link-qr');
-    const q = 4; // Quiet zone, in modules.
-    svg.setAttribute('viewBox', `${-q} ${-q} ${link.size + 2 * q} ${link.size + 2 * q}`);
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', link.path);
-    path.setAttribute('fill', '#000');
-    svg.replaceChildren(path);
-    $('link-text').textContent = link.link;
-    shownLink = link.link;
-    $('link-box').hidden = false;
-    $('link-msg').hidden = true;
-    updateEnrollmentSteps();
-  } catch (error) { feedback('link-msg', `Could not show the relay code: ${error}`, 'bad'); }
-  finally { phoneLinkBusy = false; }
-}
-$('distributor-ready').addEventListener('change', updateEnrollmentSteps);
-$('enroll-consent').addEventListener('change', updateEnrollmentSteps);
-$('enroll-import').addEventListener('click', async () => {
-  importingEnrollment = true;
-  updateEnrollmentSteps();
-  feedback('enroll-msg', 'Choose the enrollment file…');
-  try {
-    const r = await invoke('import_enrollment');
-    const warning = r.cleanup_warning ? ` ${r.cleanup_warning}.` : '';
-    if (r.outcome === 'imported') feedback('enroll-msg', `Enrollment imported.${warning}`, 'ok');
-    else if (r.outcome === 'failed') feedback('enroll-msg', `Import failed: ${r.error}${warning}`, 'bad');
-    else feedback('enroll-msg', '');
-  } catch (e) { feedback('enroll-msg', `Import failed: ${e}`, 'bad'); }
-  finally {
-    importingEnrollment = false;
-    updateEnrollmentSteps();
-    refreshHosting();
+  } finally {
+    pairingBusy = false;
+    updatePairingControls();
   }
 });
 

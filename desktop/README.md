@@ -1,6 +1,6 @@
 # Collie Pack desktop (Linux/KDE)
 
-A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.collie.Pack`). Pack runs CollieSocket for the phone and can also run Collie Whistle as a push server. Normal desktop installs need no Docker, root, phone VPN or always-on Linux box. See [the spec](../docs/SPEC.md).
+A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.collie.Pack`). Pack runs CollieSocket for the phone and can also run Collie Whistle as a push server and Collie Barkup for local encrypted backups. Normal desktop installs need no Docker, root, phone VPN or always-on Linux box. See [the spec](../docs/SPEC.md).
 
 ## Overview
 
@@ -46,7 +46,7 @@ when the receiver ID identifies a single enrollment for revocation.
 
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
-Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. The browser transport hides KDE and Start-at-login controls while shared hosting, route, enrollment and device controls use the same supervisor.
+Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. The browser transport hides desktop controls while shared hosting, public access and device pairing use the same supervisor.
 
 The built-in HTTP server listens only on loopback. Use `--listen` to change the local port or bind to IPv6 loopback, for example `--listen '[::1]:18090'`. For remote access, use a trusted TLS reverse proxy on the same machine or a secure tunnel to the loopback address. The session token is still required. Remove `--allow-non-loopback` from older commands and point `--listen` at loopback.
 
@@ -61,7 +61,7 @@ Optional. Saving a route turns on token-guarded Collie Whistle at `127.0.0.1:180
 | Tailscale Funnel | Run `tailscale funnel --bg 18081` on this computer and enter the hostname. | This computer |
 | Reverse proxy / own HTTPS URL | Point Caddy, Nginx, self-hosted sish or your own route at `http://127.0.0.1:18081`. | Your proxy or relay |
 
-In Cloudflare Zero Trust, create a tunnel and select `cloudflared`. Copy the **Tunnel Token** into Pack. The tunnel creation screen does not ask for a domain yet. Under **Published Application Routes**, select a Cloudflare DNS domain, route it to `http://127.0.0.1:18081` and enter the resulting **Public Hostname** in Pack. Quick tunnels on `trycloudflare.com` change URL after restart, breaking phone push.
+In Cloudflare Zero Trust, create a tunnel and select `cloudflared`. Paste the **Tunnel Token** so Pack can run the connector. Under **Published Application Routes**, point a Cloudflare-managed hostname to `http://127.0.0.1:18081` and enter that **Public Hostname** in Pack. Quick tunnel URLs change on restart and break push for paired phones.
 
 Pack retries its own tunnels at the same hostname. **Check from outside** probes health and verifies that an anonymous subscription receives HTTP 403. Set ntfy to the server URL and add the displayed subscriber credentials under Manage users. The username is `collie`. The password and HTTPS termination point appear alongside the route. [pico+](https://pico.sh/plus), [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/), [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel).
 
@@ -70,12 +70,12 @@ By default, the relay permits only that HTTPS origin and requires an `up=1` quer
 ## Devices
 
 1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
-2. In **Devices**, choose **Pair primary phone (QR)** and scan it in Collie IM. With an active encrypted bridge, choose **Add linked device (QR)** to authorize another receiver on the same account. On a reachable private LAN, Pack opens a temporary HTTP listener for the phone's sealed request. The offer defaults to 300 seconds (1–600 seconds), can only be used once, and closes the listener on success, cancel or expiry. HTTP has no peer authentication or availability guarantee. Use HTTPS when access crosses a trusted local network. When no safe LAN address is available, paste or upload the sealed request under the fallback details.
-3. Open **Manual / air-gapped setup** for the `mollysocket://link` QR and private enrollment file import. Exported files contain credentials and endpoint keys; transfer them privately and delete copies after import.
+2. Connect the computer and phone to the same trusted private network. In **Devices**, select **Pair phone**. Scan the QR in Collie IM under **Settings → Notifications → Configure UnifiedPush**, then tap **Pair**. Pack shows the paired phone in **Authorized devices**.
+3. If Collie IM can’t reach Pack, move both devices to the same trusted network and try a new QR, or use **Share pairing request** in Collie IM and **Paste pairing request** while the Pack QR is active. The QR expires in five minutes. For air-gapped recovery, use the [headless CLI](#headless-cli-and-web-ui).
 
-Collie IM owns the relay link and automatic Signal WebSocket fallback. Multi-provider push failover is planned for Collie Fetch. The push provider can see IP addresses, timing and topics. Encrypted enrollments protect the payload end to end. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
+CollieSocket encrypts the wake. Whistle or ntfy and the phone’s distributor pass ciphertext to Collie IM, which decrypts the wake and fetches actual messages separately from Signal. The push provider can see IP addresses, timing and topics. Legacy unkeyed MollySocket sends plaintext wakes and lacks authenticated endpoint updates. Set up Signal WebSocket fallback in Collie IM. Multi-provider push failover is planned for Collie Fetch. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
 
-**Authorized devices** lists each receiver's reported label, mode, state and
+With an active encrypted bridge, **Add linked device** authorizes another receiver on the same account. **Authorized devices** lists each receiver's reported label, mode, state and
 provider origin. **Revoke** removes push access for the selected v4 receiver
 while the Signal bridge and other receivers stay in place. The current
 CollieSocket status omits the primary flag for v4-only accounts. Real-phone
@@ -83,7 +83,7 @@ linked-device pairing and revocation remain to be verified.
 
 ## Desktop Push & System
 
-The view shows KDE's current provider URL and authentication method, and Pack's local endpoint (`http://127.0.0.1:18080`, loopback only, no auth). **Switch from … to …** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.
+The view shows KDE's current provider and Pack's local endpoint (`http://127.0.0.1:18080`, this computer only) when you can switch to it or it is ready. **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.
 
 **System** contains the background supervisor and start-at-login controls. Leaving the window keeps hosting active. The desktop controls autostart through its Background portal.
 
@@ -94,13 +94,13 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 | Piece | What it does |
 | --- | --- |
 | `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/dev.collie.Pack/`), answering the window over a Unix socket in the same place. |
-| `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, creates pairing offers, submits sealed requests and keeps manual file import available. |
+| `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, creates QR offers and accepts sealed text during an active pairing session. |
 | Starting the supervisor | The window asks the Flatpak portal (`Spawn`) for a second instance of the app running `daemon`, so it is not a child of the window. Outside a Flatpak it re-runs itself as a detached session leader. |
 | Start at login | On first run the window calls the Background portal `RequestBackground` with `autostart`. The desktop shows its own prompt; the portal writes the autostart entry. A button asks again. |
 | KUnifiedPush | Pack uses `org.kde.kunifiedpush.Management` on D-Bus. It saves the active provider, then sets the local ntfy URL with authentication disabled. The labelled switch confirms the currently displayed provider. **Restore previous provider** restores the saved selection and any overwritten ntfy settings while KDE still matches Pack’s configuration. Setup from older builds may have no saved setting. In that case, or if settings were changed independently, use KDE System Settings. |
-| Relay identity | On its first start the supervisor creates a private VAPID key (`colliesocket/vapid.key`, mode 0600) and points CollieSocket's config at it, adding `vapid_key_file` to an older config unless one sets its own key. An existing key is never replaced, because the phone may already know it. To start over, remove the whole `colliesocket/` directory, so the key and the database go together. The window shows the matching air-gapped `mollysocket://link` as text and as a QR code. |
-| Pairing request | A fresh offer is created by CollieSocket and its exact JSON bytes drive the QR and copy control. Pack forwards sealed requests only on stdin, caps them at 11,264 bytes, and displays the authenticated receipt after import. Only self-hosted policy advertises Pack's active public origin. |
-| Manual enrollment import | File chooser portal, then a private copy (mode 0600, at most 8 KiB) in `incoming/`, then CollieSocket's own `colliesocket -c <config> enrollment import --file <copy>`. Pack attempts to delete the copy afterwards, including on failure, and retries leftover cleanup when the supervisor starts; either deletion can fail, and the window then says the private copy remains without reporting an accepted import as failed. The selected original is never deleted. |
+| Relay identity | On its first start the supervisor creates a private VAPID key (`colliesocket/vapid.key`, mode 0600) and points CollieSocket's config at it, adding `vapid_key_file` to an older config unless one sets its own key. An existing key is never replaced, because the phone may already know it. To start over, remove the whole `colliesocket/` directory, so the key and the database go together. The headless CLI can show the air-gapped `mollysocket://link` QR. |
+| Pairing request | A fresh offer is created by CollieSocket and its exact JSON bytes drive the QR. Pack forwards sealed requests to CollieSocket on stdin, caps them at 11,264 bytes, and shows the pairing result. Only self-hosted policy advertises Pack's active public origin. |
+| CLI enrollment recovery | The CLI makes a private copy (mode 0600, at most 8 KiB) in `incoming/` and calls CollieSocket’s enrollment import. Pack attempts to delete the copy after the command and retries leftover cleanup when the supervisor starts. The original stays in place. |
 
 The KDE restore record is private (mode 0600). It keeps the previous URL
 verbatim, so treat it as private if that URL embeds access credentials. When KDE

@@ -172,7 +172,7 @@ configuration to remove one v4 receiver's push access. Back up the database
 before the v4 upgrade. Older binaries cannot open the migrated database.
 Real-phone linked-device acceptance remains open.
 
-### Manual / air-gapped enrollment import
+### Command-line enrollment recovery
 
 Configure the phone's ntfy distributor with the HTTPS origin and subscriber
 credentials before exporting a Collie IM enrollment. Transfer the file privately to the server (for example with `scp`

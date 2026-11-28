@@ -1,6 +1,6 @@
 //! XDG desktop portal calls (all work from a Flatpak without extra permissions):
-//! Flatpak `Spawn`, Background `RequestBackground`, FileChooser `OpenFile`.
-use std::{collections::HashMap, path::PathBuf};
+//! Flatpak `Spawn`, Background `RequestBackground`.
+use std::collections::HashMap;
 use zbus::{
     blocking::{Connection, Proxy},
     zvariant::{Fd, OwnedValue, Value},
@@ -117,64 +117,4 @@ pub fn request_background(reason: &str, commandline: &[&str]) -> Result<Backgrou
         background: flag("background"),
         autostart: flag("autostart"),
     })
-}
-
-/// The portal's file chooser. `None` if the user cancelled. In a Flatpak the returned path is a document-portal
-/// path (`/run/user/<uid>/doc/...`) that this app can read.
-pub fn choose_file(title: &str) -> Result<Option<PathBuf>, String> {
-    let conn = Connection::session().map_err(|e| e.to_string())?;
-    let mut o: HashMap<String, Value<'static>> = HashMap::new();
-    o.insert("modal".into(), Value::from(true));
-    let title = title.to_string();
-    let (code, results) = request(
-        &conn,
-        "org.freedesktop.portal.FileChooser",
-        |p, o| p.call_method("OpenFile", &(String::new(), title, o)),
-        o,
-    )?;
-    if code != 0 {
-        return Ok(None);
-    }
-    let uris = results
-        .get("uris")
-        .and_then(|v| Vec::<String>::try_from(v.try_clone().ok()?).ok())
-        .unwrap_or_default();
-    Ok(uris.first().and_then(|u| file_uri_to_path(u)))
-}
-
-pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.strip_prefix("file://")?;
-    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
-    let bytes = rest.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' && i + 3 <= bytes.len() {
-            let h = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    use std::os::unix::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_vec(out)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn uris_decode() {
-        assert_eq!(
-            file_uri_to_path("file:///run/user/1000/doc/ab/My%20file.json").unwrap(),
-            PathBuf::from("/run/user/1000/doc/ab/My file.json")
-        );
-        assert_eq!(
-            file_uri_to_path("file:///a%2").unwrap_or_default(),
-            PathBuf::from("/a%2")
-        );
-        assert!(file_uri_to_path("https://x/y").is_none());
-    }
 }

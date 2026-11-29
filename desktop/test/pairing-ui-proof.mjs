@@ -16,7 +16,8 @@ const offerJson = (sessionId, label, intent, origin) => ' ' + JSON.stringify({
   vapid_public_key: 'public', server_public_key: 'server'
 }) + ' ';
 const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222',
-  '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444'];
+  '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444',
+  '55555555-5555-4555-8555-555555555555'];
 let offer;
 let currentPayload;
 let remote = null;
@@ -64,7 +65,7 @@ const server = http.createServer(async (req, res) => {
   const body = Buffer.concat(chunks);
   if (req.method === 'POST' && req.url === '/pairing/v1/submit') {
     const request = JSON.parse(body);
-    if (request.session_id !== offer.session_id || offerCount === 1 || cancelled.includes(offer.session_id) || consumedSession === offer.session_id) {
+    if (request.session_id !== offer.session_id || cancelled.includes(offer.session_id) || consumedSession === offer.session_id) {
       res.writeHead(404, { 'Content-Type': 'application/json' });
       return res.end('{"error":"invalid_session"}');
     }
@@ -100,6 +101,10 @@ const server = http.createServer(async (req, res) => {
     let result;
     if (route === 'supervisor_status') result = status();
     else if (route === 'background_status') result = backgroundStatus;
+    else if (route === 'phone_login') {
+      if (delayPhoneLogin) await new Promise(resolve => setTimeout(resolve, 500));
+      result = { username: 'collie', password: 'synthetic-subscriber-secret' };
+    }
     else if (route === 'stop_hosting') {
       await new Promise(resolve => setTimeout(resolve, 500));
       servicesRunning = false;
@@ -112,6 +117,12 @@ const server = http.createServer(async (req, res) => {
       assert.deepEqual(payload.expectedIdentity, { supervisor_pid: supervisorPid, supervisor_instance: supervisorInstance, route_revision: routeRevision });
       routeRevision++;
       remote = null;
+      result = status();
+    } else if (route === 'set_route') {
+      const payload = JSON.parse(body);
+      routeRevision++;
+      remote = { public_url: payload.route.url, endpoint_policy: payload.endpointPolicy, route: payload.route,
+        tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
       result = status();
     }
     else if (route === 'logs_info') {
@@ -139,10 +150,10 @@ const server = http.createServer(async (req, res) => {
       const sessionId = ids[offerCount++];
       const { hostLabel, intent, accountId: selectedAccount } = JSON.parse(body);
       assert.equal(hostLabel, 'Browser Pack');
-      assert.equal(intent, offerCount === 4 ? 'add_receiver' : 'pair_bridge');
+      assert.equal(intent, selectedAccount ? 'add_receiver' : 'pair_bridge');
       assert.equal(selectedAccount, expectedPairingAccount, 'pairing_create must send the exact selected account ID');
       expectedPairingAccount = null;
-      const signedOffer = offerJson(sessionId, hostLabel, intent, offerCount === 2);
+      const signedOffer = offerJson(sessionId, hostLabel, intent, offerCount >= 2);
       const submitUrl = 'http://127.0.0.1:' + server.address().port + '/pairing/v1/submit';
       const bridgeField = intent === 'add_receiver' ? ',"bridge_device_id":2' : '';
       currentPayload = offerCount === 1 ? signedOffer :
@@ -183,7 +194,7 @@ const server = http.createServer(async (req, res) => {
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));
   if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
-    const syntheticStatus = JSON.stringify(status());
+    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true });
     const syntheticBackground = JSON.stringify(backgroundStatus);
     const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__TAURI__={core:{invoke:async(command)=>{if(command==='supervisor_status')return ${syntheticStatus};if(command==='background_status')return window.__proofBackgroundStatus;if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
@@ -332,6 +343,72 @@ try {
   dialog = null;
   await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
+  await waitFor(() => evaluate("!document.querySelector('#setup-cta').hidden"), 'verified unpaired status did not offer guided setup');
+  await evaluate("document.querySelector('#start-phone-setup').click()");
+  await waitFor(() => evaluate("location.hash === '#setup/pushes' && !document.querySelector('#setup-panel-pushes').hidden"), 'phone setup did not open on its push server step');
+  assert.equal(await evaluate("document.activeElement.id"), 'setup-pushes-title', 'setup navigation should focus the active step heading');
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external branch must require an explicit provider choice');
+  await evaluate("document.querySelector('#setup-provider-external').click()");
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
+  await evaluate("document.querySelector('#setup-next').click()");
+  await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'ntfy step was not URL-addressable');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external provider needs its exact HTTPS URL');
+  await evaluate("document.querySelector('#setup-external-url').value='https://ntfy.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
+  await evaluate("document.querySelector('#setup-next').click()");
+  await waitFor(() => evaluate("location.hash === '#setup/pair' && !document.querySelector('#setup-panel-pair').hidden"), 'pair step was not URL-addressable');
+  assert.match(await evaluate("document.querySelector('#setup-panel-pair').innerText"), /trust confirmation.*CollieSocket encrypts notification signals/s);
+  assert.match(await evaluate("document.querySelector('#pair-fallback').textContent"), /Share pairing request/);
+  await evaluate("location.hash='#setup/test'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-recovery').hidden && document.querySelector('#setup-recovery-text').textContent.includes('Pair Collie IM')"), 'direct test step did not explain its pairing prerequisite');
+  await evaluate("history.back()");
+  await waitFor(() => evaluate("location.hash === '#setup/pair' && !document.querySelector('#setup-panel-pair').hidden"), 'browser Back did not restore the current setup step');
+  await evaluate("location.hash='#setup/ntfy'; location.reload()");
+  await waitFor(() => evaluate("document.readyState === 'complete' && !document.querySelector('#setup-recovery').hidden"), 'refresh did not recover a direct setup hash');
+  await waitFor(() => evaluate("document.querySelector('#setup-recovery-text').textContent.includes('Choose an allowed push server in step 1')"), 'a transient provider choice was incorrectly persisted across refresh');
+  await evaluate("document.querySelector('nav a[href=\"#hosting\"]').click()");
+  remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only', active: false,
+    route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'stopped', responding: false } };
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Finish phone setup' && document.querySelector('#start-phone-setup').textContent === 'Recover phone setup'"), 'an unavailable saved route did not lead to recovery first');
+  remote = { ...remote, active: true, provider: { state: 'running', responding: true } };
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Continue phone setup' && document.querySelector('#start-phone-setup').hash === '#setup/ntfy'"), 'a ready saved route did not continue at the ntfy step');
+  remote = null;
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Set up a phone'"), 'clearing the temporary fixture did not restore first-run setup');
+  remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
+    route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
+  await evaluate('refreshHosting({force:true})');
+  await click('#start-phone-setup');
+  await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'a ready Pack server did not continue at ntfy');
+  assert.equal(await evaluate("document.querySelector('#setup-provider-managed').checked"), true, 'a ready Pack server should be the initial selected provider');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-managed').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), true);
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false, 'Pack credentials should allow continuing without an external URL');
+  await evaluate("location.hash='#setup/pushes'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-pushes').hidden"), 'provider choices were not shown');
+  await evaluate("document.querySelector('#setup-provider-external').click()");
+  assert.equal(await evaluate("document.querySelector('#setup-provider-external').checked && !document.querySelector('#setup-provider-managed').checked"), true, 'provider choices must be mutually exclusive');
+  await click('#setup-next');
+  await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'external provider choice did not open ntfy');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-managed').hidden"), true, 'external selection must hide Pack credentials');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), false, 'external selection must show its URL and credential instructions');
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external selection must require its exact URL');
+  await evaluate("document.querySelector('#setup-external-url').value='https://ntfy.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
+  await evaluate("location.hash='#setup/pushes'; document.querySelector('#setup-provider-managed').click()");
+  await click('#setup-next');
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-ntfy').hidden"), 'Pack provider choice did not return to managed ntfy instructions');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-managed').hidden"), false);
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), true);
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false, 'managed setup must not depend on the external URL field');
+  remote = null;
+  await evaluate('setupProviderChoice = null');
+  await evaluate('refreshHosting({force:true})');
+  await evaluate("document.querySelector('nav a[href=\"#hosting\"]').click()");
+  await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not return after setup recovery');
   await evaluate("window.__proofOriginalFetch = window.fetch; window.__proofOfflineStatus = false; window.fetch = new Proxy(window.fetch, { apply(target, receiver, args) { if (window.__proofOfflineStatus && args[0] === '/api/supervisor_status') return Promise.reject(new TypeError('offline status fixture')); return Reflect.apply(target, receiver, args); } })");
   await evaluate("window.__proofOfflineStatus = true; refreshHosting({force:true})");
   await waitFor(() => evaluate("document.querySelector('#background-state').textContent.includes('current service state is unknown')"),
@@ -381,6 +458,15 @@ try {
   await click('#pair-new');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('could not confirm whether it created a QR')"), 'an uncertain QR creation result did not explain how to recover');
   assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /invalid_enrollment|diagnostic/);
+  await evaluate("location.hash='#setup/pushes'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-pushes').hidden"), 'guided pairing did not return to the push server step');
+  await evaluate("document.querySelector('#setup-provider-external').click()");
+  await click('#setup-next');
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-ntfy').hidden"), 'guided pairing did not show external ntfy setup');
+  await evaluate("document.querySelector('#setup-external-url').value='https://ntfy.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
+  await click('#setup-next');
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-pair').hidden"), 'guided pairing step did not open');
+  assert.equal(await evaluate("document.querySelector('#setup-pair-external-url-value').textContent"), 'https://ntfy.example.test');
   await showQr(1);
   assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /could not open a local pairing address/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false);
@@ -409,19 +495,48 @@ try {
   await click('#pair-submit');
   await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('Pairing request accepted. Check Collie IM')"), 'pasted request did not report acceptance');
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').value"), true);
-
+  await waitFor(() => evaluate("!document.querySelector('#setup-next').disabled && !document.querySelector('#pair-result').hidden"), 'guided paste acceptance did not preserve its receipt and enable the next step');
+  await click('#setup-next');
+  await waitFor(() => evaluate("location.hash === '#setup/test' && !document.querySelector('#setup-panel-test').hidden"), 'accepted guided pairing did not continue to the test step');
+  assert.match(await evaluate("document.querySelector('#setup-observed-state').textContent"), /Pack reports an authorized device.*does not confirm/);
+  assert.match(await evaluate("document.querySelector('#setup-panel-test').innerText"), /Test my push.*Pack cannot observe whether the phone received the test/s);
+  await click('#setup-panel-test a[href="#hosting"]');
+  await waitFor(() => evaluate("location.hash === '#hosting' && !document.querySelector('#paired-help').hidden"), 'Done did not return the paired user to Overview');
+  await click('nav a[href="#enroll"]');
+  await waitFor(() => evaluate("!document.querySelector('#enroll').hidden"), 'Devices did not reopen after guided setup');
+  primaryPaired = false;
+  linkedPaired = false;
+  await evaluate('refreshHosting({force:true})');
+  await evaluate("setupProviderChoice='external'; location.hash='#setup/pushes'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-pushes').hidden"), 'second guided pairing did not open its provider step');
+  await click('#setup-next');
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-ntfy').hidden"), 'second guided pairing did not open ntfy setup');
+  await click('#setup-next');
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-pair').hidden"), 'second guided pairing did not open its pairing step');
   await showQr(2);
+  await submitQr('pair_bridge');
+  await waitFor(() => evaluate("!document.querySelector('#setup-next').disabled && !document.querySelector('#pair-result').hidden"), 'guided QR acceptance did not preserve its receipt and enable the next step');
+  await click('#setup-next');
+  await waitFor(() => evaluate("location.hash === '#setup/test' && !document.querySelector('#setup-panel-test').hidden"), 'guided QR acceptance did not continue to Test my push');
+  assert.match(await evaluate("document.querySelector('#setup-panel-test').innerText"), /Test my push.*Pack cannot observe whether the phone received the test/s);
+  await click('#setup-panel-test a[href="#hosting"]');
+  await waitFor(() => evaluate("location.hash === '#hosting' && !document.querySelector('#paired-help').hidden"), 'guided QR Done did not return to Overview');
+  await click('nav a[href="#enroll"]');
+  await waitFor(() => evaluate("!document.querySelector('#enroll').hidden"), 'Devices did not reopen after guided QR pairing');
+
+  await showQr(3);
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
   await submitQr('pair_bridge');
+  await waitFor(() => evaluate("document.querySelector('#setup-cta').hidden && !document.querySelector('#paired-help').hidden"), 'a verified paired user did not get device-management and delivery-test help');
   await waitFor(() => evaluate("!document.querySelector('#pair-linked').disabled"), 'linked pairing did not become available');
-  await showQr(3);
+  await showQr(4);
   nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled')"), 're-pair was not cancelled');
-  assert.deepEqual(cancelled, [ids[2]]);
+  assert.deepEqual(cancelled, [ids[3]]);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
 
   const accountTwo = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -473,9 +588,9 @@ try {
   expectedPairingAccount = accountTwo;
   delayPairingCreate = true;
   await click('#pair-linked');
-  await waitFor(() => apiCalls.filter(route => route === 'pairing_create').length === 4 && evaluate("document.querySelector('#pair-account').disabled"), 'account selection was not disabled during QR creation');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_create').length === 5 && evaluate("document.querySelector('#pair-account').disabled"), 'account selection was not disabled during QR creation');
   await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountThree)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
-  await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M4 0h1v1z'"), 'linked QR creation did not finish');
+  await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M5 0h1v1z'"), 'linked QR creation did not finish');
   assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
@@ -526,6 +641,58 @@ try {
   remote = { ...remote, provider: { state: 'running', responding: true } };
   await waitFor(() => evaluate("!document.querySelector('[data-public-provider]').hidden"), 'active route details not shown');
   assert.equal(await evaluate("document.querySelector('#remote-tls').textContent"), 'Your HTTPS proxy');
+  await evaluate("setupProviderChoice='managed'; location.hash='#setup/ntfy'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-panel-ntfy').hidden"), 'managed ntfy setup did not open');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-url').textContent"), 'https://push.example.test');
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-password').textContent"), '••••••');
+  delayPhoneLogin = true;
+  await click('#setup-password-show');
+  await waitFor(() => apiCalls.includes('phone_login'), 'password reveal did not use the authenticated password command');
+  await evaluate("location.hash='#setup/pair'");
+  await waitFor(() => evaluate("document.querySelector('#setup-ntfy-password').textContent === '••••••'"), 'step change did not remask the subscriber password');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  delayPhoneLogin = false;
+  assert.equal(await evaluate("document.querySelector('#setup-ntfy-password').textContent"), '••••••', 'a late password response must not reveal after leaving its step');
+  await evaluate("location.hash='#hosting'");
+  await waitFor(() => evaluate("document.querySelector('#phone-whistle-status').textContent === 'Ready'"), 'phone server state was not shown on Overview');
+  assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), true, 'headless web must hide desktop-only KDE jobs');
+  assert.equal(apiCalls.includes('kup_status'), false, 'Overview must not perform KDE D-Bus status calls');
+  await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M9 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
+  await evaluate("location.hash='#remote'");
+  await waitFor(() => evaluate("!document.querySelector('#remote').hidden"), 'route workspace did not open before route-change pairing safety test');
+  delayPairingCancel = true;
+  const cancelsBeforeRouteChange = apiCalls.filter(route => route === 'pairing_cancel').length;
+  const createsBeforeRouteChange = apiCalls.filter(route => route === 'pairing_create').length;
+  const routesBeforeRouteChange = apiCalls.filter(route => route === 'set_route').length;
+  await click('#remote-change');
+  await evaluate("document.querySelector('#url-value').value='https://push.example.test'; document.querySelector('#remote-form').requestSubmit()");
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeRouteChange
+    && evaluate("pairingRetirementBusy && document.querySelector('#pair-new').disabled && document.querySelector('#start-stop').disabled && document.querySelector('#relay-toggle').disabled && document.querySelector('#remote-save').disabled"), 'route mutation did not lock service, route, and pairing actions while QR cancellation was pending');
+  await click('#pair-new');
+  assert.equal(apiCalls.filter(route => route === 'pairing_create').length, createsBeforeRouteChange, 'a new pairing operation must not overlap route cancellation');
+  assert.equal(apiCalls.filter(route => route === 'set_route').length, routesBeforeRouteChange, 'route mutation must wait for QR cancellation');
+  delayPairingCancel = false;
+  await waitFor(() => apiCalls.filter(route => route === 'set_route').length > routesBeforeRouteChange && evaluate("document.querySelector('#pair-box').hidden"), 'route mutation did not retire its active QR after cancellation');
+  assert.ok(apiCalls.lastIndexOf('pairing_cancel') < apiCalls.lastIndexOf('set_route'), 'route update must wait for relay cancellation');
+  assert.equal(await evaluate("document.querySelector('#allow-external').checked"), false, 'route edit must preserve self-hosted-only policy');
+  const routesBeforeFailedCancellation = apiCalls.filter(route => route === 'set_route').length;
+  await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M10 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
+  nextPairingError = { route: 'pairing_cancel', error: 'synthetic cancellation failure' };
+  await click('#remote-change');
+  await evaluate("document.querySelector('#url-value').value='https://push-next.example.test'; document.querySelector('#remote-form').requestSubmit()");
+  await waitFor(() => evaluate("!document.querySelector('#remote-msg').hidden && document.querySelector('#remote-msg').textContent.includes('route change was not sent') && !pairingRetirementBusy"), 'failed QR cancellation was not reported in the visible route workspace');
+  assert.equal(apiCalls.filter(route => route === 'set_route').length, routesBeforeFailedCancellation, 'Pack must not change a route when QR cancellation is uncertain');
+  assert.equal(await evaluate("pairingSession !== null && !document.querySelector('#pair-box').hidden"), true, 'a failed cancellation must keep the offer state visible for recovery');
+  await click('nav a[href="#enroll"]');
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled') && document.querySelector('#pair-box').hidden"), 'the active QR could not be explicitly cancelled after route-change failure');
+  await evaluate("location.hash='#remote'");
+  await waitFor(() => evaluate("!document.querySelector('#remote').hidden"), 'route workspace did not return after QR recovery');
+  await click('#remote-cancel');
+  await waitFor(() => evaluate("!document.querySelector('#remote-current').hidden"), 'route editor did not close after QR recovery');
+  await evaluate("location.hash='#setup/pushes'");
+  await waitFor(() => evaluate("!document.querySelector('#setup-policy-warning').hidden"), 'self-hosted-only policy did not explain the external branch restriction');
+  assert.equal(await evaluate("document.querySelector('#setup-external-option').hidden"), true, 'setup navigation must not relax endpoint policy');
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
   await click('#hosting details summary');
@@ -682,6 +849,24 @@ try {
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response from an earlier session')"),
     'a reopened window did not identify the persisted portal response as prior-session history');
   assert.match(await evaluate("document.querySelector('#bg-text').textContent"), /Current permission is unknown/);
+  const renderedHashes = ['#hosting', '#remote', '#enroll', '#kup', '#setup/pushes', '#setup/ntfy', '#setup/pair', '#setup/test'];
+  await evaluate("setupProviderChoice='managed'");
+  for (const colorScheme of ['light', 'dark']) {
+    await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: colorScheme }] });
+    for (const width of [420, 560, 1280]) {
+      await cdp('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
+      for (const hash of renderedHashes) {
+        await evaluate(`location.hash=${JSON.stringify(hash)}`);
+        const visibleStep = hash.startsWith('#setup/')
+          ? `!document.querySelector('#setup').hidden && (!document.querySelector('#setup-panel-${hash.slice('#setup/'.length)}').hidden || !document.querySelector('#setup-recovery').hidden)`
+          : `!document.querySelector('${hash}').hidden`;
+        await waitFor(() => evaluate(`location.hash === ${JSON.stringify(hash)} && (${visibleStep})`), `the intended view did not render for ${hash} at ${width}px`);
+        assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, `horizontal overflow at ${width}px in ${colorScheme} theme on ${hash}`);
+      }
+      assert.equal(await evaluate("getComputedStyle(document.querySelector('#pair-qr')).backgroundColor"), 'rgb(255, 255, 255)', `QR contrast changed in ${colorScheme} theme`);
+    }
+  }
+  assert.equal(await evaluate("new Set([...document.querySelectorAll('[id]')].map(node => node.id)).size === document.querySelectorAll('[id]').length"), true, 'canonical setup workspaces must keep DOM IDs unique');
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   console.log('Headless browser proof passed: token recovery race, uncertain service status, QR pairing, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {

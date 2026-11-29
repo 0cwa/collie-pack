@@ -9,6 +9,8 @@ let webAuthAttemptId = 0;
 let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stopped' | 'running'
 const webSignIn = document.getElementById('web-sign-in');
 const $ = (id) => document.getElementById(id);
+let passwordVisible = false;
+let passwordRequest = 0;
 const say = (el, value, cls = '') => {
   if (el.textContent !== value) el.textContent = value;
   if (el.className !== cls) el.className = cls;
@@ -26,7 +28,10 @@ if (!desktopTransport) {
 }
 function setWebToken(token) {
   token = token || null;
-  if (token !== webToken) webAuthEpoch++;
+  if (token !== webToken) {
+    webAuthEpoch++;
+    if (passwordVisible) hidePassword();
+  }
   webToken = token;
   webSignIn.hidden = desktopTransport || !!token;
   if (token) sessionStorage.setItem('collie-pack-token', token);
@@ -144,6 +149,7 @@ async function invoke(command, args) {
       webAuthRejected = true;
       webAuthEpoch++;
       webToken = null;
+      if (passwordVisible) hidePassword();
       sessionStorage.removeItem('collie-pack-token');
       webSignIn.hidden = false;
       if (!webAuthVerifying) openWebAuth('That session token was rejected. Copy the current token from collie-pack-headless web and try again.');
@@ -237,17 +243,108 @@ $('confirm-dialog').addEventListener('cancel', (event) => { event.preventDefault
 $('confirm-dialog').addEventListener('click', (event) => { if (event.target === $('confirm-dialog')) finishConfirm(false); });
 const views = desktopTransport ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
+let setupStep = 'pushes';
+let setupProviderChoice = null;
+let setupPairingAccepted = false;
+function mountSetupWorkspaces(step) {
+  $('remote').append($('remote-workspace'));
+  $('enroll').append($('pairing-workspace'));
+  if (step === 'pushes') $('setup-remote-slot').append($('remote-workspace'));
+  if (step === 'pair') $('setup-pairing-slot').append($('pairing-workspace'));
+}
+function setupHash(step = setupStep) { return `#setup/${step}`; }
+function setupGo(step) { location.hash = setupHash(step); }
+function renderSetup() {
+  const steps = ['pushes', 'ntfy', 'pair', 'test'];
+  const index = steps.indexOf(setupStep);
+  const paired = hosting?.enrolled === true || (hosting?.devices_verified === true && (hosting.devices || []).some(d => d.active === true));
+  const managed = hosting?.remote;
+  const managedReady = !!managed && managed.active !== false && managed.provider?.responding === true;
+  const externalAllowed = !managed || managed.endpoint_policy === 'allow_external';
+  const managedSelected = setupProviderChoice === 'managed' || (setupProviderChoice === null && managedReady);
+  const canUseExternal = setupProviderChoice === 'external' && externalAllowed;
+  const externalUrl = $('setup-external-url').value.trim();
+  let validExternalUrl = false;
+  try { const url = new URL(externalUrl); validExternalUrl = url.protocol === 'https:' && !!url.hostname; } catch {}
+  const needsRecovery = hostingState !== 'running' || hostingStatusUncertain || !hosting?.devices_verified;
+  let recovery = '';
+  if (hostingState === 'loading') recovery = 'Checking Pack status…';
+  else if (hostingState === 'auth_required' || hostingState === 'auth_rejected') recovery = 'Sign in with the current web session token to check Pack status and continue phone setup.';
+  else if (hostingState === 'unreachable') recovery = 'Pack could not verify its current status. Check that the headless web server is running, then retry.';
+  else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
+  else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
+  else if (!hosting?.devices_verified) recovery = 'Pack could not verify authorized devices. Open Devices to check the relay before deciding whether a phone needs setup.';
+  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
+  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
+  else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
+  else if (setupStep === 'ntfy' && !managedSelected && !canUseExternal) recovery = 'Choose an allowed push server in step 1 before configuring ntfy.';
+  else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
+  else if (setupStep === 'pair' && !managedSelected && !canUseExternal) recovery = 'Choose and configure an allowed push server in step 1 before pairing.';
+  else if (setupStep === 'pair' && canUseExternal && !validExternalUrl) recovery = 'Enter the external HTTPS server URL in the ntfy step before pairing.';
+  else if (setupStep === 'pair' && paired && !setupPairingAccepted) recovery = 'Pack already sees an authorized device. Use Devices to add or manage linked devices.';
+  else if (setupStep === 'test' && !paired) recovery = 'Pair Collie IM and wait for Pack to verify the authorized device before testing delivery.';
+  say($('setup-recovery-text'), recovery);
+  $('setup-recovery').hidden = !recovery;
+  $('setup-retry').hidden = !['unreachable', 'loading'].includes(hostingState) && !hostingStatusUncertain;
+  $('setup-sign-in').hidden = !['auth_required', 'auth_rejected'].includes(hostingState);
+  $('setup-overview').hidden = hostingState !== 'stopped';
+  const blocked = needsRecovery || !!recovery;
+  for (const step of steps) $('setup-panel-' + step).hidden = blocked || step !== setupStep;
+  $('setup-live-status').hidden = !hosting || !hosting.devices_verified;
+  if (hosting?.devices_verified) say($('setup-live-status'), paired
+    ? 'Pack has verified at least one authorized device. Phone delivery remains untested.'
+    : 'Pack has verified that no phone is paired yet.');
+  for (const item of document.querySelectorAll('#setup-steps [data-step]')) {
+    if (item.dataset.step === setupStep) item.setAttribute('aria-current', 'step'); else item.removeAttribute('aria-current');
+  }
+  $('setup-back').hidden = index <= 0;
+  $('setup-next').hidden = blocked || setupStep === 'test';
+  $('setup-next').textContent = setupStep === 'pushes' ? 'Continue to ntfy' : setupStep === 'ntfy' ? 'Continue to pairing' : 'Continue to test';
+  $('setup-next').disabled = setupStep === 'pushes'
+    ? !(managedSelected && managedReady || canUseExternal)
+    : setupStep === 'ntfy' ? !(managedSelected && managedReady || canUseExternal && validExternalUrl) : !paired;
+  $('setup-exit').hidden = false;
+  $('setup-managed-option').hidden = !managedReady;
+  $('setup-external-option').hidden = !externalAllowed;
+  $('setup-provider-managed').checked = managedSelected;
+  $('setup-provider-external').checked = canUseExternal;
+  $('setup-policy-warning').hidden = externalAllowed || !managed;
+  $('setup-ntfy-managed').hidden = !managedReady || canUseExternal;
+  $('setup-ntfy-external').hidden = !canUseExternal;
+  if (managedReady) $('setup-ntfy-url').textContent = managed.public_url;
+  $('setup-pair-external-url').hidden = !canUseExternal;
+  $('setup-pair-external-url-value').textContent = canUseExternal ? externalUrl : '';
+  $('setup-observed-state').textContent = !hosting ? 'Pack has no current status to report.'
+    : !hosting.devices_verified ? 'Pack could not verify authorized devices.'
+    : paired ? 'Pack reports an authorized device. This does not confirm that a notification reached the phone.'
+    : 'Pack reports no authorized device yet. Pair Collie IM before testing delivery.';
+  $('setup-password-show').textContent = passwordVisible ? 'Hide' : 'Show';
+  $('setup-password-show').setAttribute('aria-label', passwordVisible ? 'Hide subscriber password' : 'Show subscriber password');
+  $('phone-password-show').hidden = view === 'setup' && setupStep !== 'ntfy';
+}
 function showView(focus) {
+  const previousView = view;
+  const previousStep = setupStep;
   const requested = location.hash.slice(1);
-  view = views.includes(requested) ? requested : 'hosting';
+  const match = /^setup\/(pushes|ntfy|pair|test)$/.exec(requested);
+  view = match ? 'setup' : views.includes(requested) ? requested : 'hosting';
+  if (match) setupStep = match[1];
+  mountSetupWorkspaces(view === 'setup' ? setupStep : null);
+  $('phone-password-show').hidden = view === 'setup' && setupStep !== 'ntfy';
   for (const id of views) $(id).hidden = id !== view;
+  $('setup').hidden = view !== 'setup';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === '#' + view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (view !== 'remote') hidePassword();
+  if (passwordVisible && (previousView !== view || previousStep !== setupStep)) hidePassword();
+  else if (view !== 'remote' && !(view === 'setup' && setupStep === 'ntfy')) hidePassword();
   if (view !== 'hosting') clearBarkupOffer();
-  if (focus) $(view + '-title').focus();
+  if (view === 'setup') renderSetup();
+  if (focus) {
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? `setup-${setupStep}-title` : view + '-title').focus();
+  }
 }
 window.addEventListener('hashchange', () => showView(true));
 for (const link of document.querySelectorAll('nav a')) {
@@ -517,6 +614,23 @@ function showHosting(st) {
     say($('kde-whistle-status'), ...kdeStatus);
   }
 
+  const devicesVerified = st?.devices_verified === true;
+  const paired = st?.enrolled === true || (st?.devices || []).some(d => d.active === true);
+  const offerSetup = !!st && hostingState === 'running' && !hostingStatusUncertain && devicesVerified && !paired;
+  $('setup-cta').hidden = !offerSetup;
+  $('paired-help').hidden = !(st && hostingState === 'running' && !hostingStatusUncertain && devicesVerified && paired);
+  if (offerSetup) {
+    const configured = !!remote;
+    const ready = configured && remote.active !== false && remote.provider?.responding === true;
+    $('setup-cta-title').textContent = configured ? 'Finish phone setup' : 'Set up a phone';
+    $('setup-cta-copy').textContent = configured
+      ? ready ? `Pack’s push server is ready at ${remote.public_url}. Continue by configuring ntfy.`
+        : `Pack’s push server is saved at ${remote.public_url}, but is unavailable. Recover it before configuring ntfy.`
+      : 'Choose an allowed HTTPS push server, configure ntfy, pair Collie IM, and find Test my push in the same guided flow.';
+    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Set up a phone';
+    $('start-phone-setup').href = setupHash(configured && ready ? 'ntfy' : 'pushes');
+  }
+
   const provider = {
     this_computer: ['Using this computer', 'route-state ok'],
     external: ['Using an external push server', 'route-state'],
@@ -575,6 +689,7 @@ function showHosting(st) {
   updatePairingControls();
   updateKupControls();
   syncHostControls();
+  if (view === 'setup') renderSetup();
 }
 
 let barkupPairing = false;
@@ -1091,6 +1206,8 @@ $('remote-form').addEventListener('submit', async (event) => {
     feedback('remote-msg', wasConfigured
       ? 'Settings saved. Check the public URL. If it changed, update ntfy on your phone.'
       : 'Public server enabled. Check the public URL before setting up ntfy on your phone.', 'ok');
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? 'setup-pushes-title' : 'remote-title').focus();
   } catch (e) {
     feedback('remote-msg', `Could not save public access settings: ${errorDetail(e)}`, 'bad');
   } finally {
@@ -1205,36 +1322,73 @@ $('remote-clear').addEventListener('click', async ({ currentTarget }) => {
         ? 'Public server turned off. If your phone used this server, choose another reachable server in ntfy.'
         : 'Public server turned off. If your phone used this server, choose another reachable server in ntfy, and manage your external tunnel or proxy separately.';
     feedback('remote-msg', success, 'ok');
-    $('remote-title').focus();
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? 'setup-pushes-title' : 'remote-title').focus();
   } else if (!currentTarget.hidden && !currentTarget.disabled) {
     currentTarget.focus();
   }
 });
 
-let passwordVisible = false;
-let passwordRequest = 0;
 function hidePassword() {
   passwordRequest++;
   passwordVisible = false;
   $('phone-password').textContent = '••••••';
   $('phone-password-show').textContent = 'Show';
   $('phone-password-show').setAttribute('aria-label', 'Show subscriber password');
+  $('setup-ntfy-password').textContent = '••••••';
+  $('setup-password-show').textContent = 'Show';
+  $('setup-password-show').setAttribute('aria-label', 'Show subscriber password');
 }
-$('phone-password-show').addEventListener('click', async ({ currentTarget }) => {
+async function togglePhonePassword(currentTarget) {
   if (passwordVisible) { hidePassword(); return; }
   const request = ++passwordRequest;
   try {
     const login = await invoke('phone_login');
-    if (login && request === passwordRequest && view === 'remote' && hosting?.remote?.provider.responding) {
+    const activeContext = view === 'remote' || (view === 'setup' && setupStep === 'ntfy');
+    if (login && request === passwordRequest && activeContext && hosting?.remote?.provider.responding
+      && hosting?.remote?.active !== false && (desktopTransport || !!webToken)) {
       passwordVisible = true;
       $('phone-password').textContent = login.password;
+      $('setup-ntfy-password').textContent = login.password;
       currentTarget.textContent = 'Hide';
       currentTarget.setAttribute('aria-label', 'Hide subscriber password');
     }
   } catch (e) {
     remoteMsgAuto = false;
-    feedback('remote-msg', `Could not read the subscriber password: ${errorDetail(e)}`, 'bad');
+    feedback(view === 'setup' ? 'setup-ntfy-msg' : 'remote-msg', `Could not read the subscriber password: ${errorDetail(e)}`, 'bad');
   }
+}
+$('phone-password-show').addEventListener('click', ({ currentTarget }) => togglePhonePassword(currentTarget));
+$('setup-password-show').addEventListener('click', ({ currentTarget }) => togglePhonePassword(currentTarget));
+$('setup-external-url').addEventListener('input', renderSetup);
+for (const radio of document.querySelectorAll('input[name="setup-provider"]')) {
+  radio.addEventListener('change', () => {
+    if (!radio.checked) return;
+    setupProviderChoice = radio.value;
+    renderSetup();
+  });
+}
+$('setup-back').addEventListener('click', () => setupGo(['pushes', 'ntfy', 'pair', 'test'][Math.max(0, ['pushes', 'ntfy', 'pair', 'test'].indexOf(setupStep) - 1)]));
+$('setup-next').addEventListener('click', () => {
+  if ($('setup-next').disabled) return;
+  const next = { pushes: 'ntfy', ntfy: 'pair', pair: 'test' }[setupStep];
+  if (next) setupGo(next);
+});
+$('setup-copy-url').addEventListener('click', async () => {
+  const value = $('setup-ntfy-url').textContent;
+  try { await navigator.clipboard.writeText(value); feedback('setup-ntfy-msg', 'Server URL copied.', 'ok'); }
+  catch { feedback('setup-ntfy-msg', 'Copy is unavailable. Select and copy the server URL shown above.'); }
+});
+$('setup-retry').addEventListener('click', async ({ currentTarget }) => {
+  currentTarget.disabled = true;
+  await refreshHosting({ force: true });
+  currentTarget.disabled = false;
+  renderSetup();
+  currentTarget.focus();
+});
+$('setup-sign-in').addEventListener('click', () => {
+  if (!desktopTransport) { webSignIn.click(); return; }
+  $('setup-recovery').focus();
 });
 
 let pairingSession = null;
@@ -1350,6 +1504,7 @@ async function newPairing(intent) {
   if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
   const pairingIntent = intent;
   const selectedAccountId = pairingIntent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null;
+  setupPairingAccepted = false;
   pairingBusy = true;
   updatePairingControls();
   feedback('pair-msg', 'Creating a single-use QR (valid for 5 minutes)…');
@@ -1427,6 +1582,7 @@ function showPaired(device, pasted = false, warning) {
     ? `${modeText(device)} · ${device.endpoint_origin || 'Push server unverified'}.`
     : 'Device details could not be verified yet—check Authorized devices below.';
   const saveWarning = warning ? 'Pack could not save the pairing status here. Check Authorized devices below.' : '';
+  setupPairingAccepted = view === 'setup' && setupStep === 'pair';
   feedback('pair-result', [result, status, saveWarning].filter(Boolean).join(' '), 'ok');
   retirePairing();
   updatePairingControls();
@@ -1434,7 +1590,7 @@ function showPaired(device, pasted = false, warning) {
   void refreshHosting();
 }
 async function refreshPairing() {
-  if (!pairingSession || pairingBusy || pairingPoll || view !== 'enroll') return;
+  if (!pairingSession || pairingBusy || pairingPoll || !(view === 'enroll' || (view === 'setup' && setupStep === 'pair'))) return;
   const session = pairingSession;
   pairingPoll = true;
   try {
@@ -1464,7 +1620,7 @@ async function retirePairingBeforeRouteMutation() {
   if (!pairingSession) return true;
   const session = pairingSession;
   pairingRetirementBusy = true;
-  updatePairingControls();
+  syncHostControls();
   feedback('pair-msg', 'Cancelling the active QR before changing its push server…');
   feedback('remote-msg', 'Cancelling the active QR before changing the push server…');
   try {
@@ -1481,7 +1637,7 @@ async function retirePairingBeforeRouteMutation() {
     return false;
   } finally {
     pairingRetirementBusy = false;
-    updatePairingControls();
+    syncHostControls();
   }
 }
 async function reconcileStalePairing(session) {

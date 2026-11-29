@@ -72,9 +72,10 @@ By default, the relay permits only that HTTPS origin and requires an `up=1` quer
 
 ## Devices
 
-1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
-2. Connect the computer and phone to the same trusted private network. In **Devices**, select **Pair phone**. Scan the QR in Collie IM under **Settings → Notifications → Configure UnifiedPush → Notification relay**, then tap **Pair**. Pack shows the paired phone in **Authorized devices**.
-3. If Collie IM can’t reach Pack, move both devices to the same trusted network and try a new QR, or use **Share pairing request** in Collie IM and **Paste pairing request** while the Pack QR is active. The QR expires in five minutes. For air-gapped recovery, use the [headless CLI](#headless-cli-and-web-ui).
+1. In the guided **Set up a phone** flow, choose a reachable HTTPS provider. Pack hosting is optional; external providers are available only when allowed by relay policy.
+2. Configure ntfy for the exact server URL. For Pack hosting, use **Manage users** and the displayed subscriber credentials. Then choose ntfy as the UnifiedPush distributor in Collie IM.
+3. Connect the computer and phone to the same trusted private network. In **Devices**, select **Pair phone**, or use **Pair Collie IM** in guided setup. Scan the QR in Collie IM under **Settings → Notifications → Configure UnifiedPush → Notification relay**, then tap **Pair**. Pack shows the paired phone in **Authorized devices**.
+4. In Collie IM, open UnifiedPush settings and select **Test my push**. Pack reports observed service and pairing status separately; it cannot confirm delivery to the phone. If Collie IM can’t reach Pack, move both devices to the same trusted network and try a new QR, or use **Share pairing request** in Collie IM and **Paste pairing request** while the Pack QR is active. The QR expires in five minutes. For air-gapped recovery, use the [headless CLI](#headless-cli-and-web-ui).
 
 CollieSocket encrypts the wake. Whistle or ntfy and the phone’s distributor pass ciphertext to Collie IM, which decrypts the wake and fetches actual messages separately from Signal. The push provider can see IP addresses, timing and topics. Legacy unkeyed MollySocket sends plaintext wakes and lacks authenticated endpoint updates. Set up Signal WebSocket fallback in Collie IM. Multi-provider push failover is planned for Collie Fetch. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
 

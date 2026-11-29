@@ -719,11 +719,11 @@ function showBarkup(st) {
   $('barkup-location').hidden = !barkup;
   $('barkup-path').textContent = barkup?.data_dir || '';
   $('barkup-toggle').textContent = barkup?.enabled ? 'Turn off Barkup' : 'Turn on Barkup';
-  $('barkup-toggle').disabled = pendingActions.size > 0 || kupBusy || barkupPairing || pairingRetirementBusy || !(barkup?.enabled || barkup?.available);
+  $('barkup-toggle').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !(barkup?.enabled || barkup?.available);
   $('barkup-pair').hidden = !barkup?.enabled;
   if (!ready || (barkupPid !== undefined && barkupPid !== barkup?.service?.pid)) clearBarkupOffer();
   barkupPid = barkup?.service?.pid;
-  $('barkup-pair').disabled = pendingActions.size > 0 || kupBusy || barkupPairing || pairingRetirementBusy || !ready || barkupExpiry > Date.now();
+  $('barkup-pair').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !ready || barkupExpiry > Date.now();
 }
 
 function updateBarkupClock() {
@@ -739,6 +739,7 @@ function updateBarkupClock() {
 }
 
 $('barkup-toggle').addEventListener('click', () => {
+  if (hostingStatusUncertain) return;
   const turningOn = !hosting?.barkup?.enabled;
   clearBarkupOffer();
   hostAction('barkup', $('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: turningOn }, {
@@ -749,7 +750,7 @@ $('barkup-toggle').addEventListener('click', () => {
   });
 });
 $('barkup-pair').addEventListener('click', async () => {
-  if (pairingRetirementBusy || pendingActions.size > 0 || kupBusy) return;
+  if (hostingStatusUncertain || pairingRetirementBusy || pendingActions.size > 0 || kupBusy) return;
   barkupPairing = true;
   showBarkup(hosting);
   const request = ++barkupRequest;
@@ -975,13 +976,13 @@ function showKup(k) {
   say($('kup-text'), text, unavailable ? 'bad' : k.state === 'ours' ? 'ok' : '');
   $('kup-switch').hidden = unavailable || k.state === 'ours' || !!k.saved;
   $('kup-restore').hidden = !k.saved;
-  $('kup-restore').disabled = unavailable || kupBusy;
   $('kup-saved').hidden = !k.saved;
   $('kup-saved').textContent = k.saved
     ? (k.saved.provider ? `Saved KDE provider: ${providerText(k.saved)}` : 'Saved KDE setting: No provider selected')
     : '';
   $('kup-restore').textContent = k.saved?.url ? `Restore ${k.saved.url}` : 'Restore previous provider';
   updateKupControls();
+  syncHostControls();
 }
 async function refreshKup() {
   if (kupBusy || kupPoll || view !== 'kup') return;
@@ -997,7 +998,7 @@ async function refreshKup() {
   } finally { kupPoll = false; }
 }
 async function changeKup(command, args) {
-  if (kupBusy || pendingActions.size > 0 || pairingRetirementBusy) return;
+  if (kupBusy || pendingActions.size > 0 || hostingStatusUncertain || pairingRetirementBusy) return;
   kupBusy = true;
   feedback('kup-message', command === 'kup_restore' ? 'Restoring previous KDE provider…' : 'Switching KDE to Pack…');
   syncHostControls();

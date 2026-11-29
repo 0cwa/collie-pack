@@ -116,6 +116,10 @@ impl Dirs {
     pub fn background_flag(&self) -> PathBuf {
         self.data.join("background-requested")
     }
+    /// Private, versioned history of the last answered desktop Background portal request.
+    pub fn background_result(&self) -> PathBuf {
+        self.data.join("background-result.json")
+    }
 }
 
 /// Sidecar programs and runtime tools.

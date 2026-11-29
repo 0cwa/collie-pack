@@ -71,16 +71,38 @@ fn request(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-pub struct BackgroundResult {
-    /// The user allowed running in the background.
-    pub background: bool,
-    /// The portal installed the autostart entry.
-    pub autostart: bool,
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BackgroundOutcome {
+    Answered { background: bool, autostart: bool },
+    Cancelled,
+    Failed { code: u32 },
+}
+
+fn parse_background_response(
+    code: u32,
+    results: &HashMap<String, OwnedValue>,
+) -> BackgroundOutcome {
+    if code == 1 {
+        return BackgroundOutcome::Cancelled;
+    }
+    if code != 0 {
+        return BackgroundOutcome::Failed { code };
+    }
+    let flag = |k: &str| {
+        results
+            .get(k)
+            .and_then(|v| bool::try_from(v.try_clone().ok()?).ok())
+            .unwrap_or(false)
+    };
+    BackgroundOutcome::Answered {
+        background: flag("background"),
+        autostart: flag("autostart"),
+    }
 }
 
 /// Ask to keep running after the window closes and to start at login with `commandline`. The desktop shows its own
 /// dialog; the answer is what the user chose.
-pub fn request_background(reason: &str, commandline: &[&str]) -> Result<BackgroundResult, String> {
+pub fn request_background(reason: &str, commandline: &[&str]) -> Result<BackgroundOutcome, String> {
     let conn = Connection::session().map_err(|e| e.to_string())?;
     let mut o: HashMap<String, Value<'static>> = HashMap::new();
     o.insert("reason".into(), Value::from(reason.to_string()));
@@ -101,20 +123,46 @@ pub fn request_background(reason: &str, commandline: &[&str]) -> Result<Backgrou
         |p, o| p.call_method("RequestBackground", &(String::new(), o)),
         o,
     )?;
-    if code != 0 {
-        return Ok(BackgroundResult {
-            background: false,
-            autostart: false,
-        });
+    Ok(parse_background_response(code, &results))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn background_response_distinguishes_answer_cancel_and_failure() {
+        let mut results = HashMap::new();
+        results.insert("background".into(), OwnedValue::from(true));
+        results.insert("autostart".into(), OwnedValue::from(true));
+        assert_eq!(
+            parse_background_response(0, &results),
+            BackgroundOutcome::Answered {
+                background: true,
+                autostart: true
+            }
+        );
+        results.insert("autostart".into(), OwnedValue::from(false));
+        assert_eq!(
+            parse_background_response(0, &results),
+            BackgroundOutcome::Answered {
+                background: true,
+                autostart: false
+            }
+        );
+        assert_eq!(
+            parse_background_response(1, &HashMap::new()),
+            BackgroundOutcome::Cancelled
+        );
+        assert_eq!(
+            parse_background_response(2, &HashMap::new()),
+            BackgroundOutcome::Failed { code: 2 }
+        );
+        assert_eq!(
+            parse_background_response(0, &HashMap::new()),
+            BackgroundOutcome::Answered {
+                background: false,
+                autostart: false
+            }
+        );
     }
-    let flag = |k: &str| {
-        results
-            .get(k)
-            .and_then(|v| bool::try_from(v.try_clone().ok()?).ok())
-            .unwrap_or(false)
-    };
-    Ok(BackgroundResult {
-        background: flag("background"),
-        autostart: flag("autostart"),
-    })
 }

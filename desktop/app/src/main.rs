@@ -12,7 +12,7 @@ use pack_core::{
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Duration};
 
 mod tray;
@@ -48,11 +48,22 @@ fn daemon() {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct BackgroundHistory {
+    schema: u32,
+    reported_at_unix: u64,
+    background: bool,
+    autostart: bool,
+}
+
 #[derive(Default, Serialize, Clone)]
 struct Background {
     asked: bool,
-    result: Option<portal::BackgroundResult>,
+    outcome: Option<portal::BackgroundOutcome>,
+    last_answered: Option<BackgroundHistory>,
     error: Option<String>,
+    history_error: Option<String>,
+    flag_error: Option<String>,
 }
 
 struct App {
@@ -69,16 +80,132 @@ fn ask_background(app: &App) {
     let mut b = app.background.lock().unwrap();
     b.asked = true;
     match r {
-        Ok(res) => {
-            b.result = Some(res);
+        Ok(outcome) => {
+            if let portal::BackgroundOutcome::Answered {
+                background,
+                autostart,
+            } = outcome
+            {
+                let history = BackgroundHistory {
+                    schema: 1,
+                    reported_at_unix: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                    background,
+                    autostart,
+                };
+                match save_background_history(&app.dirs.background_result(), &history) {
+                    Ok(()) => {
+                        b.last_answered = Some(history);
+                        b.history_error = None;
+                    }
+                    Err(e) => b.history_error = Some(e),
+                }
+            }
+            b.outcome = Some(outcome);
             b.error = None;
         }
         Err(e) => {
-            b.result = None;
+            b.outcome = None;
             b.error = Some(e);
         }
     }
-    let _ = std::fs::write(app.dirs.background_flag(), b"");
+    if let Err(e) = std::fs::write(app.dirs.background_flag(), b"") {
+        b.flag_error = Some(format!("Could not record the first-run request flag: {e}"));
+    } else {
+        b.flag_error = None;
+    }
+}
+
+fn save_background_history(
+    path: &std::path::Path,
+    history: &BackgroundHistory,
+) -> Result<(), String> {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let bytes = serde_json::to_vec(history).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        Ok::<_, std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
+fn load_background_history(path: &std::path::Path) -> Option<BackgroundHistory> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value.get("schema")?.as_u64()? != 1 {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+#[cfg(test)]
+mod background_history_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn scratch() -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pack-background-history-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn history_is_private_atomic_and_schema_gated() {
+        let dir = scratch();
+        let path = dir.join("background-result.json");
+        let record = BackgroundHistory {
+            schema: 1,
+            reported_at_unix: 123,
+            background: true,
+            autostart: false,
+        };
+        save_background_history(&path, &record).unwrap();
+        let loaded = load_background_history(&path).unwrap();
+        assert_eq!(loaded.schema, 1);
+        assert_eq!(loaded.reported_at_unix, 123);
+        assert!(loaded.background);
+        assert!(!loaded.autostart);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        std::fs::write(
+            &path,
+            r#"{"schema":99,"reported_at_unix":123,"background":true,"autostart":true}"#,
+        )
+        .unwrap();
+        assert!(load_background_history(&path).is_none());
+        assert!(load_background_history(&dir.join("missing.json")).is_none());
+
+        let directory_target = dir.join("target-directory");
+        std::fs::create_dir(&directory_target).unwrap();
+        assert!(save_background_history(&directory_target, &record).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -405,6 +532,9 @@ fn background_status(app: tauri::State<App>) -> Background {
     if !b.asked && app.dirs.background_flag().exists() {
         b.asked = true;
     }
+    if b.last_answered.is_none() {
+        b.last_answered = load_background_history(&app.dirs.background_result());
+    }
     b
 }
 
@@ -421,10 +551,14 @@ fn window() {
         std::process::exit(1)
     });
     let first_run = !dirs.background_flag().exists();
+    let last_answered = load_background_history(&dirs.background_result());
     tauri::Builder::default()
         .manage(App {
             dirs,
-            background: Mutex::new(Background::default()),
+            background: Mutex::new(Background {
+                last_answered,
+                ..Background::default()
+            }),
             kup_review: Mutex::new((0, None)),
         })
         .setup(move |tauri_app| {

@@ -29,6 +29,10 @@ let logsMissing = false;
 let extraDevices = [];
 let phoneProvider;
 let nextPairingError;
+let delayPairingCreate = false;
+let delayPairingCancel = false;
+let expectedPairingAccount = null;
+let delayPhoneLogin = false;
 const apiCalls = [];
 const cancelled = [];
 let offerCount = 0;
@@ -131,11 +135,13 @@ const server = http.createServer(async (req, res) => {
       routeCheckCompletions++;
     }
     else if (route === 'pairing_create') {
+      if (delayPairingCreate) await new Promise(resolve => setTimeout(resolve, 500));
       const sessionId = ids[offerCount++];
       const { hostLabel, intent, accountId: selectedAccount } = JSON.parse(body);
       assert.equal(hostLabel, 'Browser Pack');
       assert.equal(intent, offerCount === 4 ? 'add_receiver' : 'pair_bridge');
-      assert.equal(selectedAccount, null, 'Pack can select the only active account');
+      assert.equal(selectedAccount, expectedPairingAccount, 'pairing_create must send the exact selected account ID');
+      expectedPairingAccount = null;
       const signedOffer = offerJson(sessionId, hostLabel, intent, offerCount === 2);
       const submitUrl = 'http://127.0.0.1:' + server.address().port + '/pairing/v1/submit';
       const bridgeField = intent === 'add_receiver' ? ',"bridge_device_id":2' : '';
@@ -150,6 +156,7 @@ const server = http.createServer(async (req, res) => {
     } else if (route === 'pairing_cancel') {
       const { sessionId } = JSON.parse(body);
       assert.equal(sessionId, offer.session_id);
+      if (delayPairingCancel) await new Promise(resolve => setTimeout(resolve, 500));
       cancelled.push(sessionId);
       result = { ...offer, state: 'cancelled' };
     } else if (route === 'pairing_submit') {
@@ -372,7 +379,7 @@ try {
   }
   nextPairingError = { route: 'pairing_create', error: 'unexpected diagnostic mentioning invalid_enrollment' };
   await click('#pair-new');
-  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('Could not create a QR')"), 'QR error did not show a plain fallback');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('could not confirm whether it created a QR')"), 'an uncertain QR creation result did not explain how to recover');
   assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /invalid_enrollment|diagnostic/);
   await showQr(1);
   assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /could not open a local pairing address/);
@@ -417,10 +424,65 @@ try {
   assert.deepEqual(cancelled, [ids[2]]);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
 
-  await showQr(4, '#pair-linked');
+  const accountTwo = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const accountThree = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  extraDevices = [
+    { ...primary, account_id: accountTwo, device_id: 3, label: 'Work phone' },
+    { ...primary, account_id: accountThree, device_id: 4, label: 'Work phone' }
+  ];
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option').length === 4"), 'eligible accounts were not shown');
+  assert.equal(await evaluate("document.querySelector('#pair-account').hidden"), false);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#pair-account option')].slice(1).map(option => option.value)"), [accountId, accountTwo, accountThree]);
+  const duplicateLabels = await evaluate("[...document.querySelectorAll('#pair-account option')].slice(1).map(option => option.textContent)");
+  assert.equal(new Set(duplicateLabels).size, 3, 'duplicate account labels must have unambiguous short suffixes');
+  assert.ok(duplicateLabels.every(label => !label.includes(accountId) && !label.includes(accountTwo) && !label.includes(accountThree)), 'raw account IDs must not be displayed');
+  const collisionTargetId = '12345678-1234-4abc-8abc-123456789abc';
+  const collisionDevices = [8, 12, 16, 20, 24, 28, 32, 36].map((length, index) => ({
+    account_id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    label: `Phone (ID ending in ${collisionTargetId.slice(-length)})`
+  })).concat([
+    { account_id: '99999999-9999-4999-8999-999999999999', label: 'Phone' },
+    { account_id: collisionTargetId, label: 'Phone' }
+  ]);
+  const collisionLabels = await evaluate(`Array.from(accountLabels(${JSON.stringify(collisionDevices)}).values())`);
+  assert.equal(new Set(collisionLabels).size, collisionLabels.length, 'suffix collisions must fall back to a unique numbered account label');
+  assert.match(collisionLabels.at(-1), /Phone \(account \d+\)/, 'exhausted suffixes must use the numbered fallback');
+  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountTwo)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
+  extraDevices[0].label = 'Work tablet';
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option')[2].textContent === 'Work tablet'"), 'a label-only update did not refresh account options');
+  assert.equal(await evaluate("document.querySelector('#pair-account').value"), accountTwo, 'selected account ID must survive a label refresh');
+  await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M8 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
+  delayPairingCancel = true;
+  const cancelsBeforeMissingAccount = apiCalls.filter(route => route === 'pairing_cancel').length;
+  const createsBeforeMissingAccount = apiCalls.filter(route => route === 'pairing_create').length;
+  await click('#pair-linked');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeMissingAccount && evaluate("document.querySelector('#pair-account').disabled"), 'existing offer was not retired before re-creating a QR');
+  extraDevices = [extraDevices[1]];
+  delayPairingCancel = false;
+  await waitFor(() => evaluate("!document.querySelector('#pair-account').disabled && document.querySelector('#pair-msg').textContent.includes('no longer eligible')"), 'a disappeared account was not rejected after cancellation');
+  assert.equal(apiCalls.filter(route => route === 'pairing_create').length, createsBeforeMissingAccount, 'Pack must not create a linked offer for a disappeared account');
+  extraDevices = [
+    { ...primary, account_id: accountTwo, device_id: 3, label: 'Work tablet' },
+    { ...primary, account_id: accountThree, device_id: 4, label: 'Work phone' }
+  ];
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option').length === 4"), 'eligible accounts were not restored');
+  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountTwo)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
+  expectedPairingAccount = accountTwo;
+  delayPairingCreate = true;
+  await click('#pair-linked');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_create').length === 4 && evaluate("document.querySelector('#pair-account').disabled"), 'account selection was not disabled during QR creation');
+  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountThree)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
+  await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M4 0h1v1z'"), 'linked QR creation did not finish');
+  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
+  assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
+  delayPairingCreate = false;
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Add device/);
   await submitQr('add_receiver');
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
+  extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Primary · Active/);
   assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked · Active/);

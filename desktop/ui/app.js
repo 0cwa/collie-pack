@@ -164,6 +164,50 @@ function errorDetail(error) {
   const text = typeof error === 'string' ? error : error?.message || String(error || '');
   return text.replace(/^Error:\s*/, '').trim();
 }
+
+let logsTrigger = null;
+async function openLogs(trigger) {
+  logsTrigger = trigger;
+  const panel = $('logs-panel');
+  panel.hidden = false;
+  $('logs-title').focus();
+  $('logs-path').textContent = 'Loading…';
+  $('logs-files').replaceChildren();
+  feedback('logs-copy-status', '');
+  try {
+    const info = await invoke('logs_info');
+    $('logs-path').textContent = info.logs_dir;
+    $('logs-context').textContent = info.source === 'supervisor'
+      ? `Path confirmed by the running ${info.runtime_kind.replace('_', ' ')} supervisor.`
+      : `Expected ${info.runtime_kind.replace('_', ' ')} location from this Pack client; the supervisor is stopped or unreachable.`;
+    $('logs-empty').hidden = info.files.some(file => file.exists);
+    for (const file of info.files) {
+      const item = document.createElement('li');
+      item.textContent = `${file.label}: ${file.file_name} — ${file.exists ? 'present' : 'not created yet'}`;
+      $('logs-files').append(item);
+    }
+  } catch (error) {
+    $('logs-path').textContent = 'Could not determine the Pack log location.';
+    $('logs-context').textContent = errorDetail(error);
+    $('logs-empty').hidden = true;
+  }
+}
+for (const id of ['logs-open', 'remote-logs-open']) $(id).addEventListener('click', event => openLogs(event.currentTarget));
+$('logs-close').addEventListener('click', () => { $('logs-panel').hidden = true; logsTrigger?.focus(); });
+$('logs-copy').addEventListener('click', async () => {
+  const path = $('logs-path').textContent;
+  if (!path || path === 'Loading…' || path.startsWith('Could not')) return;
+  let copied = false;
+  try { await navigator.clipboard.writeText(path); copied = true; } catch {}
+  if (!copied) {
+    const input = document.createElement('textarea');
+    input.value = path; input.setAttribute('readonly', ''); input.style.position = 'fixed'; input.style.opacity = '0';
+    document.body.append(input); input.select();
+    try { copied = document.execCommand('copy'); } catch {}
+    input.remove();
+  }
+  feedback('logs-copy-status', copied ? 'Copied the Pack host path.' : 'Copy was unavailable. Select and copy the path shown above.', copied ? 'ok' : 'bad');
+});
 let activeConfirm = null;
 function finishConfirm(accepted) {
   if (!activeConfirm) return;
@@ -389,7 +433,7 @@ function syncHostControls() {
   $('relay-toggle').disabled = any || !hosting;
   $('local-toggle').disabled = any || !hosting;
   for (const id of ['remote-clear', 'remote-change']) if ($(id)) $(id).disabled = any;
-  if ($('remote-check')) $('remote-check').disabled = lifecycle || route;
+  if ($('remote-check')) $('remote-check').disabled = lifecycle || route || hosting?.remote?.active === false;
   $('remote-save').disabled = any || !routeKind();
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
@@ -870,6 +914,8 @@ $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
 
 let editingRoute = false;
 let shownRemoteUrl = null;
+let remoteCheckSeq = 0;
+let shownRouteIdentity = null;
 let remoteMsgAuto = false;
 let tunsKeyLoaded = false;
 let tunsKeyLoading = false;
@@ -917,12 +963,15 @@ function tunnelText(r) {
   return ['Starting connector…', ''];
 }
 function showRemote(r, online) {
-  const providerReady = r?.provider.responding === true;
+  const providerReady = r?.active !== false && r?.provider.responding === true;
   for (const node of document.querySelectorAll('[data-public-provider]')) node.hidden = !providerReady;
   if (!providerReady) hidePassword();
-  const changed = r?.public_url !== shownRemoteUrl;
+  const identity = r ? `${hosting?.supervisor_pid || 0}/${r.supervisor_instance || ''}/${r.route_revision || 0}` : null;
+  const changed = r?.public_url !== shownRemoteUrl || identity !== shownRouteIdentity;
   if (changed) {
+    remoteCheckSeq++;
     shownRemoteUrl = r?.public_url;
+    shownRouteIdentity = identity;
     feedback('remote-check-msg', '');
     hidePassword();
   }
@@ -934,6 +983,10 @@ function showRemote(r, online) {
       : 'This public server only (requires up=1)';
     say($('remote-provider'), ...sidecarText(r.provider));
     say($('remote-tunnel'), ...tunnelText(r));
+    feedback('remote-start-error', r.active === false
+      ? `${r.start_error || 'The saved route services are not running.'} Find the supervisor log for details.` : '');
+    $('remote-check').disabled = r.active === false;
+    $('remote-clear').dataset.routeIdentity = identity || '';
   }
   $('remote-current').hidden = !r || editingRoute;
   $('remote-form').hidden = !online || (!!r && !editingRoute);
@@ -952,6 +1005,13 @@ function showRemote(r, online) {
     feedback('remote-msg', '');
   }
 }
+function routeIdentityKnown(r) { return !!r && Number(r.route_revision) > 0 && !!r.supervisor_instance && Number(hosting?.supervisor_pid) > 0; }
+function routeIdentity(r, status = hosting) {
+  return { supervisor_pid: Number(status?.supervisor_pid || 0), supervisor_instance: r?.supervisor_instance || '', route_revision: Number(r?.route_revision || 0) };
+}
+function sameRouteIdentity(a, b) {
+  return !!a && !!b && a.supervisor_pid === b.supervisor_pid && a.supervisor_instance === b.supervisor_instance && a.route_revision === b.route_revision;
+}
 for (const radio of document.querySelectorAll('input[name="route"]')) radio.addEventListener('change', showRouteFields);
 $('tuns-user').addEventListener('input', tunsPreview);
 $('tuns-name').addEventListener('input', tunsPreview);
@@ -969,6 +1029,7 @@ $('remote-form').addEventListener('submit', async (event) => {
   if (kind === 'url') route.url = $('url-value').value;
   const endpointPolicy = $('allow-external').checked ? 'allow_external' : 'self_hosted_only';
   pendingActions.add('route');
+  remoteCheckSeq++;
   hostingStateEpoch++;
   $('remote-save').setAttribute('aria-busy', 'true');
   syncHostControls();
@@ -994,17 +1055,26 @@ $('remote-form').addEventListener('submit', async (event) => {
   }
 });
 $('remote-check').addEventListener('click', async ({ currentTarget }) => {
+  if (!routeIdentityKnown(hosting?.remote)) {
+    feedback('remote-check-msg', 'This supervisor does not report a current route identity. Refresh the page or restart Pack, then retry the check.', 'bad');
+    return;
+  }
   currentTarget.disabled = true;
   const url = shownRemoteUrl;
-  feedback('remote-check-msg', 'Checking the public URL and subscriber protection…');
+  const sequence = ++remoteCheckSeq;
+  const measuredIdentity = routeIdentity(hosting.remote);
+  feedback('remote-check-msg', 'Checking the route health response and anonymous subscription response…');
   try {
     const check = await invoke('check_route');
-    if (url === shownRemoteUrl) feedback('remote-check-msg', check.detail, check.reachable && check.subscribers_need_token ? 'ok' : 'bad');
+    const identityMatches = sameRouteIdentity(check.route_identity, measuredIdentity) && sameRouteIdentity(routeIdentity(hosting?.remote), measuredIdentity);
+    if (sequence === remoteCheckSeq && url === shownRemoteUrl && identityMatches && !check.superseded) {
+      feedback('remote-check-msg', `${check.detail} Phone delivery is separate; use Test my push in Collie IM.`, check.reachable && check.subscribers_need_token ? 'ok' : 'bad');
+    } else if (sequence === remoteCheckSeq) feedback('remote-check-msg', 'The route changed while this check was running. Check the current route again.', 'bad');
   } catch (e) {
-    if (url === shownRemoteUrl) {
+    if (sequence === remoteCheckSeq && url === shownRemoteUrl) {
       feedback('remote-check-msg', `Could not complete the external check: ${errorDetail(e)}`, 'bad');
     }
-  } finally { currentTarget.disabled = false; }
+  } finally { currentTarget.disabled = hosting?.remote?.active === false || !routeIdentityKnown(hosting?.remote); }
 });
 $('remote-change').addEventListener('click', () => {
   const config = hosting?.remote;
@@ -1035,6 +1105,11 @@ $('remote-cancel').addEventListener('click', () => {
 $('remote-clear').addEventListener('click', async ({ currentTarget }) => {
   if (!hosting?.remote || pendingActions.size > 0 || kupBusy) return;
   const remote = hosting.remote;
+  if (!routeIdentityKnown(remote)) {
+    feedback('remote-msg', 'Pack cannot confirm the current route identity. Refresh the page or restart Pack before turning off this route; no change was sent.', 'bad');
+    return;
+  }
+  const identityAtConfirm = routeIdentity(remote);
   const routeKindAtConfirm = remote.route.kind;
   let paragraph;
   if (routeKindAtConfirm === 'cloudflare') {
@@ -1049,14 +1124,18 @@ $('remote-clear').addEventListener('click', async ({ currentTarget }) => {
     : `Phones using ${remote.public_url} in ntfy will stop receiving push notifications until switched to another reachable push server.`;
   const confirmed = await confirmAction({
     title: 'Turn off public push server?', confirmLabel: 'Turn off public server', trigger: currentTarget,
-    guard: () => !!hosting?.remote && hosting.remote.public_url === remote.public_url
+    paragraphs: [paragraph,
+      `Saved route identity: supervisor ${identityAtConfirm.supervisor_pid}, instance ${identityAtConfirm.supervisor_instance || 'unavailable'}, revision ${identityAtConfirm.route_revision || 'unavailable'}.`,
+      impact
+    ],
+    guard: () => routeIdentityKnown(hosting?.remote) && sameRouteIdentity(routeIdentity(hosting?.remote), identityAtConfirm) && !!hosting?.remote && hosting.remote.public_url === remote.public_url
       && hosting.remote.route.kind === routeKindAtConfirm && hosting.remote.endpoint_policy === remote.endpoint_policy,
-    paragraphs: [paragraph, impact]
   });
   if (!confirmed) return;
+  remoteCheckSeq++;
   const current = await refreshHosting({ force: true });
   const currentRemote = hosting?.remote;
-  if (current !== 'ok' || !currentRemote || currentRemote.public_url !== remote.public_url
+  if (current !== 'ok' || !currentRemote || !sameRouteIdentity(routeIdentity(currentRemote), identityAtConfirm) || currentRemote.public_url !== remote.public_url
     || currentRemote.route.kind !== routeKindAtConfirm || currentRemote.endpoint_policy !== remote.endpoint_policy) {
     feedback('remote-msg', current === 'ok'
       ? 'Public server settings changed while the question was open. Review the current server before turning it off; no change was sent.'
@@ -1065,7 +1144,7 @@ $('remote-clear').addEventListener('click', async ({ currentTarget }) => {
     return;
   }
   remoteMsgAuto = false;
-  const ok = await hostAction('route', currentTarget, 'remote-msg', 'clear_route', undefined, {
+  const ok = await hostAction('route', currentTarget, 'remote-msg', 'clear_route', { expectedIdentity: identityAtConfirm }, {
     pending: 'Turning off public push server…',
     failurePrefix: 'Could not turn off the public push server',
     failureAfterRefresh: true

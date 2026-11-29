@@ -11,6 +11,7 @@
 <header class="app-header">
   <img src="assets/collie-icon.png" width="36" height="36" alt="">
   <h1>Collie Pack</h1>
+  <button id="logs-open" class="secondary" type="button">Find Pack logs</button>
   <button id="web-sign-in" type="button" hidden aria-expanded="false" aria-controls="web-auth">Sign in with token</button>
 </header>
 <div id="web-auth" class="web-auth" role="region" aria-labelledby="web-auth-title" hidden>
@@ -100,8 +101,10 @@
       </dl>
       <p class="note" data-public-provider hidden>In ntfy on your phone, add this username and password under <strong>Manage users</strong> for the server URL above.</p>
       <p class="row"><button id="remote-check" type="button">Check public URL</button> <button id="remote-change" type="button" class="secondary">Edit settings</button> <button id="remote-clear" type="button" class="secondary">Turn off public server</button></p>
-      <p class="note">Checks whether the public URL responds and blocks anonymous subscribers. Use Collie IM to test delivery on your phone.</p>
+      <p class="note">Checks the configured URL’s health response and anonymous subscription response. This does not prove Whistle identity, authenticated access, or phone delivery. Use <strong>Test my push</strong> in Collie IM to check delivery on your phone.</p>
       <p id="remote-check-msg" role="status" hidden></p>
+      <p id="remote-start-error" class="callout warning" role="status" hidden></p>
+      <p class="row"><button id="remote-logs-open" class="secondary" type="button">Find Pack logs</button></p>
     </div>
 
     <form id="remote-form" hidden>
@@ -160,6 +163,16 @@
       <p class="row"><button id="remote-save" type="submit" disabled>Enable public server</button> <button id="remote-cancel" type="button" class="secondary" hidden>Cancel</button></p>
     </form>
     <p id="remote-msg" role="status" hidden></p>
+  </section>
+
+  <section id="logs-panel" class="service" aria-labelledby="logs-title" hidden>
+    <h2 id="logs-title" tabindex="-1">Pack log location</h2>
+    <p id="logs-context" class="note"></p>
+    <p>Location on the Pack host: <code id="logs-path"></code></p>
+    <p class="row"><button id="logs-copy" class="secondary" type="button">Copy path</button> <button id="logs-close" class="secondary" type="button">Close</button></p>
+    <p id="logs-copy-status" role="status" hidden></p>
+    <p id="logs-empty" class="note" hidden>No service log files have been created yet. The folder location is available before the first service starts.</p>
+    <ul id="logs-files"></ul>
   </section>
 
   <section id="enroll" aria-labelledby="enroll-title" hidden>

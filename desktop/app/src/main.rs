@@ -334,8 +334,14 @@ fn set_route(
 }
 
 #[tauri::command]
-fn clear_route(app: tauri::State<App>) -> Result<Status, String> {
-    route_request(&app, Request::ClearRoute)
+fn clear_route(
+    app: tauri::State<App>,
+    expected_identity: Option<pack_core::proto::RouteIdentity>,
+) -> Result<Status, String> {
+    let request = expected_identity.map_or(Request::ClearRoute, |expected_identity| {
+        Request::ClearRouteIf { expected_identity }
+    });
+    route_request(&app, request)
 }
 
 #[tauri::command]
@@ -387,13 +393,52 @@ async fn barkup_pair_create(
 }
 
 #[tauri::command]
-fn check_route(app: tauri::State<App>) -> Result<Check, String> {
-    let reply = client::request(&app.dirs, &Request::CheckRoute, Duration::from_secs(40))?;
-    match (reply.ok, reply.detail) {
-        (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
-        _ => Err(reply
-            .error
-            .unwrap_or_else(|| "The external reachability check did not complete.".into())),
+async fn check_route(app: tauri::State<'_, App>) -> Result<Check, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(&dirs, &Request::CheckRoute, Duration::from_secs(40))?;
+        match (reply.ok, reply.detail) {
+            (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
+            _ => Err(reply
+                .error
+                .unwrap_or_else(|| "The external route check did not complete.".into())),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn logs_info(app: tauri::State<'_, App>) -> Result<pack_core::proto::LogsInfo, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match client::request(&dirs, &Request::LogsInfo, Duration::from_secs(3)) {
+            Ok(reply) if reply.ok => reply
+                .detail
+                .and_then(|d| serde_json::from_value(d).ok())
+                .unwrap_or_else(|| {
+                    pack_core::paths::logs_info(
+                        &dirs,
+                        app_log_runtime(),
+                        pack_core::proto::LogPathSource::ConfiguredFallback,
+                    )
+                }),
+            _ => pack_core::paths::logs_info(
+                &dirs,
+                app_log_runtime(),
+                pack_core::proto::LogPathSource::ConfiguredFallback,
+            ),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+fn app_log_runtime() -> pack_core::proto::RuntimeKind {
+    if portal::in_flatpak() {
+        pack_core::proto::RuntimeKind::Flatpak
+    } else {
+        pack_core::proto::RuntimeKind::NativeDesktop
     }
 }
 
@@ -608,6 +653,7 @@ fn window() {
             set_barkup,
             barkup_pair_create,
             check_route,
+            logs_info,
             tuns_ssh_key,
             phone_login
         ])

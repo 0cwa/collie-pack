@@ -20,6 +20,11 @@ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-22
 let offer;
 let currentPayload;
 let remote = null;
+let routeRevision = 1;
+const supervisorInstance = 'fixture-instance-1';
+let delayRouteCheck = false;
+let routeCheckCompletions = 0;
+let logsMissing = false;
 let extraDevices = [];
 let phoneProvider;
 let nextPairingError;
@@ -44,7 +49,8 @@ const status = () => servicesRunning ? ({
   colliesocket: { state: primaryPaired ? 'running' : 'not-enrolled', responding: primaryPaired, restarts: 0 },
   enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
   devices: [...(linkedPaired ? [primary, linked] : primaryPaired ? [primary] : []), ...extraDevices],
-  devices_verified: true, phone_provider: phoneProvider || (primaryPaired ? 'this_computer' : 'no_active_device'), remote
+  devices_verified: true, phone_provider: phoneProvider || (primaryPaired ? 'this_computer' : 'no_active_device'),
+  remote: remote && { ...remote, route_revision: routeRevision, supervisor_instance: supervisorInstance }
 }) : null;
 
 const server = http.createServer(async (req, res) => {
@@ -76,6 +82,11 @@ const server = http.createServer(async (req, res) => {
     const route = req.url.slice('/api/'.length);
     apiCalls.push(route);
     if (nextPairingError?.route === route) {
+      if (route === 'clear_route') {
+        const payload = JSON.parse(body);
+        assert.deepEqual(payload.expectedIdentity, { supervisor_pid: 42, supervisor_instance: supervisorInstance, route_revision: routeRevision },
+          'clear requests must carry the exact identity shown in the confirmation');
+      }
       res.writeHead(400, { 'Content-Type': 'application/json' });
       const { error } = nextPairingError;
       nextPairingError = undefined;
@@ -92,8 +103,30 @@ const server = http.createServer(async (req, res) => {
       servicesRunning = true;
       result = {};
     } else if (route === 'clear_route') {
+      const payload = JSON.parse(body);
+      assert.deepEqual(payload.expectedIdentity, { supervisor_pid: 42, supervisor_instance: supervisorInstance, route_revision: routeRevision });
+      routeRevision++;
       remote = null;
       result = status();
+    }
+    else if (route === 'logs_info') {
+      const logs = [
+        ['supervisor', 'supervisor.log', 'Supervisor'], ['colliesocket', 'colliesocket.log', 'CollieSocket relay'],
+        ['whistle_local', 'whistle.log', 'Local KDE push server'], ['whistle_public', 'whistle-public.log', 'Public phone push server'],
+        ['connector', 'tunnel.log', 'Tunnel connector'], ['backup', 'barkup.log', 'Collie Barkup']
+      ];
+      result = { logs_dir: '/srv/collie-pack/logs', runtime_kind: 'headless', source: 'supervisor', files: logs.map(([id, file_name, label], index) => ({ id, file_name, label, exists: !logsMissing && index === 0 })) };
+    }
+    else if (route === 'check_route') {
+      const measured = status().remote;
+      if (delayRouteCheck) await new Promise(resolve => setTimeout(resolve, 2500));
+      const current = status().remote;
+      result = { reachable: true, subscribers_need_token: true,
+        detail: 'Pack observed expected health and anonymous-denial responses.', health_result: 'healthy',
+        anonymous_result: 'whistle_denied_anonymous', route_identity: {
+          supervisor_pid: status().supervisor_pid, supervisor_instance: measured.supervisor_instance, route_revision: measured.route_revision
+        }, superseded: !current || current.route_revision !== measured.route_revision };
+      routeCheckCompletions++;
     }
     else if (route === 'pairing_create') {
       const sessionId = ids[offerCount++];
@@ -419,6 +452,7 @@ try {
   assert.equal(await evaluate("document.querySelector('.device-revoke')"), null);
   assert.equal(apiCalls.filter(route => route === 'pairing_submit').length, 3);
   assert.ok(!apiCalls.some(route => ['import_enrollment', 'get_phone_link'].includes(route)));
+  routeRevision++;
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only',
     route: { kind: 'url' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: false } };
   await waitFor(() => evaluate("document.querySelector('#pair-new').disabled"), 'Pair phone allowed an unavailable required push server');
@@ -440,16 +474,55 @@ try {
   assert.doesNotMatch(await evaluate("document.querySelector('#provider-warning').innerText"), /enrolled|endpoint/);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 4);
   await click('nav a[href="#remote"]');
+  assert.equal(apiCalls.filter(route => route === 'logs_info').length, 0, 'normal status polling must not disclose log paths');
+  await click('#logs-open');
+  await waitFor(() => evaluate("!document.querySelector('#logs-panel').hidden && document.querySelector('#logs-path').textContent === '/srv/collie-pack/logs'"), 'on-demand host log location was not shown');
+  assert.equal(apiCalls.filter(route => route === 'logs_info').length, 1);
+  assert.match(await evaluate("document.querySelector('#logs-context').textContent"), /running headless supervisor/);
+  assert.match(await evaluate("document.querySelector('#logs-files').innerText"), /whistle-public\.log.*tunnel\.log.*barkup\.log/s);
+  await click('#logs-copy');
+  await waitFor(() => evaluate("!document.querySelector('#logs-copy-status').hidden"), 'copy action gave no result');
+  assert.match(await evaluate("document.querySelector('#logs-copy-status').textContent"), /Copied|Copy was unavailable/);
+  await click('#logs-close');
+  assert.equal(await evaluate("document.activeElement.id"), 'logs-open', 'closing diagnostics restores focus');
+  logsMissing = true;
+  await click('#remote-logs-open');
+  await waitFor(() => evaluate("!document.querySelector('#logs-empty').hidden"), 'missing log files were not explained');
+  await click('#logs-close');
+  assert.equal(await evaluate("document.activeElement.id"), 'remote-logs-open');
+  logsMissing = false;
+  assert.doesNotMatch(JSON.stringify(status()), /srv\/collie-pack\/logs/, 'routine status must omit log paths');
   await waitFor(() => evaluate("!document.querySelector('#remote-clear').hidden"), 'configured public server action was not shown');
+  await click('#remote-check');
+  await waitFor(() => evaluate("document.querySelector('#remote-check-msg').textContent.includes('Test my push in Collie IM')"), 'route observation did not keep phone delivery separate');
+  assert.equal(apiCalls.filter(route => route === 'check_route').length, 1);
+  delayRouteCheck = true;
+  await click('#remote-check');
+  await waitFor(() => apiCalls.filter(route => route === 'check_route').length === 2, 'same-URL route check did not start');
+  routeRevision++; // Another authenticated browser tab resaved the same URL while this request was pending.
+  await waitFor(() => routeCheckCompletions === 2, 'delayed route check did not finish');
+  assert.doesNotMatch(await evaluate("document.querySelector('#remote-check-msg').textContent"), /Pack observed expected health/,
+    'cross-client same-URL change must not display the old route result');
+  delayRouteCheck = false;
+  remote = { ...remote, active: false, start_error: 'Synthetic connector startup failure.', provider: { state: 'stopped', responding: false } };
+  await waitFor(() => evaluate("document.querySelector('#remote-start-error').textContent.includes('Synthetic connector startup failure')"), 'saved but inactive route failure was not displayed');
+  assert.equal(await evaluate("document.querySelector('#remote-check').disabled"), true);
+  assert.equal(await evaluate("document.querySelector('#remote-change').hidden"), false, 'inactive saved route must remain editable');
+  assert.equal(await evaluate("document.querySelector('#remote-clear').hidden"), false, 'inactive saved route must remain clearable');
+  assert.equal(await evaluate("document.querySelector('[data-public-provider]').hidden"), true, 'credentials must stay hidden without a responding provider');
+  remote = { ...remote, active: true, start_error: null, provider: { state: 'running', responding: true } };
+  await waitFor(() => evaluate("!document.querySelector('[data-public-provider]').hidden"), 'recovered route did not restore provider details');
   const clearCallsBefore = apiCalls.filter(route => route === 'clear_route').length;
   await click('#remote-clear');
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open && document.activeElement.id === 'confirm-cancel'"), 'clear confirmation did not open with safe focus');
   assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /Phones using https:\/\/push\.example\.test.*stop receiving/);
+  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /supervisor 42, instance fixture-instance-1, revision/);
   await click('#confirm-cancel');
   assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore, 'cancelling clear must send no request');
   assert.equal(await evaluate("document.activeElement.id"), 'remote-clear');
   await click('#remote-clear');
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'clear confirmation did not reopen for target-change proof');
+  routeRevision++;
   remote = { ...remote, public_url: 'https://new.example.test', route: { kind: 'cloudflare', hostname: 'new.example.test' } };
   await waitFor(() => evaluate("!document.querySelector('#confirm-dialog').open && document.querySelector('#remote-url').textContent === 'https://new.example.test'"), 'changed route target did not require a fresh confirmation');
   assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore, 'target change must close the old question without a request');

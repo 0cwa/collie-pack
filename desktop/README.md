@@ -18,6 +18,7 @@ Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI 
 
 ```sh
 collie-pack-headless status --json
+collie-pack-headless logs-path
 collie-pack-headless link-qr
 collie-pack-headless devices
 collie-pack-headless pair start --host-label "Home Pack" --ttl 300
@@ -63,7 +64,9 @@ Optional. Saving a route turns on token-guarded Collie Whistle at `127.0.0.1:180
 
 In Cloudflare Zero Trust, create a tunnel and select `cloudflared`. Paste the **Tunnel Token** so Pack can run the connector. Under **Published Application Routes**, point a Cloudflare-managed hostname to `http://127.0.0.1:18081` and enter that **Public Hostname** in Pack. Quick tunnel URLs change on restart and break push for paired phones.
 
-Pack retries its own tunnels at the same hostname. **Check public URL** probes health and verifies that an anonymous subscription receives HTTP 403. Set ntfy to the server URL and add the displayed subscriber credentials under Manage users. The username is `collie`. The password and HTTPS termination point appear alongside the route. [pico+](https://pico.sh/plus), [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/), [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel).
+Pack retries its own tunnels at the same hostname. **Check public URL** observes the health response and the anonymous subscription response. A result is bound to the saved route revision; it does not prove Whistle identity, subscriber login, or phone delivery. Use **Test my push** in Collie IM for phone delivery. Set ntfy to the server URL and add the displayed subscriber credentials under Manage users. The username is `collie`. The password and HTTPS termination point appear alongside the route. [pico+](https://pico.sh/plus), [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/), [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel).
+
+Use **Find Pack logs** in the app, or run `collie-pack-headless logs-path` on the Pack host, to get the fixed service log locations. The command reports the expected location from its own configuration when the supervisor is stopped. Log contents are not exposed by the app or web API.
 
 By default, the relay permits only that HTTPS origin and requires an `up=1` query parameter, including for later Signal endpoint updates. **Allow external push providers** in route settings opts back into the relay's configured endpoint policy. Turning off the public server returns the relay to that policy, stops Whistle on port 18081 and stops Pack's tunnel. The Cloudflare token is removed. The subscriber password and SSH key stay for reuse. Manage external tunnels and proxies in the service that runs them.
 

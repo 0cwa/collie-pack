@@ -63,7 +63,7 @@ struct App {
 
 fn ask_background(app: &App) {
     let r = portal::request_background(
-        "Keep push notifications arriving after you close the window, and start hosting at login.",
+        "Keep Collie Pack’s background services running after you close the window, and start them automatically when you log in.",
         &["collie-pack", "daemon"],
     );
     let mut b = app.background.lock().unwrap();
@@ -101,9 +101,9 @@ fn route_request(app: &App, req: Request) -> Result<Status, String> {
     let reply = client::request(&app.dirs, &req, Duration::from_secs(20))?;
     match (reply.ok, reply.status) {
         (true, Some(s)) => Ok(s),
-        _ => Err(reply
-            .error
-            .unwrap_or_else(|| "the supervisor did not answer".into())),
+        _ => Err(reply.error.unwrap_or_else(|| {
+            "Background services did not answer. Try again or check local logs.".into()
+        })),
     }
 }
 
@@ -113,7 +113,7 @@ fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
         (true, Some(value)) => Ok(value),
         _ => Err(reply
             .error
-            .unwrap_or_else(|| "pairing request failed".into())),
+            .unwrap_or_else(|| "The pairing request did not complete.".into())),
     }
 }
 
@@ -220,9 +220,9 @@ async fn set_barkup(app: tauri::State<'_, App>, enabled: bool) -> Result<Status,
             Duration::from_secs(20),
         )?;
         reply.status.ok_or_else(|| {
-            reply
-                .error
-                .unwrap_or_else(|| "The supervisor did not answer".into())
+            reply.error.unwrap_or_else(|| {
+                "Background services did not answer. Try again or check local logs.".into()
+            })
         })
     })
     .await
@@ -237,12 +237,12 @@ async fn barkup_pair_create(
     tauri::async_runtime::spawn_blocking(move || {
         let reply = client::request(&dirs, &Request::BarkupPairCreate, Duration::from_secs(20))?;
         let detail = reply.detail.ok_or_else(|| {
-            reply
-                .error
-                .unwrap_or_else(|| "The supervisor did not return a pairing offer".into())
+            reply.error.unwrap_or_else(|| {
+                "Background services did not return a local pairing offer.".into()
+            })
         })?;
         serde_json::from_value(detail)
-            .map_err(|_| "The supervisor returned an invalid pairing offer".into())
+            .map_err(|_| "Background services returned an invalid local pairing offer.".into())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -253,7 +253,9 @@ fn check_route(app: tauri::State<App>) -> Result<Check, String> {
     let reply = client::request(&app.dirs, &Request::CheckRoute, Duration::from_secs(40))?;
     match (reply.ok, reply.detail) {
         (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
-        _ => Err(reply.error.unwrap_or_else(|| "check failed".into())),
+        _ => Err(reply
+            .error
+            .unwrap_or_else(|| "The external reachability check did not complete.".into())),
     }
 }
 
@@ -347,7 +349,7 @@ fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
         let review = app.kup_review.lock().unwrap();
         (review.0 == revision).then(|| review.1.clone()).flatten()
     };
-    let review_again = "KDE settings changed. Review the current provider before switching.";
+    let review_again = "KDE push settings changed. Review the current provider before switching.";
     let result = (|| -> Result<(), String> {
         let kup = Kup::session().map_err(|e| e.to_string())?;
         let url = local_url();
@@ -366,7 +368,7 @@ fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
-                    return Err("Pack’s local provider did not start. Check its status before switching KDE.".into());
+                    return Err("Pack’s local push server did not start in time. Wait for it to be ready and try again.".into());
                 }
             }
         }

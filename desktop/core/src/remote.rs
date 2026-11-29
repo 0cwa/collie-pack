@@ -71,7 +71,7 @@ pub fn https_origin(url: &str) -> Result<String, String> {
     let rest = url
         .trim()
         .strip_prefix("https://")
-        .ok_or("the URL must start with https://")?;
+        .ok_or("Enter a URL starting with https://, such as https://push.example.org.")?;
     let host = rest.strip_suffix('/').unwrap_or(rest);
     let (name, port) = match host.rsplit_once(':') {
         Some((n, p)) => (n, Some(p)),
@@ -79,12 +79,12 @@ pub fn https_origin(url: &str) -> Result<String, String> {
     };
     if let Some(p) = port {
         if p.parse::<u16>().map_or(true, |p| p == 0) {
-            return Err("the port is not valid".into());
+            return Err("Enter a valid port number between 1 and 65535.".into());
         }
     }
     if !hostname_ok(&name.to_ascii_lowercase()) || name != name.to_ascii_lowercase() {
         return Err(
-            "give an HTTPS origin such as https://push.example.org, without a path or query".into(),
+            "Enter a lowercase HTTPS origin such as https://push.example.org, without a path or query.".into(),
         );
     }
     let port = port
@@ -118,13 +118,21 @@ impl Route {
         match &r {
             Route::Tuns { user, name } => {
                 if !label_ok(user, 40) {
-                    return Err("enter your pico.sh user name".into());
+                    return Err(
+                        "Enter your pico.sh username using lowercase letters, numbers, and hyphens."
+                            .into(),
+                    );
                 }
                 if !label_ok(name, 40) {
-                    return Err("the tunnel name may use a-z, 0-9 and -".into());
+                    return Err(
+                        "Tunnel names can use only lowercase letters, numbers, and hyphens.".into(),
+                    );
                 }
                 if user.len() + 1 + name.len() > 63 {
-                    return Err("the user and tunnel names together are too long".into());
+                    return Err(
+                        "The username and tunnel name together are too long (maximum 63 characters)."
+                            .into(),
+                    );
                 }
             }
             Route::Cloudflare { hostname } => {
@@ -133,14 +141,16 @@ impl Route {
                     || hostname == "trycloudflare.com"
                 {
                     return Err(
-                        "enter the public hostname you gave the tunnel, such as push.example.org"
+                        "Enter the stable public hostname you configured for this tunnel, such as push.example.org (quick trycloudflare.com URLs are not supported)."
                             .into(),
                     );
                 }
             }
             Route::Funnel { hostname } => {
                 if !hostname_ok(hostname) || !hostname.ends_with(".ts.net") {
-                    return Err("enter this computer's Tailscale name, ending in .ts.net".into());
+                    return Err(
+                        "Enter this computer’s Tailscale hostname ending in .ts.net.".into(),
+                    );
                 }
             }
             Route::Url { .. } => {}
@@ -164,8 +174,8 @@ impl Route {
         match self {
             Route::Tuns { .. } => "tuns.sh",
             Route::Cloudflare { .. } => "Cloudflare",
-            Route::Funnel { .. } => "this computer",
-            Route::Url { .. } => "your server",
+            Route::Funnel { .. } => "This computer",
+            Route::Url { .. } => "Your proxy or relay",
         }
     }
 }
@@ -245,12 +255,15 @@ impl Files {
             match cloudflare_token.map(str::trim).filter(|t| !t.is_empty()) {
                 Some(t) => {
                     if t.len() > 4096 || !t.bytes().all(|b| b.is_ascii_graphic()) {
-                        return Err("that does not look like a Cloudflare tunnel token".into());
+                        return Err(
+                            "That does not look like a Cloudflare tunnel token. Paste the token without spaces."
+                                .into(),
+                        );
                     }
                     write_private(&self.cloudflare_token(), t.as_bytes())?;
                 }
                 None if self.cloudflare_token().is_file() => {}
-                None => return Err("paste the tunnel token from Cloudflare".into()),
+                None => return Err("Paste the tunnel token from Cloudflare Zero Trust.".into()),
             }
         }
         if let Route::Tuns { .. } = route {
@@ -376,7 +389,7 @@ pub fn tunnel_command(
         }
         Route::Cloudflare { .. } => {
             let token = fs::read_to_string(files.cloudflare_token())
-                .map_err(|_| "the Cloudflare tunnel token is missing; save the route again")?;
+                .map_err(|_| "The saved Cloudflare tunnel token is missing. Edit settings and paste the token again.")?;
             Some(TunnelCommand {
                 program: cloudflared.to_path_buf(),
                 args: vec!["tunnel".into(), "--no-autoupdate".into(), "run".into()],
@@ -425,14 +438,27 @@ pub fn check(curl: &Path, public_url: &str, timeout: Duration) -> Result<Check, 
     let reachable = health == Some(200);
     let subscribers_need_token = anon == Some(403);
     let detail = match (health, anon) {
-        (None, _) => format!("{public_url} did not answer"),
-        (Some(200), Some(403)) => "Reachable, and subscribing needs the token.".into(),
-        (Some(200), Some(200)) => {
-            "Reachable, but it accepts anyone as a subscriber: this is not Pack's public provider."
+        (None, _) => format!(
+            "Could not reach {public_url}. Check that your tunnel or proxy is running, DNS resolves, and traffic forwards to http://127.0.0.1:18081."
+        ),
+        (Some(200), Some(403)) => {
+            "The public URL responded and blocked an anonymous subscription. Use Test my push in Collie IM after pairing."
                 .into()
         }
-        (Some(200), a) => format!("Reachable, but an anonymous subscription returned {a:?}."),
-        (Some(h), _) => format!("{public_url} answered {h} instead of the provider's health check"),
+        (Some(200), Some(200)) => {
+            "The public URL accepts anonymous subscribers. Check that your tunnel or proxy points to Pack’s protected server on port 18081."
+                .into()
+        }
+        (Some(200), None) => {
+            "Health check responded, but the subscriber protection check did not answer. Try again or check your proxy rules."
+                .into()
+        }
+        (Some(200), Some(code)) => format!(
+            "Health check responded, but an anonymous subscription returned HTTP {code} instead of 403. Check that your tunnel or proxy forwards directly to http://127.0.0.1:18081."
+        ),
+        (Some(h), _) => format!(
+            "{public_url} returned HTTP {h} instead of the push server health check. Check that your route points to http://127.0.0.1:18081 and the public push server is running."
+        ),
     };
     Ok(Check {
         reachable,
@@ -666,10 +692,10 @@ mod tests {
         )
         .unwrap();
         assert!(c.reachable && !c.subscribers_need_token);
-        assert!(c.detail.contains("accepts anyone"));
+        assert!(c.detail.contains("anonymous subscribers"));
         let none = d.path().join("none");
         crate::test_script(&none, "echo -n 000");
         let c = check(&none, "https://x.example", Duration::from_secs(1)).unwrap();
-        assert!(!c.reachable && c.detail.contains("did not answer"));
+        assert!(!c.reachable && c.detail.contains("Could not reach"));
     }
 }

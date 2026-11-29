@@ -64,10 +64,10 @@ impl Barkup {
             self.root
                 .join(name)
                 .canonicalize()
-                .map_err(|error| format!("Could not resolve backup storage: {error}"))?
+                .map_err(|error| format!("Could not locate the backup folder: {error}"))?
                 .into_os_string()
                 .into_string()
-                .map_err(|_| "The backup directory path must be UTF-8".to_owned())
+                .map_err(|_| "The backup folder path must use valid UTF-8 characters.".to_owned())
         };
         Ok(vec![
             ("BARKUP_BIND".into(), format!("127.0.0.1:{BARKUP_PORT}")),
@@ -82,7 +82,7 @@ impl Barkup {
             match fs::remove_file(&self.flag) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("Could not save backup preference: {error}")),
+                Err(error) => return Err(format!("Could not save the Barkup setting: {error}")),
             }
             *service = None;
             return Ok(());
@@ -91,7 +91,7 @@ impl Barkup {
             return Ok(());
         }
         if !self.binary.is_file() {
-            return Err("The Collie Barkup executable is missing".into());
+            return Err("The Collie Barkup executable is missing from this install.".into());
         }
         for dir in [
             &self.root,
@@ -99,7 +99,7 @@ impl Barkup {
             &self.root.join("state"),
         ] {
             private_directory(dir)
-                .map_err(|error| format!("Could not prepare backup storage: {error}"))?;
+                .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
         }
         let envs = self.environment()?;
         OpenOptions::new()
@@ -108,7 +108,7 @@ impl Barkup {
             .truncate(false)
             .mode(0o600)
             .open(&self.flag)
-            .map_err(|error| format!("Could not save backup preference: {error}"))?;
+            .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
         *service = Some(Sidecar::new(
             Spec {
                 program: self.binary.clone(),
@@ -136,7 +136,10 @@ impl Barkup {
             .as_ref()
             .is_some_and(|sidecar| Self::sidecar_status(sidecar).responding)
         {
-            return Err("Start Collie Barkup and wait for it to be ready".into());
+            return Err(
+                "Turn on Collie Barkup and wait until it is ready before creating a pairing offer."
+                    .into(),
+            );
         }
         let url = format!("http://127.0.0.1:{BARKUP_PORT}");
         let mut child = Command::new(&self.binary)
@@ -147,17 +150,19 @@ impl Barkup {
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()
-            .map_err(|_| "Could not run Collie Barkup pairing")?;
+            .map_err(|_| "Could not start Collie Barkup pairing.")?;
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) => return Err("Could not create a Collie Barkup pairing offer".into()),
+                Ok(Some(_)) => return Err("Could not create a local Barkup pairing offer.".into()),
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err("Collie Barkup pairing did not finish".into());
+                    return Err(
+                        "Creating the local Barkup pairing offer timed out. Try again.".into(),
+                    );
                 }
             }
         }
@@ -169,11 +174,11 @@ impl Barkup {
             .unwrap()
             .take(4097)
             .read_to_end(&mut output)
-            .map_err(|_| "Could not read the Collie Barkup pairing offer")?;
+            .map_err(|_| "Could not read the local Barkup pairing offer.")?;
         let offer: BarkupOffer = serde_json::from_slice(&output)
-            .map_err(|_| "Collie Barkup returned an invalid pairing offer")?;
+            .map_err(|_| "Collie Barkup returned an invalid pairing offer.")?;
         if offer.collie_barkup_pairing != 1 || offer.url != url || offer.token.is_empty() {
-            return Err("Collie Barkup returned an invalid pairing offer".into());
+            return Err("Collie Barkup returned an invalid pairing offer.".into());
         }
         Ok(offer)
     }

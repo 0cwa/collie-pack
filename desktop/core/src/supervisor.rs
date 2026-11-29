@@ -300,10 +300,13 @@ fn start_remote(
     let files = dirs.remote();
     let token = files
         .provider_token_value()
-        .ok_or("the public provider has no token")?;
+        .ok_or("The public push server has no subscriber password yet. Save the route again.")?;
     if let Route::Tuns { .. } = route {
         if !files.ssh_key().is_file() {
-            return Err("Pack's SSH key for tuns.sh is missing".into());
+            return Err(
+                "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again."
+                    .into(),
+            );
         }
     }
     let tunnel = remote::tunnel_command(
@@ -995,7 +998,9 @@ impl Supervisor {
                 let mut services = self.services.lock().unwrap();
                 let files = self.dirs.remote();
                 if matches!(route, Route::Tuns { .. }) && !files.ssh_key().is_file() {
-                    return Reply::err("Pack's SSH key for tuns.sh is missing");
+                    return Reply::err(
+                        "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again.",
+                    );
                 }
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
                     return Reply::err(e);
@@ -1037,7 +1042,7 @@ impl Supervisor {
                     fs::write(path, b"")
                 };
                 if let Err(e) = saved {
-                    return Reply::err(format!("cannot save relay preference: {e}"));
+                    return Reply::err(format!("Could not save the relay pause setting: {e}"));
                 }
                 let services = self.services.lock().unwrap();
                 let (devices, verified) = self.devices(&services.relay_env);
@@ -1059,11 +1064,13 @@ impl Supervisor {
             }
             Request::SetBarkup { enabled } => {
                 let Some(barkup) = &self.barkup else {
-                    return Reply::err("Barkup is available in Pack desktop");
+                    return Reply::err("Collie Barkup is available only in the Pack desktop app.");
                 };
                 let _change = self.changes.lock().unwrap();
                 if self.stop.load(Ordering::SeqCst) {
-                    return Reply::err("background services are stopping");
+                    return Reply::err(
+                        "Background services are stopping. Wait a moment and try again.",
+                    );
                 }
                 match barkup.set_enabled(enabled) {
                     Ok(()) => self.status_reply(),
@@ -1077,12 +1084,12 @@ impl Supervisor {
                     ..Default::default()
                 },
                 Some(Err(error)) => Reply::err(error),
-                None => Reply::err("Barkup is available in Pack desktop"),
+                None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
             },
             Request::CheckRoute => {
                 let url = match self.services.lock().unwrap().remote.as_ref() {
                     Some(r) => r.route.public_url(),
-                    None => return Reply::err("no public route is set"),
+                    None => return Reply::err("No public push server route is configured."),
                 };
                 match remote::check(&self.bins.curl, &url, Duration::from_secs(15)) {
                     Ok(c) => Reply {

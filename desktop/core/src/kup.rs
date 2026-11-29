@@ -96,7 +96,9 @@ impl RestorePoint {
             }
             synced
         })()
-        .map_err(|_| Error::Restore("Pack could not save the previous KDE provider."))
+        .map_err(|_| {
+            Error::Restore("Pack could not save KDE’s previous provider, so no changes were made.")
+        })
     }
 }
 
@@ -183,9 +185,11 @@ impl std::fmt::Display for Error {
         match self {
             Error::NotRunning => write!(
                 f,
-                "KUnifiedPush is not running. Start it in System Settings, Push notifications."
+                "KUnifiedPush is not running. Enable Push notifications in KDE System Settings."
             ),
-            Error::NeedsConfirmation(_) => write!(f, "another push provider is set"),
+            Error::NeedsConfirmation(_) => {
+                write!(f, "Another KDE push provider is currently selected.")
+            }
             Error::Restore(message) => f.write_str(message),
             Error::Bus(e) => write!(f, "{e}"),
         }
@@ -200,7 +204,7 @@ fn map_err(e: zbus::Error) -> Error {
     {
         Error::NotRunning
     } else {
-        Error::Bus("KDE did not respond to the push settings request.".into())
+        Error::Bus("KDE did not respond to the push settings request. Try again or check KDE System Settings.".into())
     }
 }
 
@@ -260,7 +264,7 @@ impl Kup {
                     .map(|value| (key, value))
                     .map_err(|_| {
                         Error::Restore(
-                            "Pack cannot compare these KDE settings. Use System Settings.",
+                            "Pack cannot compare these KDE push settings. Change them in KDE System Settings instead.",
                         )
                     })
             })
@@ -320,7 +324,7 @@ impl Kup {
             phase: RestorePhase::NotRequested,
         };
         if RestorePoint::read(saved)?.is_some() {
-            return Err(Error::Restore("A KDE provider change is already saved. Check System Settings before switching again."));
+            return Err(Error::Restore("A previous KDE provider is already saved. Restore it or check KDE System Settings before switching again."));
         }
         record.save(saved, false)?;
         let unchanged: Result<bool, Error> =
@@ -330,20 +334,20 @@ impl Kup {
                 Error::Restore("Pack could not clear the unused KDE restore point.")
             })?;
             return Err(unchanged.err().unwrap_or(Error::Restore(
-                "KDE settings changed. Review them before switching.",
+                "KDE push settings changed before Pack switched providers. Review the current provider and try again.",
             )));
         }
         self.set(TYPE, &config)?;
         let after = self.current(our_url)?;
         if after != Current::Ours {
-            return Err(Error::Restore("KDE has not confirmed the switch yet."));
+            return Err(Error::Restore("KDE has not confirmed switching to Pack yet. Wait a moment or check KDE System Settings."));
         }
         Ok(after)
     }
 
     pub fn restore(&self, our_url: &str, saved: &Path) -> Result<Current, Error> {
         let mut point = RestorePoint::read(saved)?
-            .ok_or(Error::Restore("Pack has no previous KDE provider saved."))?;
+            .ok_or(Error::Restore("Pack has no saved KDE provider to restore."))?;
         let current = self.current(our_url)?;
         let mut settings = Settings::new();
         if point.provider == TYPE {
@@ -355,13 +359,13 @@ impl Kup {
         }
         if current != Current::Ours && point.phase == RestorePhase::NotRequested {
             return Err(Error::Restore(
-                "KDE has not confirmed the switch to Pack. The previous provider is still saved.",
+                "KDE has not confirmed switching to Pack yet, so your previous provider is still saved. Wait a moment and try again.",
             ));
         }
         if current == Current::Ours && point.phase != RestorePhase::Acknowledged {
             if fingerprint(&self.settings(TYPE)?) != point.pack_settings {
                 return Err(Error::Restore(
-                    "KDE settings changed outside Pack. Restore them in System Settings.",
+                    "KDE push settings were changed outside Pack. Restore them in KDE System Settings instead.",
                 ));
             }
             if point.phase == RestorePhase::NotRequested {
@@ -386,11 +390,11 @@ impl Kup {
                 .any(|(key, value)| actual.get(key) != Some(value))
         {
             return Err(Error::Restore(
-                "KDE has not confirmed the restore. Check System Settings and try again.",
+                "KDE has not confirmed restoring the previous provider yet. Check KDE System Settings and try again.",
             ));
         }
         fs::remove_file(saved).map_err(|_| {
-            Error::Restore("KDE was restored, but Pack could not clear the saved setting.")
+            Error::Restore("Previous KDE provider restored, but Pack could not remove its saved restore record.")
         })?;
         self.current(our_url)
     }

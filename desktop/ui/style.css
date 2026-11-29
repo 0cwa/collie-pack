@@ -64,12 +64,14 @@ body {
 
 .app-header {
   display: flex;
+  flex-wrap: wrap;
   gap: .75rem;
   align-items: center;
   padding: .875rem clamp(1rem, 4vw, 1.75rem);
   background: var(--masthead);
   color: var(--mist);
 }
+.app-header button { margin-inline-start: auto; }
 
 h1, h2 {
   margin: 0;
@@ -188,7 +190,7 @@ h3 small { margin-top: .25rem; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: .75rem;
   padding: 0;
-  margin: 1.65rem 0 1.2rem;
+  margin: 1.25rem 0 .6rem;
 }
 .route li { border-inline-start: 1px solid var(--rule); padding: .15rem .65rem; }
 @media (min-width: 57rem) {
@@ -196,6 +198,10 @@ h3 small { margin-top: .25rem; }
   .route li { border-inline-start: 0; border-block-start: 1px solid var(--rule); padding: .55rem 0 0; }
 }
 .route li span { display: block; color: var(--muted); }
+.route .route-state { margin-top: .25rem; font-size: .8125rem; font-weight: 650; color: var(--ink); }
+.route .route-state.ok { color: var(--ok); }
+.route .route-state.bad { color: var(--bad); }
+.route-note { font-size: .875rem; margin-bottom: .5rem; }
 
 .services { display: grid; gap: .85rem; margin-top: 1rem; }
 @media (min-width: 57rem) { .services { grid-template-columns: 1fr 1fr; } }
@@ -214,7 +220,12 @@ h3 small { margin-top: .25rem; }
   padding: .22rem .55rem;
   border-radius: .4rem;
 }
-.endpoint-list { margin: .6rem 0 0; padding-inline-start: 1.15rem; }
+.badge.warn { color: var(--bad); }
+.badge.neutral { color: var(--muted); }
+.endpoint-label { font-size: .8125rem; margin-top: .6rem; }
+.endpoint-list { margin: .25rem 0 0; padding-inline-start: 1.15rem; }
+.background-state { margin-top: 1.15rem; }
+.timer { font-variant-numeric: tabular-nums; }
 .row { align-items: center; }
 .row a { padding: .25rem 0; }
 

@@ -384,7 +384,7 @@ function syncHostControls() {
   const lifecycle = pendingActions.has('lifecycle');
   const route = pendingActions.has('route');
   const local = pendingActions.has('local');
-  const any = pendingActions.size > 0 || kupBusy;
+  const any = pendingActions.size > 0 || kupBusy || hostingStatusUncertain;
   $('start-stop').disabled = any;
   $('relay-toggle').disabled = any || !hosting;
   $('local-toggle').disabled = any || !hosting;
@@ -1141,7 +1141,7 @@ function updatePairingControls() {
   $('pair-provider-setup').hidden = !managedPushReady;
   $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
   $('pair-new').textContent = pairingSession?.intent === 'pair_bridge' ? 'New QR' : 'Pair phone';
-  const serviceWritePending = pendingActions.size > 0 || kupBusy;
+  const serviceWritePending = pendingActions.size > 0 || kupBusy || hostingStatusUncertain;
   $('pair-new').disabled = pairingBusy || serviceWritePending || !hosting || (!canUseExternal && !managedPushReady);
   const accounts = [...new Set((hosting?.devices || [])
     .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647

@@ -499,25 +499,22 @@ function showHosting(st) {
     const [text, cls] = unavailableSummary();
     say($('colliesocket'), text, cls);
     say($('whistle'), text, cls);
-    say($('whistle-summary'), text, cls);
+    say($('phone-server-config'), 'Push server configuration cannot be checked until Pack status is available.', cls);
+    say($('phone-whistle-status'), text, cls);
+    say($('kde-whistle-status'), desktopTransport ? text : 'Desktop-only job', cls);
   } else {
     say($('colliesocket'), ...sidecarText(st.colliesocket, { paused: !st.relay_enabled }));
     say($('whistle'), ...(local ? (st.whistle.responding ? ['Ready', 'ok'] : sidecarText(st.whistle)) : ['Off', '']));
-    const whistleStatuses = [];
-    if (remote) {
-      const [statusText] = remote.provider.responding ? ['Ready'] : sidecarText(remote.provider);
-      whistleStatuses.push(`Phone server · ${statusText}`);
-    }
-    if (desktopTransport && local) {
-      const [statusText] = st.whistle.responding ? ['Ready'] : sidecarText(st.whistle);
-      whistleStatuses.push(`KDE server · ${statusText}`);
-    }
-    const whistleBad = (remote && !remote.provider.responding && remote.provider.state === 'restarting')
-      || (desktopTransport && local && !st.whistle.responding && st.whistle.state === 'restarting');
-    const whistleOk = whistleStatuses.length > 0 && !whistleBad
-      && (!remote || remote.provider.responding)
-      && (!desktopTransport || !local || st.whistle.responding);
-    say($('whistle-summary'), whistleStatuses.join(' · ') || 'Off (optional)', whistleBad ? 'bad' : whistleOk ? 'ok' : '');
+    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'No Pack push server configured. You can use an allowed external HTTPS provider.';
+    say($('phone-server-config'), phoneConfig);
+    const phoneStatus = !remote ? ['Off (optional)', '']
+      : remote.active === false ? ['Saved configuration · unavailable', 'bad']
+      : remote.provider?.responding ? ['Ready', 'ok'] : sidecarText(remote.provider);
+    say($('phone-whistle-status'), ...phoneStatus);
+    const kdeStatus = !desktopTransport ? ['Desktop-only job', '']
+      : !local ? ['Off', '']
+      : st.whistle?.responding ? ['Ready on this computer', 'ok'] : sidecarText(st.whistle);
+    say($('kde-whistle-status'), ...kdeStatus);
   }
 
   const provider = {

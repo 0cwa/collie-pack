@@ -205,6 +205,7 @@ h3 small { margin-top: .25rem; }
 
 .services { display: grid; gap: .85rem; margin-top: 1rem; }
 @media (min-width: 57rem) { .services { grid-template-columns: 1fr 1fr; } }
+.background-services { margin-top: .85rem; }
 .service, .callout { border: 1px solid var(--rule); border-radius: .8rem; padding: .85rem 1rem; }
 .service { background: var(--card); }
 .service h3, .callout h3, .choices h3 { margin-top: 0; }

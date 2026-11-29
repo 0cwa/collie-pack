@@ -45,27 +45,26 @@
     <p id="provider-warning" class="callout warning" role="status" hidden></p>
     <div class="services">
       <article class="service">
-        <h3>CollieSocket</h3>
+        <h3>Phone notifications</h3>
+        <p id="phone-server-config" class="note">Push server configuration is not verified.</p>
+        <p id="phone-whistle-status" role="status">Checking…</p>
         <p id="colliesocket" role="status">Checking…</p>
         <p id="relay-mode" class="badge" hidden></p>
         <p id="relay-endpoints-label" class="note endpoint-label" hidden>Active phone push servers:</p>
         <ul id="relay-endpoints" class="endpoint-list" aria-labelledby="relay-endpoints-label" hidden></ul>
-        <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#enroll">Manage devices</a></p>
+        <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#enroll">Manage devices</a> <a href="#remote">Push server settings</a></p>
         <details>
           <summary>How push privacy works</summary>
           <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake signals and requires manual push server updates.</p>
         </details>
       </article>
-      <article class="service">
-        <h3>Collie Whistle</h3>
-        <p class="note" data-capability="desktop">Optional push server for your phone and KDE apps.</p>
-        <p class="note" data-capability="headless" hidden>Optional push server for your phone.</p>
-        <p id="whistle-summary" role="status">Checking…</p>
-        <p class="row"><a href="#remote">Push server settings</a> <a href="#kup" data-capability="desktop">KDE push settings</a></p>
+      <article class="service" data-capability="desktop">
+        <h3>KDE notifications</h3>
+        <p id="kde-whistle-status" role="status">Checking…</p>
+        <p class="row"><a href="#kup">KDE push settings</a></p>
       </article>
-    </div>
-    <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
-      <h3 id="barkup-title">Collie Barkup <small>Encrypted backups on this computer</small></h3>
+      <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
+      <h3 id="barkup-title">Encrypted backups <small>Collie Barkup on this computer</small></h3>
       <p id="barkup-status" role="status">Checking…</p>
       <p id="barkup-location" hidden>Backup folder: <code id="barkup-path"></code></p>
       <p class="row">
@@ -80,9 +79,14 @@
           <span>Expires in <span id="barkup-expiry" class="timer"></span></span></p>
       </div>
     </article>
-    <p id="background-state" class="note background-state">Checking background services…</p>
-    <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button></p>
-    <p id="services-message" role="status" hidden></p>
+    </div>
+    <article class="service background-services">
+      <h3>Background services</h3>
+      <p id="background-state" class="note background-state">Checking background services…</p>
+      <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button> <a href="#kup" data-capability="desktop">Start-at-login settings</a></p>
+      <p id="services-message" role="status" hidden></p>
+      <div data-slot="diagnostics" hidden></div>
+    </article>
   </section>
 
   <section id="remote" aria-labelledby="remote-title" hidden>

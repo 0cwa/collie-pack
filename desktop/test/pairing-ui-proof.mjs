@@ -668,6 +668,10 @@ try {
   await cdp('Page.navigate', { url: desktopProofUrl });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response (this session): start at login allowed.')"),
     'synthetic portal answer was not shown as a current-session response');
+  assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');
+  assert.equal(await evaluate("document.querySelector('#phone-whistle-status').textContent"), 'Off (optional)', 'phone server state must be independent from KDE');
+  assert.equal(await evaluate("document.querySelector('#kde-whistle-status').textContent"), 'Ready on this computer', 'KDE server state must be independent from the phone server');
+  assert.equal(await evaluate("!document.querySelector('a[href=\"#kup\"][data-capability=desktop]').hidden"), true, 'desktop Overview must link to login settings');
   backgroundStatus = { ...backgroundStatus, outcome: null, error: 'synthetic portal transport failure' };
   await evaluate(`window.__proofBackgroundStatus=${JSON.stringify(backgroundStatus)}; refreshBackground()`);
   await waitFor(() => evaluate("document.querySelector('#bg-text').textContent.includes('earlier in this session')"),

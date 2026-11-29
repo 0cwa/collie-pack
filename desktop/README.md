@@ -4,7 +4,7 @@ A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.co
 
 ## Overview
 
-Follow the path from Signal through CollieSocket and a push server to the phone. The service cards show relay and Whistle status separately. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
+Follow the path from Signal through CollieSocket and a push server to the phone. Overview groups **Phone notifications**, **KDE notifications**, **Encrypted backups**, and **Background services**. A verified unpaired install offers **Set up a phone**; existing devices remain available directly under **Devices**. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
 
 ## Headless CLI and web UI
 

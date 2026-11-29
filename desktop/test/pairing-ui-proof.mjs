@@ -21,7 +21,8 @@ let offer;
 let currentPayload;
 let remote = null;
 let routeRevision = 1;
-const supervisorInstance = 'fixture-instance-1';
+let supervisorPid = 42;
+let supervisorInstance = 'fixture-instance-1';
 let delayRouteCheck = false;
 let routeCheckCompletions = 0;
 let logsMissing = false;
@@ -44,7 +45,7 @@ const primary = { account_id: accountId, device_id: 2, label: 'Primary phone', i
 const linked = { account_id: accountId, device_id: 2, receiver_id: receiverId, label: 'Linked tablet', is_primary: false, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://new.example.test' };
 
 const status = () => servicesRunning ? ({
-  supervisor_pid: 42, pairing_host_label: 'Browser Pack', whistle_url: 'http://127.0.0.1:18080',
+  supervisor_pid: supervisorPid, pairing_host_label: 'Browser Pack', whistle_url: 'http://127.0.0.1:18080',
   whistle: { state: 'running', responding: true, restarts: 0 },
   colliesocket: { state: primaryPaired ? 'running' : 'not-enrolled', responding: primaryPaired, restarts: 0 },
   enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
@@ -84,7 +85,7 @@ const server = http.createServer(async (req, res) => {
     if (nextPairingError?.route === route) {
       if (route === 'clear_route') {
         const payload = JSON.parse(body);
-        assert.deepEqual(payload.expectedIdentity, { supervisor_pid: 42, supervisor_instance: supervisorInstance, route_revision: routeRevision },
+        assert.deepEqual(payload.expectedIdentity, { supervisor_pid: supervisorPid, supervisor_instance: supervisorInstance, route_revision: routeRevision },
           'clear requests must carry the exact identity shown in the confirmation');
       }
       res.writeHead(400, { 'Content-Type': 'application/json' });
@@ -104,7 +105,7 @@ const server = http.createServer(async (req, res) => {
       result = {};
     } else if (route === 'clear_route') {
       const payload = JSON.parse(body);
-      assert.deepEqual(payload.expectedIdentity, { supervisor_pid: 42, supervisor_instance: supervisorInstance, route_revision: routeRevision });
+      assert.deepEqual(payload.expectedIdentity, { supervisor_pid: supervisorPid, supervisor_instance: supervisorInstance, route_revision: routeRevision });
       routeRevision++;
       remote = null;
       result = status();
@@ -118,13 +119,14 @@ const server = http.createServer(async (req, res) => {
       result = { logs_dir: '/srv/collie-pack/logs', runtime_kind: 'headless', source: 'supervisor', files: logs.map(([id, file_name, label], index) => ({ id, file_name, label, exists: !logsMissing && index === 0 })) };
     }
     else if (route === 'check_route') {
-      const measured = status().remote;
+      const measuredStatus = status();
+      const measured = measuredStatus.remote;
       if (delayRouteCheck) await new Promise(resolve => setTimeout(resolve, 2500));
       const current = status().remote;
       result = { reachable: true, subscribers_need_token: true,
         detail: 'Pack observed expected health and anonymous-denial responses.', health_result: 'healthy',
         anonymous_result: 'whistle_denied_anonymous', route_identity: {
-          supervisor_pid: status().supervisor_pid, supervisor_instance: measured.supervisor_instance, route_revision: measured.route_revision
+          supervisor_pid: measuredStatus.supervisor_pid, supervisor_instance: measured.supervisor_instance, route_revision: measured.route_revision
         }, superseded: !current || current.route_revision !== measured.route_revision };
       routeCheckCompletions++;
     }
@@ -503,6 +505,16 @@ try {
   await waitFor(() => routeCheckCompletions === 2, 'delayed route check did not finish');
   assert.doesNotMatch(await evaluate("document.querySelector('#remote-check-msg').textContent"), /Pack observed expected health/,
     'cross-client same-URL change must not display the old route result');
+  await click('#remote-check');
+  await waitFor(() => apiCalls.filter(route => route === 'check_route').length === 3, 'route check did not start before supervisor restart');
+  supervisorPid++;
+  supervisorInstance = 'fixture-instance-2';
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("document.querySelector('#remote-check-msg').textContent === ''"),
+    'supervisor restart did not invalidate the in-flight route result');
+  await waitFor(() => routeCheckCompletions === 3, 'route check did not finish after supervisor restart');
+  assert.doesNotMatch(await evaluate("document.querySelector('#remote-check-msg').textContent"), /Pack observed expected health/,
+    'a result from the previous supervisor must not be displayed');
   delayRouteCheck = false;
   remote = { ...remote, active: false, start_error: 'Synthetic connector startup failure.', provider: { state: 'stopped', responding: false } };
   await waitFor(() => evaluate("document.querySelector('#remote-start-error').textContent.includes('Synthetic connector startup failure')"), 'saved but inactive route failure was not displayed');
@@ -516,10 +528,18 @@ try {
   await click('#remote-clear');
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open && document.activeElement.id === 'confirm-cancel'"), 'clear confirmation did not open with safe focus');
   assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /Phones using https:\/\/push\.example\.test.*stop receiving/);
-  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /supervisor 42, instance fixture-instance-1, revision/);
+  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /supervisor 43, instance fixture-instance-2, revision/);
   await click('#confirm-cancel');
   assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore, 'cancelling clear must send no request');
   assert.equal(await evaluate("document.activeElement.id"), 'remote-clear');
+  await click('#remote-clear');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'clear confirmation did not open for supervisor-restart proof');
+  supervisorPid++;
+  supervisorInstance = 'fixture-instance-3';
+  await evaluate('refreshHosting({force:true})');
+  await waitFor(() => evaluate("!document.querySelector('#confirm-dialog').open"), 'supervisor restart left a stale clear confirmation open');
+  assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore,
+    'supervisor restart must close clear confirmation without sending a request');
   await click('#remote-clear');
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'clear confirmation did not reopen for target-change proof');
   routeRevision++;

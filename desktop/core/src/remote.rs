@@ -466,22 +466,44 @@ fn observe(curl: &Path, url: &str, timeout: Duration) -> Result<Observation, Str
         })?;
     let stdout = child.stdout.take().expect("piped stdout");
     let stderr = child.stderr.take().expect("piped stderr");
-    let stdout_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.take(20 * 1024 + 1).read_to_end(&mut bytes);
-        bytes
-    });
-    let stderr_reader = thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stderr.take(2049).read_to_end(&mut bytes);
-        bytes
-    });
-    let exit = child
-        .wait()
-        .map_err(|_| "The configured route check could not be completed.".to_owned())?;
-    let stdout = stdout_reader.join().unwrap_or_default();
-    let stderr = stderr_reader.join().unwrap_or_default();
-    if stdout.len() > 20 * 1024 {
+    let stdout_reader = thread::spawn(move || drain_bounded(stdout, 20 * 1024));
+    let stderr_reader = thread::spawn(move || drain_bounded(stderr, 2048));
+    // curl's --max-time is not enough when a child is blocked writing to a full pipe. Drain both
+    // pipes continuously and independently enforce the same wall-time limit on the child.
+    let deadline = std::time::Instant::now() + Duration::from_secs(seconds.parse().unwrap_or(1));
+    let mut timed_out = false;
+    let exit = loop {
+        match child.try_wait() {
+            Ok(Some(exit)) => break exit,
+            Ok(None) if std::time::Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Ok(None) => {
+                timed_out = true;
+                let _ = child.kill();
+                break child.wait().map_err(|_| {
+                    "The configured route check could not be completed.".to_owned()
+                })?;
+            }
+            Err(_) => {
+                let _ = child.kill();
+                break child.wait().map_err(|_| {
+                    "The configured route check could not be completed.".to_owned()
+                })?;
+            }
+        }
+    };
+    let (stdout, stdout_too_large) = stdout_reader.join().unwrap_or_default();
+    let (stderr, _) = stderr_reader.join().unwrap_or_default();
+    if timed_out {
+        return Ok(Observation {
+            status: None,
+            body: vec![],
+            redirect: None,
+            failure: Some("timeout".into()),
+        });
+    }
+    if stdout_too_large {
         return Ok(Observation {
             status: None,
             body: vec![],
@@ -525,6 +547,26 @@ fn observe(curl: &Path, url: &str, timeout: Duration) -> Result<Observation, Str
         redirect,
         failure,
     })
+}
+
+/// Retain at most `limit + 1` bytes while draining the complete pipe so the child cannot block
+/// forever after the diagnostics size limit has been reached.
+fn drain_bounded(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
+    let mut retained = Vec::with_capacity(limit.min(4096));
+    let mut chunk = [0u8; 8192];
+    let mut too_large = false;
+    loop {
+        let Ok(count) = reader.read(&mut chunk) else {
+            break;
+        };
+        if count == 0 {
+            break;
+        }
+        let keep = (limit + 1).saturating_sub(retained.len()).min(count);
+        retained.extend_from_slice(&chunk[..keep]);
+        too_large |= retained.len() > limit || keep < count;
+    }
+    (retained, too_large)
 }
 
 fn sanitize_redirect(value: &str) -> String {
@@ -935,6 +977,38 @@ mod tests {
                 .unwrap()
                 .health_result,
             "response_too_large"
+        );
+    }
+
+    #[test]
+    fn observe_drains_large_unknown_size_body_and_enforces_wall_time() {
+        let d = tempfile::tempdir().unwrap();
+        let chunked = d.path().join("chunked");
+        crate::test_script(
+            &chunked,
+            "head -c 2000000 /dev/zero; printf '\\n__PACK_META__:200\\t\\n'",
+        );
+        let started = std::time::Instant::now();
+        let result = observe(&chunked, "http://127.0.0.1/health", Duration::from_secs(2)).unwrap();
+        assert_eq!(result.failure.as_deref(), Some("response_too_large"));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "oversized output must not block wait"
+        );
+
+        let ignores_timeout = d.path().join("ignores-timeout");
+        crate::test_script(&ignores_timeout, "exec sleep 20");
+        let started = std::time::Instant::now();
+        let result = observe(
+            &ignores_timeout,
+            "http://127.0.0.1/health",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert_eq!(result.failure.as_deref(), Some("timeout"));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "the wall-time limit must kill the child"
         );
     }
 

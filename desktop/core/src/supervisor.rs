@@ -104,6 +104,45 @@ fn listening(port: u16) -> bool {
     .is_ok()
 }
 
+/// Check that the configured port belongs to this supervised child, not another process sharing
+/// the host network namespace. Probe between ownership checks to guard against a restart race.
+fn sidecar_responding(sidecar: &Sidecar, port: u16, probe: impl FnOnce(u16) -> bool) -> bool {
+    let Some(pid) = sidecar.snapshot().0 else {
+        return false;
+    };
+    owns_listener(pid, port)
+        && probe(port)
+        && owns_listener(pid, port)
+        && sidecar.snapshot().0 == Some(pid)
+}
+
+fn owns_listener(pid: u32, port: u16) -> bool {
+    let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
+        return false;
+    };
+    let address = format!(
+        "{:08X}:{port:04X}",
+        u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+    );
+    let inode = tcp.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let local = fields.next()?;
+        let state = fields.nth(1)?;
+        if local == address && state == "0A" {
+            fields.nth(5)
+        } else {
+            None
+        }
+    });
+    let Some(inode) = inode else { return false };
+    let socket = std::path::PathBuf::from(format!("socket:[{inode}]"));
+    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|mut files| {
+        files.any(|file| {
+            file.is_ok_and(|file| fs::read_link(file.path()).is_ok_and(|target| target == socket))
+        })
+    })
+}
+
 /// CollieSocket's loopback readiness probe: 200 only when its push loop is alive.
 fn ready(port: u16) -> bool {
     let Ok(mut s) = TcpStream::connect_timeout(
@@ -708,9 +747,10 @@ impl Supervisor {
         let enrolled = has_enrollment(&self.dirs, devices_verified.then_some(&devices));
         let relay_enabled = !self.dirs.relay_paused().exists();
         let local_provider_enabled = self.whistle.wanted();
-        let mut colliesocket = services
-            .colliesocket
-            .status(services.colliesocket.wanted() && ready(self.settings.ready_port));
+        let mut colliesocket = services.colliesocket.status(
+            services.colliesocket.wanted()
+                && sidecar_responding(&services.colliesocket, self.settings.ready_port, ready),
+        );
         if relay_enabled && !enrolled && colliesocket.state == "stopped" {
             colliesocket.state = "not-enrolled".into();
         }
@@ -730,8 +770,11 @@ impl Supervisor {
                 endpoint_policy: saved.endpoint_policy,
                 provider: active
                     .map(|r| {
-                        r.provider
-                            .status(listening(self.settings.public_whistle_port))
+                        r.provider.status(sidecar_responding(
+                            &r.provider,
+                            self.settings.public_whistle_port,
+                            listening,
+                        ))
                     })
                     .unwrap_or_else(stopped),
                 tunnel: active
@@ -750,9 +793,10 @@ impl Supervisor {
             supervisor_pid: std::process::id(),
             pairing_host_label: pairing::default_host_label(),
             whistle_url: whistle_url(self.settings.whistle_port),
-            whistle: self
-                .whistle
-                .status(local_provider_enabled && listening(self.settings.whistle_port)),
+            whistle: self.whistle.status(
+                local_provider_enabled
+                    && sidecar_responding(&self.whistle, self.settings.whistle_port, listening),
+            ),
             colliesocket,
             enrolled,
             relay_enabled,
@@ -1577,6 +1621,41 @@ fn runtime_kind() -> crate::proto::RuntimeKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_conflict_does_not_mark_a_non_listening_child_ready() {
+        let unrelated = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = unrelated.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let service = Sidecar::new(
+            Spec {
+                program: "/bin/sleep".into(),
+                args: vec!["30".into()],
+                envs: vec![],
+                clear_env: false,
+                log: dir.path().join("sleep.log"),
+                backoff: Duration::from_millis(50),
+                max_backoff: Duration::from_millis(100),
+            },
+            true,
+        );
+        let started = Instant::now();
+        while service.snapshot().0.is_none() && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            listening(port),
+            "the unrelated process owns the configured port"
+        );
+        let status = service.status(sidecar_responding(&service, port, listening));
+        assert!(status.pid.is_some(), "the supervised child is running");
+        assert!(
+            !status.responding,
+            "a conflicting listener is not the child"
+        );
+        service.stop();
+    }
 
     #[test]
     fn older_configs_get_the_key_file_once_and_user_keys_are_left_alone() {

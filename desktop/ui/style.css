@@ -251,3 +251,29 @@ textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui
 .device-list .row { margin-top: 0; }
 .device-list li { overflow-wrap: anywhere; }
 .device-revoke { margin-top: .5rem; }
+/* Shared web sign-in and consequence-aware confirmations. */
+.web-auth {
+  background: var(--soft);
+  border-block-end: 1px solid var(--rule);
+  padding: .85rem clamp(1rem, 4vw, 1.75rem);
+}
+.web-auth-inner { max-width: 54rem; margin-inline: auto; }
+.web-auth-title { margin: 0; font-weight: 700; }
+.web-auth-inner .fields { margin-top: .5rem; }
+dialog.confirm-dialog {
+  width: min(28rem, calc(100vw - 2rem));
+  max-width: none;
+  padding: 1.15rem 1.25rem;
+  border: 1px solid var(--rule);
+  border-radius: .8rem;
+  background: var(--card);
+  color: var(--ink);
+}
+dialog.confirm-dialog::backdrop { background: rgb(0 0 0 / 55%); }
+.confirm-body p { margin: .5rem 0 0; color: var(--muted); }
+.confirm-body p:first-child { color: var(--ink); }
+.confirm-actions { justify-content: flex-end; margin-top: 1rem; }
+button.danger { border-color: var(--bad); background: #891e07; color: #fff; }
+@media (prefers-color-scheme: dark) {
+  button.danger { border-color: var(--bad); background: var(--bad); color: var(--bark); }
+}

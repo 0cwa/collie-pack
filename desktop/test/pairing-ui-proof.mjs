@@ -30,19 +30,20 @@ let consumedSession;
 const signedRequest = ' {"session_id":"11111111-1111-4111-8111-111111111111","ciphertext":"synthetic"} ';
 let primaryPaired = false;
 let linkedPaired = false;
+let servicesRunning = true;
 const accountId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const receiverId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const primary = { account_id: accountId, device_id: 2, label: 'Primary phone', is_primary: true, mode: 'encrypted_v3', active: true, endpoint_origin: 'https://push.example.test' };
 const linked = { account_id: accountId, device_id: 2, receiver_id: receiverId, label: 'Linked tablet', is_primary: false, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://new.example.test' };
 
-const status = () => ({
+const status = () => servicesRunning ? ({
   supervisor_pid: 42, pairing_host_label: 'Browser Pack', whistle_url: 'http://127.0.0.1:18080',
   whistle: { state: 'running', responding: true, restarts: 0 },
   colliesocket: { state: primaryPaired ? 'running' : 'not-enrolled', responding: primaryPaired, restarts: 0 },
   enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
   devices: [...(linkedPaired ? [primary, linked] : primaryPaired ? [primary] : []), ...extraDevices],
   devices_verified: true, phone_provider: phoneProvider || (primaryPaired ? 'this_computer' : 'no_active_device'), remote
-});
+}) : null;
 
 const server = http.createServer(async (req, res) => {
   const chunks = [];
@@ -61,7 +62,9 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ pairing_version: 1, session_id: consumedSession, intent: offer.intent, nonce: 'AAECAwQFBgcICQoL', ciphertext: 'synthetic-receipt' }));
   }
   if (req.url.startsWith('/api/')) {
-    if (req.headers.authorization !== `Bearer ${token}`) {
+    if (req.headers.authorization === 'Bearer delayed-success') await new Promise(resolve => setTimeout(resolve, 500));
+    if (req.headers.authorization !== `Bearer ${token}` && req.headers.authorization !== 'Bearer delayed-success') {
+      if (req.headers.authorization === 'Bearer delayed-token') await new Promise(resolve => setTimeout(resolve, 500));
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end('{"error":"unauthorized"}');
     }
@@ -75,6 +78,17 @@ const server = http.createServer(async (req, res) => {
     }
     let result;
     if (route === 'supervisor_status') result = status();
+    else if (route === 'stop_hosting') {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      servicesRunning = false;
+      result = null;
+    } else if (route === 'start_hosting') {
+      servicesRunning = true;
+      result = {};
+    } else if (route === 'clear_route') {
+      remote = null;
+      result = status();
+    }
     else if (route === 'pairing_create') {
       const sessionId = ids[offerCount++];
       const { hostLabel, intent, accountId: selectedAccount } = JSON.parse(body);
@@ -219,18 +233,41 @@ try {
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
   await waitFor(() => evaluate("document.querySelector('header img').naturalWidth > 0"), 'Pack icon did not load');
+  assert.equal(await evaluate("document.querySelector('#web-token-input').type"), 'password', 'web session token must use a masked field');
   assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401);
-  await evaluate("void setTimeout(() => document.querySelector('#web-sign-in').click(), 0)");
-  await waitFor(() => dialog, 'web sign-in did not prompt for a session token');
-  assert.equal(dialog.type, 'prompt');
-  await cdp('Page.handleJavaScriptDialog', { accept: true, promptText: 'wrong-token' });
+  await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='   '; document.querySelector('#web-auth-form').requestSubmit()");
+  assert.equal(await evaluate("document.querySelector('#web-token-input').getAttribute('aria-invalid')"), 'true');
+  assert.match(await evaluate("document.querySelector('#web-auth-error').textContent"), /Paste the session token/);
+  await evaluate("document.querySelector('#web-token-input').value='delayed-token'; document.querySelector('#web-auth-form').requestSubmit()");
+  await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent === 'Checking session token…'"), 'token validation did not show pending feedback');
+  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), null, 'an unverified token must not be stored');
+  await click('#web-auth-cancel');
+  assert.equal(await evaluate("document.activeElement.id"), 'web-sign-in');
+  await click('#web-sign-in');
+  await evaluate("window.__proofOriginalFetch = window.fetch; window.fetch = new Proxy(window.fetch, { apply(target, receiver, args) { if (args[0] === '/api/supervisor_status' && args[1]?.headers?.Authorization === 'Bearer unavailable-token') return Promise.reject(new TypeError('offline fixture')); return Reflect.apply(target, receiver, args); } }); document.querySelector('#web-token-input').value='unavailable-token'; document.querySelector('#web-auth-form').requestSubmit()");
+  await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent.includes('Could not reach')"), 'unreachable server was not distinguished from a rejected token');
+  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), null, 'an unreachable candidate must not be stored');
+  assert.equal(await evaluate("document.querySelector('#web-token-input').value"), '', 'the unreachable candidate must be cleared');
+  await evaluate("window.fetch = window.__proofOriginalFetch; delete window.__proofOriginalFetch; document.querySelector('#web-token-input').value='delayed-success'; document.querySelector('#web-auth-form').requestSubmit()");
+  await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent === 'Checking session token…'"), 'delayed successful token validation did not start');
+  await click('#web-auth-cancel');
+  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), null, 'cancelling a pending success must not persist its candidate');
+  await click('#web-sign-in');
+  await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
+  await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && sessionStorage.getItem('collie-pack-token') === " + JSON.stringify(token)), 'new sign-in did not replace the cancelled token attempt');
+  await new Promise(resolve => setTimeout(resolve, 600));
+  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), token, 'a late success from a cancelled attempt must not replace the valid token');
+  assert.equal(await evaluate("document.body.innerText.includes('delayed-success') || document.body.innerText.includes('unavailable-token')"), false, 'token drafts must not appear in the page text');
+  await evaluate("sessionStorage.setItem('collie-pack-token', 'wrong-token'); location.reload()");
+  await waitFor(() => evaluate("document.readyState === 'complete' && !!document.querySelector('#web-sign-in')"), 'page did not reload for persisted-token rejection');
+  await waitFor(() => evaluate("document.querySelector('#web-sign-in').hidden === false && !sessionStorage.getItem('collie-pack-token')"), 'a persisted rejected token was not cleared');
+  await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='wrong-token'; document.querySelector('#web-auth-form').requestSubmit()");
   await waitFor(() => evaluate("document.querySelector('#background-state').textContent.includes('token was rejected')"
-    + " && document.querySelector('#pair-new').disabled && !sessionStorage.getItem('collie-pack-token')"),
+    + " && document.querySelector('#pair-new').disabled && !sessionStorage.getItem('collie-pack-token') && !document.querySelector('#web-auth').hidden"),
     'an invalid token did not show a recovery message and keep pairing unavailable');
   dialog = null;
-  await evaluate("void setTimeout(() => document.querySelector('#web-sign-in').click(), 0)");
-  await waitFor(() => dialog, 'web sign-in did not allow retry after an invalid token');
-  await cdp('Page.handleJavaScriptDialog', { accept: true, promptText: token });
+  await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
+  await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
   await evaluate("document.querySelector('nav a[href=\"#enroll\"]').click()");
   await waitFor(() => evaluate("!document.querySelector('#pair-new').disabled"), 'Pair phone did not become available');
   assert.ok(await evaluate("document.activeElement.id === 'enroll-title' && getComputedStyle(document.activeElement).outlineStyle === 'none'"));
@@ -370,10 +407,61 @@ try {
   await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('receive push from a server other than')"), 'different push destination was not explained');
   assert.doesNotMatch(await evaluate("document.querySelector('#provider-warning').innerText"), /enrolled|endpoint/);
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 4);
+  await click('nav a[href="#remote"]');
+  await waitFor(() => evaluate("!document.querySelector('#remote-clear').hidden"), 'configured public server action was not shown');
+  const clearCallsBefore = apiCalls.filter(route => route === 'clear_route').length;
+  await click('#remote-clear');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open && document.activeElement.id === 'confirm-cancel'"), 'clear confirmation did not open with safe focus');
+  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /Phones using https:\/\/push\.example\.test.*stop receiving/);
+  await click('#confirm-cancel');
+  assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore, 'cancelling clear must send no request');
+  assert.equal(await evaluate("document.activeElement.id"), 'remote-clear');
+  await click('#remote-clear');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'clear confirmation did not reopen for target-change proof');
+  remote = { ...remote, public_url: 'https://new.example.test', route: { kind: 'cloudflare', hostname: 'new.example.test' } };
+  await waitFor(() => evaluate("!document.querySelector('#confirm-dialog').open && document.querySelector('#remote-url').textContent === 'https://new.example.test'"), 'changed route target did not require a fresh confirmation');
+  assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore, 'target change must close the old question without a request');
+  await click('#remote-clear');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'clear confirmation did not reopen');
+  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /deletes the saved Cloudflare tunnel token/);
+  nextPairingError = { route: 'clear_route', error: 'fixture clear failure' };
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("!document.querySelector('#remote-clear').disabled && document.querySelector('#remote-msg').textContent.includes('changed partly')"), 'failed route clear did not report refreshed observed state');
+  assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore + 1, 'failed confirm must send one clear request');
+  assert.equal(await evaluate("document.querySelector('#remote-current').hidden"), false);
+  assert.match(await evaluate("document.querySelector('#remote-msg').textContent"), /https:\/\/new\.example\.test/);
+  await click('#remote-clear');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'failed clear did not allow a fresh confirmation');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("document.querySelector('#remote-current').hidden && document.activeElement.id === 'remote-title'"), 'confirmed public server removal did not refresh its target and focus');
+  assert.equal(apiCalls.filter(route => route === 'clear_route').length, clearCallsBefore + 2, 'retry confirm must send one additional clear request');
+  assert.equal(await evaluate("document.querySelector('#allow-external').checked"), false);
+  assert.match(await evaluate("document.querySelector('#remote-msg').textContent"), /saved Cloudflare token deleted/);
+  await click('nav a[href="#hosting"]');
+  await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not reopen');
+  const stopCallsBefore = apiCalls.filter(route => route === 'stop_hosting').length;
+  await click('#start-stop');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open && document.activeElement.id === 'confirm-cancel'"), 'stop confirmation did not open with safe focus');
+  assert.match(await evaluate("document.querySelector('#confirm-body').innerText"), /settings and paired devices stay in place/);
+  await click('#confirm-cancel');
+  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore, 'cancelling stop must send no request');
+  assert.equal(await evaluate("document.activeElement.id"), 'start-stop');
+  await click('#start-stop');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'stop confirmation did not reopen');
+  await cdp('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  await cdp('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore, 'Escape must send no stop request');
+  await click('#start-stop');
+  await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'stop confirmation did not open for confirmation');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("document.querySelector('#start-stop').disabled && document.querySelector('#start-stop').getAttribute('aria-busy') === 'true'"), 'stop operation did not expose pending state');
+  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore + 1, 'confirm must send exactly one stop request');
+  await waitFor(() => evaluate("document.querySelector('#start-stop').textContent === 'Start background services' && document.querySelector('#background-state').textContent.includes('stopped for this session')"), 'status polling did not confirm services stopped');
+  assert.match(await evaluate("document.querySelector('#services-message').textContent"), /stopped for this session/);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 2);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  console.log('Headless browser proof passed: primary QR and re-pair, linked QR, unavailable routes, active endpoints and v4 revocation.');
+  console.log('Headless browser proof passed: inline token recovery and stale responses, QR pairing, revocation, and stop/route confirmation lifecycle.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

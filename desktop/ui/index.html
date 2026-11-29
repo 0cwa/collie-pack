@@ -11,8 +11,19 @@
 <header class="app-header">
   <img src="assets/collie-icon.png" width="36" height="36" alt="">
   <h1>Collie Pack</h1>
-  <button id="web-sign-in" type="button" hidden>Sign in with token</button>
+  <button id="web-sign-in" type="button" hidden aria-expanded="false" aria-controls="web-auth">Sign in with token</button>
 </header>
+<div id="web-auth" class="web-auth" role="region" aria-labelledby="web-auth-title" hidden>
+  <form id="web-auth-form" class="web-auth-inner" novalidate>
+    <p id="web-auth-title" class="web-auth-title">Sign in with your web session token</p>
+    <p id="web-auth-help" class="note">Paste the session token printed by <code>collie-pack-headless web</code>. It stays in this browser tab only.</p>
+    <div class="fields"><label for="web-token-input">Session token
+      <input id="web-token-input" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="web-auth-help web-auth-error">
+    </label></div>
+    <p class="row"><button id="web-auth-submit" type="submit">Sign in</button> <button id="web-auth-cancel" type="button" class="secondary">Cancel</button></p>
+    <p id="web-auth-error" role="status" hidden></p>
+  </form>
+</div>
 <div class="workspace">
 <nav aria-label="Collie Pack views">
   <a href="#hosting" aria-current="page">Overview</a>
@@ -208,6 +219,11 @@
   </section>
 </main>
 </div>
+<dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
+  <h2 id="confirm-title"></h2>
+  <div id="confirm-body" class="confirm-body"></div>
+  <p class="row confirm-actions"><button id="confirm-cancel" type="button" class="secondary">Cancel</button> <button id="confirm-ok" type="button" class="danger"></button></p>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

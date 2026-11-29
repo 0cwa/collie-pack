@@ -16,7 +16,8 @@ use std::{
     io::{Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
+    thread,
     time::Duration,
 };
 
@@ -45,7 +46,7 @@ pub enum EndpointPolicy {
     AllowExternal,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PublicConfig {
     #[serde(flatten)]
     pub route: Route,
@@ -404,66 +405,241 @@ pub fn tunnel_command(
 /// What [`check`] found at the public URL.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Check {
-    /// `/v1/health` answered 200 through the route.
+    /// Legacy compatibility flag: Whistle-shaped health JSON was observed at the configured URL.
     pub reachable: bool,
-    /// An anonymous subscription was refused with 403, as it must be when the URL is public.
+    /// Legacy compatibility flag: the expected anonymous-denial JSON was observed at the configured URL.
+    /// This response alone does not prove Whistle identity or authenticated subscriber access.
     pub subscribers_need_token: bool,
     pub detail: String,
+    /// Stable, typed observations for callers that understand the expanded diagnostics contract.
+    #[serde(default)]
+    pub health_result: String,
+    #[serde(default)]
+    pub anonymous_result: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route_identity: Option<crate::proto::RouteIdentity>,
+    #[serde(default)]
+    pub superseded: bool,
 }
 
-/// HTTP status of a GET, through `curl` (in the Flatpak runtime): `None` when there was no HTTP answer at all.
-fn http_status(curl: &Path, url: &str, timeout: Duration) -> Result<Option<u16>, String> {
-    let out = Command::new(curl)
-        .args(["-sS", "-o", "/dev/null", "-w", "%{http_code}", "--max-time"])
-        .arg(timeout.as_secs().max(1).to_string())
+/// Bounded HTTP observation through the bundled curl executable.
+struct Observation {
+    status: Option<u16>,
+    body: Vec<u8>,
+    redirect: Option<String>,
+    failure: Option<String>,
+}
+
+fn observe(curl: &Path, url: &str, timeout: Duration) -> Result<Observation, String> {
+    let seconds = timeout.as_secs().max(1).min(30).to_string();
+    let mut child = Command::new(curl)
+        .args([
+            "--disable",
+            "--silent",
+            "--show-error",
+            "--proto",
+            "=https,http",
+            "--max-redirs",
+            "0",
+            "--proto-redir",
+            "=https",
+            "--max-filesize",
+            "16384",
+            "--connect-timeout",
+            &seconds,
+            "--max-time",
+            &seconds,
+            "--output",
+            "-",
+            "--write-out",
+            "\n__PACK_META__:%{http_code}\t%{redirect_url}\n",
+        ])
         .arg(url)
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", curl.display()))?;
-    let code: u16 = String::from_utf8_lossy(&out.stdout)
-        .trim()
-        .parse()
-        .unwrap_or(0);
-    Ok((code != 0).then_some(code))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|_| {
+            format!(
+                "Could not start the configured route check using {}.",
+                curl.display()
+            )
+        })?;
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let stdout_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.take(20 * 1024 + 1).read_to_end(&mut bytes);
+        bytes
+    });
+    let stderr_reader = thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stderr.take(2049).read_to_end(&mut bytes);
+        bytes
+    });
+    let exit = child
+        .wait()
+        .map_err(|_| "The configured route check could not be completed.".to_owned())?;
+    let stdout = stdout_reader.join().unwrap_or_default();
+    let stderr = stderr_reader.join().unwrap_or_default();
+    if stdout.len() > 20 * 1024 {
+        return Ok(Observation {
+            status: None,
+            body: vec![],
+            redirect: None,
+            failure: Some("response_too_large".into()),
+        });
+    }
+    let text = String::from_utf8_lossy(&stdout);
+    let (body, meta) = text.rsplit_once("\n__PACK_META__:").unwrap_or((&text, ""));
+    let mut fields = meta.trim().splitn(2, '\t');
+    let status = fields
+        .next()
+        .and_then(|s| s.parse::<u16>().ok())
+        .filter(|s| *s != 0);
+    let redirect = fields
+        .next()
+        .filter(|s| !s.is_empty())
+        .map(sanitize_redirect);
+    let failure = if exit.success() {
+        None
+    } else {
+        let err = String::from_utf8_lossy(&stderr[..stderr.len().min(2048)]).to_ascii_lowercase();
+        Some(
+            if err.contains("timed out") {
+                "timeout"
+            } else if err.contains("ssl") || err.contains("certificate") || err.contains("tls") {
+                "tls_failure"
+            } else if err.contains("file size") || err.contains("too large") {
+                "response_too_large"
+            } else if err.contains("redirect") {
+                "redirect"
+            } else {
+                "transport_failure"
+            }
+            .to_owned(),
+        )
+    };
+    Ok(Observation {
+        status,
+        body: body.as_bytes().to_vec(),
+        redirect,
+        failure,
+    })
+}
+
+fn sanitize_redirect(value: &str) -> String {
+    url::Url::parse(value)
+        .ok()
+        .map(|mut u| {
+            let _ = u.set_username("");
+            let _ = u.set_password(None);
+            u.set_query(None);
+            u.set_fragment(None);
+            format!("{}{}", u.origin().ascii_serialization(), u.path())
+        })
+        .unwrap_or_else(|| "another location".into())
+}
+
+fn json_bool(body: &[u8], key: &str, expected: bool) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get(key).and_then(|x| x.as_bool()))
+        .is_some_and(|v| v == expected)
+}
+
+fn whistle_forbidden(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .is_some_and(|v| {
+            v.get("code").and_then(|x| x.as_u64()) == Some(40301)
+                && v.get("http").and_then(|x| x.as_u64()) == Some(403)
+                && v.get("error").and_then(|x| x.as_str()) == Some("forbidden")
+        })
 }
 
 /// Check the route from the outside, as the phone would reach it.
 pub fn check(curl: &Path, public_url: &str, timeout: Duration) -> Result<Check, String> {
-    let health = http_status(curl, &format!("{public_url}/v1/health"), timeout)?;
+    let parsed =
+        url::Url::parse(public_url).map_err(|_| "The saved route URL is invalid.".to_owned())?;
+    let local_fixture = parsed.scheme() == "http"
+        && parsed.username().is_empty()
+        && parsed.password().is_none()
+        && parsed.path() == "/"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            Some(url::Host::Domain(host)) => host == "localhost",
+            None => false,
+        };
+    if !local_fixture && https_origin(public_url).is_err() {
+        return Err("Route checks require a validated HTTPS origin. HTTP is allowed only for a loopback test fixture.".into());
+    }
+    let health = observe(curl, &format!("{public_url}/v1/health"), timeout)?;
     // A throwaway topic: nobody subscribes to it, and the answer only depends on the token.
-    let anon = http_status(
+    let anon = observe(
         curl,
         &format!("{public_url}/pack-auth-check/json?poll=1"),
         timeout,
     )?;
-    let reachable = health == Some(200);
-    let subscribers_need_token = anon == Some(403);
-    let detail = match (health, anon) {
-        (None, _) => format!(
-            "Could not reach {public_url}. Check that your tunnel or proxy is running, DNS resolves, and traffic forwards to http://127.0.0.1:18081."
-        ),
-        (Some(200), Some(403)) => {
-            "The public URL responded and blocked an anonymous subscription. Use Test my push in Collie IM after pairing."
-                .into()
-        }
-        (Some(200), Some(200)) => {
-            "The public URL accepts anonymous subscribers. Check that your tunnel or proxy points to Pack’s protected server on port 18081."
-                .into()
-        }
-        (Some(200), None) => {
-            "Health check responded, but the subscriber protection check did not answer. Try again or check your proxy rules."
-                .into()
-        }
-        (Some(200), Some(code)) => format!(
-            "Health check responded, but an anonymous subscription returned HTTP {code} instead of 403. Check that your tunnel or proxy forwards directly to http://127.0.0.1:18081."
-        ),
-        (Some(h), _) => format!(
-            "{public_url} returned HTTP {h} instead of the push server health check. Check that your route points to http://127.0.0.1:18081 and the public push server is running."
-        ),
+    let health_ok = health.status == Some(200) && json_bool(&health.body, "healthy", true);
+    let reachable = health_ok;
+    let subscribers_need_token = anon.status == Some(403) && whistle_forbidden(&anon.body);
+    let health_result = if let Some(failure) = health.failure.as_deref() {
+        failure
+    } else if health_ok {
+        "healthy"
+    } else if health.status.is_none() {
+        health.failure.as_deref().unwrap_or("no_http_response")
+    } else if health.status == Some(302) || health.status.is_some_and(|c| (300..400).contains(&c)) {
+        "redirect"
+    } else if health.status == Some(200) {
+        "unexpected_health_response"
+    } else {
+        "unexpected_health_status"
+    }
+    .to_owned();
+    let anonymous_result = if let Some(failure) = anon.failure.as_deref() {
+        failure
+    } else if subscribers_need_token {
+        "whistle_denied_anonymous"
+    } else if anon.status == Some(200) {
+        "anonymous_allowed"
+    } else if anon.status == Some(401) {
+        "auth_challenge"
+    } else if anon.status == Some(403) {
+        "ambiguous_forbidden"
+    } else if anon.status.is_none() {
+        anon.failure.as_deref().unwrap_or("no_http_response")
+    } else if anon.status.is_some_and(|c| (300..400).contains(&c)) {
+        "redirect"
+    } else {
+        "unexpected_status"
+    }
+    .to_owned();
+    let detail = match (health_result.as_str(), anonymous_result.as_str()) {
+        ("healthy", "whistle_denied_anonymous") => "Pack received the expected Whistle health and anonymous-denial responses at the configured URL. This does not establish phone delivery; use Test my push in Collie IM.".into(),
+        (_, "redirect") => format!("The configured URL redirected to {}. Check the HTTPS route and proxy configuration.", anon.redirect.as_deref().or(health.redirect.as_deref()).unwrap_or("another location")),
+        (_, "tls_failure") | ("tls_failure", _) => "TLS verification failed while checking the configured URL. Check the certificate and HTTPS proxy.".into(),
+        (_, "timeout") | ("timeout", _) => "The route check timed out. Check DNS, the tunnel or proxy, and try again.".into(),
+        (_, "anonymous_allowed") => "The configured URL accepted an anonymous subscription. Check that the proxy points to Pack’s protected Whistle listener on port 18081.".into(),
+        (_, "ambiguous_forbidden") => "The URL returned HTTP 403, but not Whistle’s expected response. A proxy or access page may have generated it; check proxy routing.".into(),
+        (_, "auth_challenge") => "The URL returned HTTP 401. Check whether a proxy login is intercepting the Whistle route.".into(),
+        (_, "transport_failure") | ("transport_failure", _) => "Could not connect to the configured URL. Check DNS, the tunnel or proxy, then try again.".into(),
+        ("response_too_large", _) | (_, "response_too_large") => "The configured route returned a response larger than the diagnostics limit. Check the proxy response.".into(),
+        ("unexpected_health_response", _) => "The health endpoint returned HTTP 200 with an unexpected body. Check that the URL reaches Collie Whistle.".into(),
+        ("unexpected_health_status", _) => format!("The health endpoint returned HTTP {} instead of the expected Whistle response. Check the route and proxy.", health.status.unwrap_or(0)),
+        _ => format!("Health was {}; anonymous subscription check was {}. Check the route and proxy configuration.", health_result.replace('_', " "), anonymous_result.replace('_', " ")),
     };
     Ok(Check {
         reachable,
         subscribers_need_token,
         detail,
+        health_result,
+        anonymous_result,
+        route_identity: None,
+        superseded: false,
     })
 }
 
@@ -669,12 +845,12 @@ mod tests {
     #[test]
     fn check_reads_health_and_the_token_guard() {
         let d = tempfile::tempdir().unwrap();
-        // Fake curls: each prints the status its URL should get.
+        // Fake curl returns bounded bodies and its explicit write-out metadata.
         let curl = |name: &str, anon: &str| {
             let p = d.path().join(name);
             crate::test_script(
                 &p,
-                &format!("for a; do u=$a; done\ncase $u in *health) echo -n 200;; *auth-check*) echo -n {anon};; esac"),
+                &format!("for a; do u=$a; done\ncase $u in *health) printf '{{\"healthy\":true}}\\n__PACK_META__:200\\t\\n';; *auth-check*) if [ '{anon}' = 403 ]; then printf '{{\"code\":40301,\"http\":403,\"error\":\"forbidden\"}}'; else printf '{{}}'; fi; printf '\\n__PACK_META__:{anon}\\t\\n';; esac"),
             );
             p
         };
@@ -685,6 +861,13 @@ mod tests {
         )
         .unwrap();
         assert!(c.reachable && c.subscribers_need_token, "{c:?}");
+        let loopback = check(
+            &curl("loopback", "403"),
+            "http://127.0.0.1:18081",
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(loopback.reachable && loopback.subscribers_need_token);
         let c = check(
             &curl("open", "200"),
             "https://x.example",
@@ -692,10 +875,78 @@ mod tests {
         )
         .unwrap();
         assert!(c.reachable && !c.subscribers_need_token);
-        assert!(c.detail.contains("anonymous subscribers"));
+        assert!(c.detail.contains("accepted an anonymous"), "{c:?}");
         let none = d.path().join("none");
-        crate::test_script(&none, "echo -n 000");
+        crate::test_script(&none, "exit 7");
         let c = check(&none, "https://x.example", Duration::from_secs(1)).unwrap();
-        assert!(!c.reachable && c.detail.contains("Could not reach"));
+        assert!(!c.reachable && c.health_result == "transport_failure");
+        assert!(check(&none, "http://example.com", Duration::from_secs(1))
+            .unwrap_err()
+            .contains("loopback test fixture"));
+    }
+
+    #[test]
+    fn check_classifies_proxy_tls_timeout_redirect_and_bounded_body() {
+        let d = tempfile::tempdir().unwrap();
+        let script = |name: &str, body: &str| {
+            let p = d.path().join(name);
+            crate::test_script(&p, body);
+            p
+        };
+        let url = "https://x.example";
+        let html403 = script("html403", "for a; do u=$a; done\ncase $u in *health) printf '<html>proxy</html>\\n__PACK_META__:200\\t\\n';; *) printf '<html>blocked</html>\\n__PACK_META__:403\\t\\n';; esac");
+        let c = check(&html403, url, Duration::from_secs(1)).unwrap();
+        assert_eq!(c.health_result, "unexpected_health_response");
+        assert_eq!(c.anonymous_result, "ambiguous_forbidden");
+
+        let redirect = script(
+            "redirect",
+            "printf '\\n__PACK_META__:302\\thttps://other.example/path?token=dummy#frag\\n'",
+        );
+        let c = check(&redirect, url, Duration::from_secs(1)).unwrap();
+        assert_eq!(c.health_result, "redirect");
+        assert_eq!(c.anonymous_result, "redirect");
+        assert!(c.detail.contains("https://other.example/path"));
+        assert!(!c.detail.contains("dummy") && !c.detail.contains("frag"));
+
+        let tls = script(
+            "tls",
+            "echo 'curl: (60) SSL certificate problem' >&2; exit 60",
+        );
+        assert_eq!(
+            check(&tls, url, Duration::from_secs(1))
+                .unwrap()
+                .health_result,
+            "tls_failure"
+        );
+        let timeout = script(
+            "timeout",
+            "echo 'curl: (28) Operation timed out' >&2; exit 28",
+        );
+        assert_eq!(
+            check(&timeout, url, Duration::from_secs(1))
+                .unwrap()
+                .health_result,
+            "timeout"
+        );
+        let large = script("large", "yes x | head -c 30000");
+        assert_eq!(
+            check(&large, url, Duration::from_secs(1))
+                .unwrap()
+                .health_result,
+            "response_too_large"
+        );
+    }
+
+    #[test]
+    fn legacy_check_json_keeps_its_original_fields_and_defaults_new_ones() {
+        let check: Check = serde_json::from_str(
+            r#"{"reachable":true,"subscribers_need_token":true,"detail":"old client"}"#,
+        )
+        .unwrap();
+        assert!(check.reachable && check.subscribers_need_token);
+        assert_eq!(check.route_identity, None);
+        assert!(!check.superseded);
+        assert!(check.health_result.is_empty() && check.anonymous_result.is_empty());
     }
 }

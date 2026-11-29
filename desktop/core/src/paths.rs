@@ -122,6 +122,42 @@ impl Dirs {
     }
 }
 
+/// Fixed log names emitted by Pack-owned services. This returns locations only, never log contents.
+pub fn logs_info(
+    dirs: &Dirs,
+    runtime_kind: crate::proto::RuntimeKind,
+    source: crate::proto::LogPathSource,
+) -> crate::proto::LogsInfo {
+    use crate::proto::{LogFileInfo, LogsInfo};
+    let files = [
+        ("supervisor", "supervisor.log", "Supervisor"),
+        ("colliesocket", "colliesocket.log", "CollieSocket relay"),
+        ("whistle_local", "whistle.log", "Local KDE push server"),
+        (
+            "whistle_public",
+            "whistle-public.log",
+            "Public phone push server",
+        ),
+        ("connector", "tunnel.log", "Tunnel connector"),
+        ("backup", "barkup.log", "Collie Barkup"),
+    ]
+    .into_iter()
+    .map(|(id, file_name, label)| LogFileInfo {
+        id: id.into(),
+        file_name: file_name.into(),
+        label: label.into(),
+        exists: std::fs::symlink_metadata(dirs.logs().join(file_name))
+            .is_ok_and(|m| m.file_type().is_file()),
+    })
+    .collect();
+    LogsInfo {
+        logs_dir: dirs.logs(),
+        runtime_kind,
+        source,
+        files,
+    }
+}
+
 /// Sidecar programs and runtime tools.
 #[derive(Clone, Debug)]
 pub struct Bins {

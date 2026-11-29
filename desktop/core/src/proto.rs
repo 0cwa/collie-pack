@@ -51,8 +51,12 @@ pub enum Request {
         #[serde(default)]
         endpoint_policy: crate::remote::EndpointPolicy,
     },
-    /// Stop the public provider and its tunnel.
+    /// Stop the public provider and its tunnel (legacy, unconditional management command).
     ClearRoute,
+    /// Stop only when the supervisor still owns the route that the client confirmed.
+    ClearRouteIf {
+        expected_identity: RouteIdentity,
+    },
     SetRelay {
         enabled: bool,
     },
@@ -65,6 +69,8 @@ pub enum Request {
     BarkupPairCreate,
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
+    /// Return the Pack host's fixed log locations only when explicitly requested.
+    LogsInfo,
     /// Stop the sidecars and exit.
     Stop,
 }
@@ -137,6 +143,59 @@ pub struct RemoteStatus {
     pub provider: SidecarStatus,
     /// The tunnel process, when Pack runs one (tuns.sh, Cloudflare).
     pub tunnel: Option<SidecarStatus>,
+    /// Revision changes on every committed route mutation; supervisor_pid supplies the incarnation.
+    #[serde(default)]
+    pub route_revision: u64,
+    #[serde(default)]
+    pub supervisor_instance: String,
+    /// False when the route is saved but its managed provider or tunnel did not start.
+    #[serde(default = "default_true")]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RouteIdentity {
+    pub supervisor_pid: u32,
+    pub route_revision: u64,
+    #[serde(default)]
+    pub supervisor_instance: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeKind {
+    Flatpak,
+    NativeDesktop,
+    Headless,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LogPathSource {
+    Supervisor,
+    ConfiguredFallback,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LogFileInfo {
+    pub id: String,
+    pub file_name: String,
+    pub label: String,
+    pub exists: bool,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LogsInfo {
+    pub logs_dir: std::path::PathBuf,
+    pub runtime_kind: RuntimeKind,
+    pub source: LogPathSource,
+    pub files: Vec<LogFileInfo>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
@@ -170,5 +229,29 @@ impl Reply {
             error: Some(msg.into()),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_remote_status_defaults_to_active_without_route_identity() {
+        let status: RemoteStatus = serde_json::from_str(r#"{
+            "route":{"kind":"url","url":"https://push.example.org"},
+            "endpoint_policy":"self_hosted_only","public_url":"https://push.example.org",
+            "tls_ends":"Your proxy","provider":{"state":"running","pid":1,"restarts":0,"last_exit":null,"responding":true},"tunnel":null
+        }"#).unwrap();
+        assert!(status.active);
+        assert_eq!(status.route_revision, 0);
+        assert!(status.supervisor_instance.is_empty());
+        assert_eq!(status.start_error, None);
+    }
+
+    #[test]
+    fn old_clear_route_request_keeps_its_wire_shape() {
+        let request: Request = serde_json::from_str(r#"{"cmd":"clear_route"}"#).unwrap();
+        assert!(matches!(request, Request::ClearRoute));
     }
 }

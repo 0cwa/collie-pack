@@ -267,11 +267,14 @@ struct Services {
     colliesocket: Sidecar,
     relay_env: Vec<(String, String)>,
     remote: Option<RemoteRun>,
+    saved_route: Option<PublicConfig>,
+    route_revision: u64,
+    route_error: Option<String>,
+    supervisor_instance: String,
 }
 
 struct RemoteRun {
     route: Route,
-    endpoint_policy: EndpointPolicy,
     provider: Sidecar,
     tunnel: Option<Sidecar>,
 }
@@ -293,10 +296,7 @@ fn start_remote(
     settings: &Settings,
     config: PublicConfig,
 ) -> Result<RemoteRun, String> {
-    let PublicConfig {
-        route,
-        endpoint_policy,
-    } = config;
+    let PublicConfig { route, .. } = config;
     let files = dirs.remote();
     let token = files
         .provider_token_value()
@@ -351,7 +351,6 @@ fn start_remote(
     });
     Ok(RemoteRun {
         route,
-        endpoint_policy,
         provider,
         tunnel,
     })
@@ -715,15 +714,37 @@ impl Supervisor {
         if relay_enabled && !enrolled && colliesocket.state == "stopped" {
             colliesocket.state = "not-enrolled".into();
         }
-        let remote = services.remote.as_ref().map(|r| RemoteStatus {
-            public_url: r.route.public_url(),
-            tls_ends: r.route.tls_ends().into(),
-            route: r.route.clone(),
-            endpoint_policy: r.endpoint_policy,
-            provider: r
-                .provider
-                .status(listening(self.settings.public_whistle_port)),
-            tunnel: r.tunnel.as_ref().map(|t| t.status(true)),
+        let remote = services.saved_route.as_ref().map(|saved| {
+            let active = services.remote.as_ref().filter(|r| r.route == saved.route);
+            let stopped = || crate::proto::SidecarStatus {
+                state: "stopped".into(),
+                pid: None,
+                restarts: 0,
+                last_exit: services.route_error.clone(),
+                responding: false,
+            };
+            RemoteStatus {
+                public_url: saved.route.public_url(),
+                tls_ends: saved.route.tls_ends().into(),
+                route: saved.route.clone(),
+                endpoint_policy: saved.endpoint_policy,
+                provider: active
+                    .map(|r| {
+                        r.provider
+                            .status(listening(self.settings.public_whistle_port))
+                    })
+                    .unwrap_or_else(stopped),
+                tunnel: active
+                    .and_then(|r| r.tunnel.as_ref().map(|t| t.status(true)))
+                    .or_else(|| {
+                        matches!(saved.route, Route::Tuns { .. } | Route::Cloudflare { .. })
+                            .then(stopped)
+                    }),
+                route_revision: services.route_revision,
+                supervisor_instance: services.supervisor_instance.clone(),
+                active: active.is_some(),
+                start_error: services.route_error.clone(),
+            }
         });
         Status {
             supervisor_pid: std::process::id(),
@@ -752,6 +773,42 @@ impl Supervisor {
         }
     }
 
+    fn clear_route(&self, expected_identity: Option<crate::proto::RouteIdentity>) -> Reply {
+        let _change = self.changes.lock().unwrap();
+        let mut services = self.services.lock().unwrap();
+        if let Some(expected) = expected_identity {
+            let current = services
+                .saved_route
+                .as_ref()
+                .map(|_| crate::proto::RouteIdentity {
+                    supervisor_pid: std::process::id(),
+                    route_revision: services.route_revision,
+                    supervisor_instance: services.supervisor_instance.clone(),
+                });
+            if current.as_ref() != Some(&expected) {
+                return Reply::err("The saved public route changed after confirmation. Refresh status and confirm the current route.");
+            }
+        }
+        if let Err(e) = self.dirs.remote().clear() {
+            let effective = self.dirs.remote().load();
+            if effective != services.saved_route {
+                services.route_revision = services.route_revision.wrapping_add(1);
+                services.saved_route = effective.clone();
+                services.route_error = Some("Route files changed but cleanup did not finish. Review settings and try again.".into());
+                services.remote = None;
+                self.update_relay_policy(&mut services, effective.as_ref());
+            }
+            return Reply::err(e);
+        }
+        services.route_revision = services.route_revision.wrapping_add(1);
+        services.saved_route = None;
+        services.route_error = None;
+        services.remote = None;
+        self.update_relay_policy(&mut services, None);
+        drop(services);
+        self.status_reply()
+    }
+
     fn update_relay_policy(&self, services: &mut Services, config: Option<&PublicConfig>) {
         let env = relay_env(config);
         if services.relay_env != env {
@@ -765,6 +822,19 @@ impl Supervisor {
     fn handle(&self, req: Request) -> Reply {
         match req {
             Request::Status => self.status_reply(),
+            Request::LogsInfo => {
+                let runtime_kind = runtime_kind();
+                let info = crate::paths::logs_info(
+                    &self.dirs,
+                    runtime_kind,
+                    crate::proto::LogPathSource::Supervisor,
+                );
+                Reply {
+                    ok: true,
+                    detail: serde_json::to_value(info).ok(),
+                    ..Default::default()
+                }
+            }
             Request::PhoneLink => match phone_link::configured_phone_link(
                 &self.bins.colliesocket,
                 &self.dirs.colliesocket_config(),
@@ -803,7 +873,7 @@ impl Supervisor {
                         }
                     }
                 };
-                let origin = services.remote.as_ref().and_then(|r| {
+                let origin = services.saved_route.as_ref().and_then(|r| {
                     pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url()))
                 });
                 let result = pairing::create(
@@ -1005,6 +1075,12 @@ impl Supervisor {
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
                     return Reply::err(e);
                 }
+                services.route_revision = services.route_revision.wrapping_add(1);
+                services.saved_route = Some(PublicConfig {
+                    route: route.clone(),
+                    endpoint_policy,
+                });
+                services.route_error = None;
                 // Stop the old tunnel before the new one takes the port.
                 services.remote = None;
                 let config = PublicConfig {
@@ -1014,21 +1090,18 @@ impl Supervisor {
                 self.update_relay_policy(&mut services, Some(&config));
                 match start_remote(&self.dirs, &self.bins, &self.settings, config) {
                     Ok(r) => services.remote = Some(r),
-                    Err(e) => return Reply::err(e),
+                    Err(e) => {
+                        services.route_error = Some(e.clone());
+                        drop(services);
+                        return Reply::err(e);
+                    }
                 }
                 drop(services);
                 self.status_reply()
             }
-            Request::ClearRoute => {
-                let _change = self.changes.lock().unwrap();
-                let mut services = self.services.lock().unwrap();
-                if let Err(e) = self.dirs.remote().clear() {
-                    return Reply::err(e);
-                }
-                services.remote = None;
-                self.update_relay_policy(&mut services, None);
-                drop(services);
-                self.status_reply()
+            Request::ClearRoute => self.clear_route(None),
+            Request::ClearRouteIf { expected_identity } => {
+                self.clear_route(Some(expected_identity))
             }
             Request::SetRelay { enabled } => {
                 let _change = self.changes.lock().unwrap();
@@ -1087,16 +1160,38 @@ impl Supervisor {
                 None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
             },
             Request::CheckRoute => {
-                let url = match self.services.lock().unwrap().remote.as_ref() {
-                    Some(r) => r.route.public_url(),
+                let (url, identity) = match {
+                    let s = self.services.lock().unwrap();
+                    s.saved_route.as_ref().map(|r| {
+                        (
+                            r.route.public_url(),
+                            crate::proto::RouteIdentity {
+                                supervisor_pid: std::process::id(),
+                                route_revision: s.route_revision,
+                                supervisor_instance: s.supervisor_instance.clone(),
+                            },
+                        )
+                    })
+                } {
+                    Some((url, identity)) => (url, identity),
                     None => return Reply::err("No public push server route is configured."),
                 };
                 match remote::check(&self.bins.curl, &url, Duration::from_secs(15)) {
-                    Ok(c) => Reply {
-                        ok: true,
-                        detail: serde_json::to_value(c).ok(),
-                        ..Default::default()
-                    },
+                    Ok(mut c) => {
+                        let s = self.services.lock().unwrap();
+                        let now_current = s.route_revision == identity.route_revision
+                            && s.supervisor_instance == identity.supervisor_instance
+                            && s.saved_route
+                                .as_ref()
+                                .is_some_and(|r| r.route.public_url() == url);
+                        c.route_identity = Some(identity);
+                        c.superseded = !now_current;
+                        Reply {
+                            ok: true,
+                            detail: serde_json::to_value(c).ok(),
+                            ..Default::default()
+                        }
+                    }
                     Err(e) => Reply::err(e),
                 }
             }
@@ -1318,6 +1413,7 @@ fn run_impl(
         fs::read_to_string(dirs.local_provider_preference()).is_ok_and(|s| s.trim() == "on"),
     );
     let public = dirs.remote().load();
+    let saved_route = public.clone();
     let env = relay_env(public.as_ref());
     let devices = enrollment::status(&bins.colliesocket, &cfg, &env);
     let colliesocket = relay(
@@ -1326,15 +1422,18 @@ fn run_impl(
         &env,
         !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
     );
+    let mut route_error = None;
     let remote = public.and_then(
         |config| match start_remote(&dirs, &bins, &settings, config) {
             Ok(r) => Some(r),
             Err(e) => {
                 log(&dirs, &format!("public route not started: {e}"));
+                route_error = Some(e);
                 None
             }
         },
     );
+    let route_revision = if saved_route.is_some() { 1 } else { 0 };
     let barkup = desktop_integration.then(|| {
         let service = Barkup::new(&dirs, &bins);
         if service.enabled() {
@@ -1354,6 +1453,10 @@ fn run_impl(
             colliesocket,
             relay_env: env,
             remote,
+            saved_route,
+            route_revision,
+            route_error,
+            supervisor_instance: supervisor_instance(),
         }),
         changes: Mutex::new(()),
         devices: Mutex::new(Some(DeviceSnapshot {
@@ -1447,6 +1550,28 @@ fn log(dirs: &Dirs, msg: &str) {
             .unwrap_or(0);
         let _ = writeln!(f, "{secs} {msg}");
     }
+}
+
+fn supervisor_instance() -> String {
+    let pid = std::process::id();
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{pid}-{started}")
+}
+
+#[cfg(feature = "desktop")]
+fn runtime_kind() -> crate::proto::RuntimeKind {
+    if crate::portal::in_flatpak() {
+        crate::proto::RuntimeKind::Flatpak
+    } else {
+        crate::proto::RuntimeKind::NativeDesktop
+    }
+}
+#[cfg(not(feature = "desktop"))]
+fn runtime_kind() -> crate::proto::RuntimeKind {
+    crate::proto::RuntimeKind::Headless
 }
 
 #[cfg(test)]

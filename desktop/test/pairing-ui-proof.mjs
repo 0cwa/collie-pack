@@ -380,6 +380,8 @@ try {
   await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Set up a phone'"), 'clearing the temporary fixture did not restore first-run setup');
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
+  const routeBeforeExternalSetup = JSON.stringify(remote);
+  const routeWritesBeforeExternalSetup = apiCalls.filter(route => route === 'set_route').length;
   await evaluate('refreshHosting({force:true})');
   await click('#start-phone-setup');
   await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'a ready Pack server did not continue at ntfy');
@@ -393,6 +395,10 @@ try {
   assert.equal(await evaluate("document.querySelector('#setup-provider-external').checked && !document.querySelector('#setup-provider-managed').checked"), true, 'provider choices must be mutually exclusive');
   await click('#setup-next');
   await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'external provider choice did not open ntfy');
+  assert.equal(apiCalls.filter(route => route === 'set_route').length, routeWritesBeforeExternalSetup,
+    'choosing an external ntfy provider must not rewrite Pack’s hosted Whistle route');
+  assert.equal(JSON.stringify(remote), routeBeforeExternalSetup,
+    'external provider selection must preserve the saved Pack route URL and endpoint policy');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-managed').hidden"), true, 'external selection must hide Pack credentials');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), false, 'external selection must show its URL and credential instructions');
   assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external selection must require its exact URL');
@@ -849,6 +855,13 @@ try {
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response from an earlier session')"),
     'a reopened window did not identify the persisted portal response as prior-session history');
   assert.match(await evaluate("document.querySelector('#bg-text').textContent"), /Current permission is unknown/);
+  servicesRunning = true;
+  remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
+    route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
+  await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/?desktop-proof=1&viewport-proof=1#kup` });
+  await waitFor(() => evaluate("document.readyState === 'complete' && hostingState === 'running' && hosting?.remote?.provider?.responding === true && hosting?.devices_verified === true"),
+    'viewport proof did not establish a ready, verified phone setup state');
+  await evaluate("setupPairingAccepted=true");
   const renderedHashes = ['#hosting', '#remote', '#enroll', '#kup', '#setup/pushes', '#setup/ntfy', '#setup/pair', '#setup/test'];
   await evaluate("setupProviderChoice='managed'");
   for (const colorScheme of ['light', 'dark']) {
@@ -858,9 +871,20 @@ try {
       for (const hash of renderedHashes) {
         await evaluate(`location.hash=${JSON.stringify(hash)}`);
         const visibleStep = hash.startsWith('#setup/')
-          ? `!document.querySelector('#setup').hidden && (!document.querySelector('#setup-panel-${hash.slice('#setup/'.length)}').hidden || !document.querySelector('#setup-recovery').hidden)`
+          ? `!document.querySelector('#setup').hidden && document.querySelector('#setup-recovery').hidden && !document.querySelector('#setup-panel-${hash.slice('#setup/'.length)}').hidden`
           : `!document.querySelector('${hash}').hidden`;
         await waitFor(() => evaluate(`location.hash === ${JSON.stringify(hash)} && (${visibleStep})`), `the intended view did not render for ${hash} at ${width}px`);
+        if (hash.startsWith('#setup/')) {
+          const step = hash.slice('#setup/'.length);
+          assert.equal(await evaluate(`document.activeElement.id === 'setup-${step}-title'`), true,
+            `keyboard focus must land on the ${step} panel heading at ${width}px in ${colorScheme} theme`);
+          for (const type of ['keyDown', 'keyUp']) {
+            await cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+          }
+          assert.equal(await evaluate(`document.activeElement.closest('#setup-panel-${step}') !== null && document.activeElement.getClientRects().length > 0`), true,
+            `Tab must reach a visible control in the ${step} panel at ${width}px in ${colorScheme} theme`);
+          await evaluate(`document.querySelector('#setup-panel-${step} [tabindex="-1"]').focus()`);
+        }
         assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true, `horizontal overflow at ${width}px in ${colorScheme} theme on ${hash}`);
       }
       assert.equal(await evaluate("getComputedStyle(document.querySelector('#pair-qr')).backgroundColor"), 'rgb(255, 255, 255)', `QR contrast changed in ${colorScheme} theme`);

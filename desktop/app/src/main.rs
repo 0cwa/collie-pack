@@ -61,6 +61,7 @@ struct Background {
     asked: bool,
     outcome: Option<portal::BackgroundOutcome>,
     last_answered: Option<BackgroundHistory>,
+    last_answered_this_session: bool,
     error: Option<String>,
     history_error: Option<String>,
     flag_error: Option<String>,
@@ -95,9 +96,10 @@ fn ask_background(app: &App) {
                     background,
                     autostart,
                 };
+                b.last_answered_this_session = true;
+                b.last_answered = Some(history.clone());
                 match save_background_history(&app.dirs.background_result(), &history) {
                     Ok(()) => {
-                        b.last_answered = Some(history);
                         b.history_error = None;
                     }
                     Err(e) => b.history_error = Some(e),
@@ -192,6 +194,15 @@ mod background_history_tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        let reopened = Background {
+            last_answered: Some(loaded),
+            ..Background::default()
+        };
+        assert_eq!(
+            reopened.last_answered.as_ref().unwrap().reported_at_unix,
+            123
+        );
+        assert!(!reopened.last_answered_this_session);
 
         std::fs::write(
             &path,

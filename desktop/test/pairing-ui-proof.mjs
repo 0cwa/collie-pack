@@ -27,10 +27,12 @@ const apiCalls = [];
 const cancelled = [];
 let offerCount = 0;
 let consumedSession;
+const authRequests = [];
 const signedRequest = ' {"session_id":"11111111-1111-4111-8111-111111111111","ciphertext":"synthetic"} ';
 let primaryPaired = false;
 let linkedPaired = false;
 let servicesRunning = true;
+let backgroundStatus = null;
 const accountId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const receiverId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 const primary = { account_id: accountId, device_id: 2, label: 'Primary phone', is_primary: true, mode: 'encrypted_v3', active: true, endpoint_origin: 'https://push.example.test' };
@@ -62,8 +64,11 @@ const server = http.createServer(async (req, res) => {
     return res.end(JSON.stringify({ pairing_version: 1, session_id: consumedSession, intent: offer.intent, nonce: 'AAECAwQFBgcICQoL', ciphertext: 'synthetic-receipt' }));
   }
   if (req.url.startsWith('/api/')) {
+    if (req.url === '/api/supervisor_status') authRequests.push(req.headers.authorization);
     if (req.headers.authorization === 'Bearer delayed-success') await new Promise(resolve => setTimeout(resolve, 500));
-    if (req.headers.authorization !== `Bearer ${token}` && req.headers.authorization !== 'Bearer delayed-success') {
+    if (req.headers.authorization === 'Bearer slower-success') await new Promise(resolve => setTimeout(resolve, 1500));
+    if (req.headers.authorization !== `Bearer ${token}` && req.headers.authorization !== 'Bearer delayed-success'
+      && req.headers.authorization !== 'Bearer slower-success') {
       if (req.headers.authorization === 'Bearer delayed-token') await new Promise(resolve => setTimeout(resolve, 500));
       res.writeHead(401, { 'Content-Type': 'application/json' });
       return res.end('{"error":"unauthorized"}');
@@ -78,6 +83,7 @@ const server = http.createServer(async (req, res) => {
     }
     let result;
     if (route === 'supervisor_status') result = status();
+    else if (route === 'background_status') result = backgroundStatus;
     else if (route === 'stop_hosting') {
       await new Promise(resolve => setTimeout(resolve, 500));
       servicesRunning = false;
@@ -128,11 +134,18 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     return res.end(JSON.stringify(result));
   }
-  const file = req.url === '/' || req.url.startsWith('/#') ? 'index.html' : req.url.slice(1).split('?')[0];
+  const requestUrl = new URL(req.url, 'http://127.0.0.1');
+  const file = requestUrl.pathname === '/' ? 'index.html' : requestUrl.pathname.slice(1);
   const allowed = new Set(['index.html', 'app.js', 'style.css', 'assets/collie-icon.png',
     'assets/manrope.ttf', 'assets/sora.ttf']);
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
-  const contents = await readFile(path.join(root, 'desktop/ui', file));
+  let contents = await readFile(path.join(root, 'desktop/ui', file));
+  if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
+    const syntheticStatus = JSON.stringify(status());
+    const syntheticBackground = JSON.stringify(backgroundStatus);
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__TAURI__={core:{invoke:async(command)=>{if(command==='supervisor_status')return ${syntheticStatus};if(command==='background_status')return window.__proofBackgroundStatus;if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
+  }
   const type = file.endsWith('.js') ? 'text/javascript'
     : file.endsWith('.css') ? 'text/css'
       : file.endsWith('.png') ? 'image/png' : file.endsWith('.ttf') ? 'font/ttf' : 'text/html';
@@ -250,14 +263,23 @@ try {
   assert.equal(await evaluate("document.querySelector('#web-token-input').value"), '', 'the unreachable candidate must be cleared');
   await evaluate("window.fetch = window.__proofOriginalFetch; delete window.__proofOriginalFetch; document.querySelector('#web-token-input').value='delayed-success'; document.querySelector('#web-auth-form').requestSubmit()");
   await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent === 'Checking session token…'"), 'delayed successful token validation did not start');
+  await waitFor(() => authRequests.includes('Bearer delayed-success'), 'first pending sign-in did not reach the fixture');
   await click('#web-auth-cancel');
   assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), null, 'cancelling a pending success must not persist its candidate');
   await click('#web-sign-in');
-  await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
-  await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && sessionStorage.getItem('collie-pack-token') === " + JSON.stringify(token)), 'new sign-in did not replace the cancelled token attempt');
-  await new Promise(resolve => setTimeout(resolve, 600));
-  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), token, 'a late success from a cancelled attempt must not replace the valid token');
-  assert.equal(await evaluate("document.body.innerText.includes('delayed-success') || document.body.innerText.includes('unavailable-token')"), false, 'token drafts must not appear in the page text');
+  await evaluate("document.querySelector('#web-token-input').value='slower-success'; document.querySelector('#web-auth-form').requestSubmit()");
+  await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent === 'Checking session token…'"), 'replacement sign-in did not start');
+  await waitFor(() => authRequests.includes('Bearer slower-success'), 'replacement sign-in did not reach the fixture');
+  await new Promise(resolve => setTimeout(resolve, 700));
+  assert.equal(await evaluate("document.querySelector('#web-auth-submit').disabled"), true,
+    'the cancelled attempt must not clear the newer sign-in pending state');
+  assert.equal(await evaluate("document.querySelector('#web-auth-error').textContent"), 'Checking session token…',
+    'the newer sign-in must remain pending until its own response arrives');
+  await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && sessionStorage.getItem('collie-pack-token') === 'slower-success'"),
+    'new sign-in did not finish after the cancelled attempt returned');
+  await new Promise(resolve => setTimeout(resolve, 900));
+  assert.equal(await evaluate("sessionStorage.getItem('collie-pack-token')"), 'slower-success', 'the cancelled attempt must not replace the newer token');
+  assert.equal(await evaluate("document.body.innerText.includes('delayed-success') || document.body.innerText.includes('slower-success') || document.body.innerText.includes('unavailable-token')"), false, 'token drafts must not appear in the page text');
   await evaluate("sessionStorage.setItem('collie-pack-token', 'wrong-token'); location.reload()");
   await waitFor(() => evaluate("document.readyState === 'complete' && !!document.querySelector('#web-sign-in')"), 'page did not reload for persisted-token rejection');
   await waitFor(() => evaluate("document.querySelector('#web-sign-in').hidden === false && !sessionStorage.getItem('collie-pack-token')"), 'a persisted rejected token was not cleared');
@@ -268,6 +290,16 @@ try {
   dialog = null;
   await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
+  await evaluate("window.__proofOriginalFetch = window.fetch; window.__proofOfflineStatus = false; window.fetch = new Proxy(window.fetch, { apply(target, receiver, args) { if (window.__proofOfflineStatus && args[0] === '/api/supervisor_status') return Promise.reject(new TypeError('offline status fixture')); return Reflect.apply(target, receiver, args); } })");
+  await evaluate("window.__proofOfflineStatus = true; refreshHosting({force:true})");
+  await waitFor(() => evaluate("document.querySelector('#background-state').textContent.includes('current service state is unknown')"),
+    'an unreachable status check did not retain and mark the last known service state');
+  assert.match(await evaluate("document.querySelector('#background-state').textContent"), /Showing last known status/);
+  assert.equal(await evaluate("document.querySelector('#start-stop').hidden"), true, 'service controls must stay unavailable while status is unreachable');
+  await evaluate("window.__proofOfflineStatus = false; refreshHosting({force:true})");
+  await waitFor(() => evaluate("!document.querySelector('#background-state').textContent.includes('current service state is unknown')"),
+    'a successful status refresh did not clear the uncertainty message');
+  await evaluate("window.fetch = window.__proofOriginalFetch; delete window.__proofOriginalFetch; delete window.__proofOfflineStatus");
   await evaluate("document.querySelector('nav a[href=\"#enroll\"]').click()");
   await waitFor(() => evaluate("!document.querySelector('#pair-new').disabled"), 'Pair phone did not become available');
   assert.ok(await evaluate("document.activeElement.id === 'enroll-title' && getComputedStyle(document.activeElement).outlineStyle === 'none'"));
@@ -460,8 +492,39 @@ try {
   assert.match(await evaluate("document.querySelector('#services-message').textContent"), /stopped for this session/);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 2);
+
+  servicesRunning = true;
+  const portalHistory = {
+    schema: 1,
+    reported_at_unix: Math.floor(Date.now() / 1000) - 20,
+    background: true,
+    autostart: true
+  };
+  backgroundStatus = {
+    asked: true,
+    outcome: { kind: 'answered', background: true, autostart: true },
+    last_answered: portalHistory,
+    last_answered_this_session: true,
+    error: null,
+    history_error: null,
+    flag_error: null
+  };
+  const desktopProofUrl = `http://127.0.0.1:${serverPort}/?desktop-proof=1#kup`;
+  await cdp('Page.navigate', { url: desktopProofUrl });
+  await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response (this session): start at login allowed.')"),
+    'synthetic portal answer was not shown as a current-session response');
+  backgroundStatus = { ...backgroundStatus, outcome: null, error: 'synthetic portal transport failure' };
+  await evaluate(`window.__proofBackgroundStatus=${JSON.stringify(backgroundStatus)}; refreshBackground()`);
+  await waitFor(() => evaluate("document.querySelector('#bg-text').textContent.includes('earlier in this session')"),
+    'a portal error after an answer was incorrectly treated as a previous-session answer');
+  assert.doesNotMatch(await evaluate("document.querySelector('#bg-text').textContent"), /from an earlier session/);
+  backgroundStatus = { ...backgroundStatus, outcome: null, error: null, last_answered_this_session: false };
+  await cdp('Page.reload', { ignoreCache: true });
+  await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response from an earlier session')"),
+    'a reopened window did not identify the persisted portal response as prior-session history');
+  assert.match(await evaluate("document.querySelector('#bg-text').textContent"), /Current permission is unknown/);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  console.log('Headless browser proof passed: inline token recovery and stale responses, QR pairing, revocation, and stop/route confirmation lifecycle.');
+  console.log('Headless browser proof passed: token recovery race, uncertain service status, QR pairing, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

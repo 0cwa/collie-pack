@@ -5,6 +5,7 @@ let webToken = null;
 let webAuthRejected = false;
 let webAuthEpoch = 0;
 let webAuthVerifying = false;
+let webAuthAttemptId = 0;
 let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stopped' | 'running'
 const webSignIn = document.getElementById('web-sign-in');
 const $ = (id) => document.getElementById(id);
@@ -45,6 +46,7 @@ function openWebAuth(error = '') {
 function closeWebAuth({ restoreFocus = false, abortPending = false } = {}) {
   if (abortPending && webAuthVerifying) {
     webAuthVerifying = false;
+    webAuthAttemptId++;
     webAuthEpoch++;
     setWebToken(null);
     hostingState = webAuthRejected ? 'auth_rejected' : 'auth_required';
@@ -86,16 +88,17 @@ if (!desktopTransport) {
     feedback('web-auth-error', 'Checking session token…');
     webAuthEpoch++;
     const attemptEpoch = webAuthEpoch;
+    const attemptId = ++webAuthAttemptId;
     webToken = token;
     sessionStorage.removeItem('collie-pack-token');
     webSignIn.hidden = true;
     hostingState = 'loading';
     feedback('services-message', '');
     let result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
-    if (!webAuthVerifying) return;
+    if (attemptId !== webAuthAttemptId) return;
     if (result === 'stale' && attemptEpoch === webAuthEpoch) {
       result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
-      if (!webAuthVerifying) return;
+      if (attemptId !== webAuthAttemptId) return;
     }
     webAuthVerifying = false;
     $('web-auth-submit').disabled = false;
@@ -466,9 +469,9 @@ function showHosting(st) {
   const bgText = hostingState === 'loading' ? 'Checking background services…'
     : hostingState === 'auth_required' ? 'Sign in with the session token printed by collie-pack-headless web to manage background services.'
     : hostingState === 'auth_rejected' ? 'That session token was rejected. Select Sign in with token and paste the current token from collie-pack-headless web.'
-    : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.'
+    : hostingState === 'unreachable' && !st ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.'
     : st ? (hostingStatusUncertain
-      ? `Showing last known status from ${Math.max(1, Math.floor((Date.now() - hostingStatusAt) / 1000))} seconds ago; the latest status check failed.`
+      ? `Showing last known status from ${Math.max(1, Math.floor((Date.now() - hostingStatusAt) / 1000))} seconds ago; the latest check failed, so the current service state is unknown.`
       : desktopTransport
       ? 'Hosting continues when you close this window. Reopen Pack from the system tray.'
       : 'Background services are running. Closing this browser tab leaves hosting active.')
@@ -623,12 +626,18 @@ async function refreshHosting({ force = false, expectedEpoch } = {}) {
         ? 'Background services stopped for this session. Reopening Collie Pack or logging in with start at login enabled will start them again.'
         : 'Background services stopped for this session.', 'ok');
     }
-    if (error?.code === 'auth_rejected' || error?.code === 'auth_required' || error?.code === 'unreachable') {
-      if (pendingActions.size === 0) showHosting(null);
-    } else if (pendingActions.size === 0 && hosting) {
-      hostingStatusUncertain = true;
-      showHosting(hosting);
-    } else if (pendingActions.size === 0) showHosting(null);
+    if (pendingActions.size === 0) {
+      if (error?.code === 'auth_rejected' || error?.code === 'auth_required') {
+        hostingStatusUncertain = false;
+        showHosting(null);
+      } else if (hosting) {
+        hostingStatusUncertain = true;
+        showHosting(hosting);
+      } else {
+        hostingStatusUncertain = false;
+        showHosting(null);
+      }
+    }
     return hostingState;
   } finally { if (pollId === hostingPollSeq) hostingPollActive = false; }
 }
@@ -815,8 +824,9 @@ async function refreshBackground() {
     const prior = b.last_answered;
     const saidAgo = (unix) => `${Math.max(0, Math.floor(Date.now() / 1000 - unix))} seconds ago`;
     if (b.error) {
+      const session = b.last_answered_this_session ? 'earlier in this session' : 'an earlier session';
       const priorText = prior
-        ? ` The last answered desktop response was from an earlier session (${saidAgo(prior.reported_at_unix)}); current permission is unknown.` : '';
+        ? ` The last answered desktop response was from ${session} (${saidAgo(prior.reported_at_unix)}); current permission is unknown.` : '';
       say($('bg-text'), `Could not request start-at-login permission from your desktop: ${b.error}.${priorText}`, 'bad');
     } else if (outcome?.kind === 'answered' && outcome.autostart) {
       say($('bg-text'), 'Last desktop response (this session): start at login allowed. Your desktop’s autostart settings hold the live setting.', 'ok');

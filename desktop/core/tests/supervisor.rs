@@ -80,6 +80,10 @@ fn supervises_restarts_imports_and_stops() {
     ));
 
     let st = client::status(&dirs).unwrap();
+    let logs = client::request(&dirs, &Request::LogsInfo, Duration::from_secs(3)).unwrap();
+    let logs: pack_core::proto::LogsInfo = serde_json::from_value(logs.detail.unwrap()).unwrap();
+    assert_eq!(logs.logs_dir, dirs.logs());
+    assert_eq!(logs.source, pack_core::proto::LogPathSource::Supervisor);
     assert_eq!(st.whistle.state, "stopped");
     assert!(!st.local_provider_enabled);
     assert!(st.remote.is_none());
@@ -211,6 +215,39 @@ fn supervises_restarts_imports_and_stops() {
     assert_eq!(remote.endpoint_policy, EndpointPolicy::SelfHostedOnly);
     assert_eq!(remote.public_url, "https://push.example.org");
     assert_eq!(remote.tls_ends, "Cloudflare");
+    assert!(remote.active && remote.route_revision > 0 && !remote.supervisor_instance.is_empty());
+    let supervisor_pid = st.supervisor_pid;
+    let initial_identity = (remote.route_revision, remote.supervisor_instance.clone());
+    // A committed same-URL resave receives a new revision even when the destination is unchanged.
+    assert!(set(None).ok);
+    let resaved = client::status(&dirs).unwrap().remote.unwrap();
+    assert_eq!(resaved.public_url, remote.public_url);
+    assert_eq!(resaved.supervisor_instance, initial_identity.1);
+    assert_eq!(resaved.route_revision, initial_identity.0 + 1);
+    let stale_clear = client::request(
+        &dirs,
+        &Request::ClearRouteIf {
+            expected_identity: pack_core::proto::RouteIdentity {
+                supervisor_pid,
+                supervisor_instance: initial_identity.1.clone(),
+                route_revision: initial_identity.0,
+            },
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(
+        !stale_clear.ok,
+        "a clear confirmed for an older same-URL revision must be rejected"
+    );
+    assert_eq!(
+        client::status(&dirs)
+            .unwrap()
+            .remote
+            .unwrap()
+            .route_revision,
+        resaved.route_revision
+    );
     wait_for("tunnel", || {
         fs::read_to_string(&seen)
             .is_ok_and(|s| s.trim() == "tunnel --no-autoupdate run token=cf-secret")
@@ -253,10 +290,38 @@ fn supervises_restarts_imports_and_stops() {
             && st.phone_provider == pack_core::proto::PhoneProvider::DifferentOrigin
     });
     // Clearing stops both and forgets the Cloudflare token.
+    let revision_before_clear = client::status(&dirs)
+        .unwrap()
+        .remote
+        .unwrap()
+        .route_revision;
     let r = client::request(&dirs, &Request::ClearRoute, Duration::from_secs(10)).unwrap();
     assert!(r.ok && r.status.unwrap().remote.is_none());
     assert!(unsafe { libc::kill(tunnel_pid as i32, 0) } != 0);
     assert!(!dirs.remote().cloudflare_token().exists());
+
+    // Clearing and recreating the same public URL changes its authoritative identity.
+    let recreate = client::request(
+        &dirs,
+        &Request::SetRoute {
+            route: Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            cloudflare_token: None,
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(recreate.ok, "{:?}", recreate.error);
+    let recreated = recreate.status.unwrap().remote.unwrap();
+    assert_eq!(recreated.public_url, "https://push.example.org");
+    assert_eq!(recreated.route_revision, revision_before_clear + 2);
+    assert!(
+        client::request(&dirs, &Request::ClearRoute, Duration::from_secs(10))
+            .unwrap()
+            .ok
+    );
 
     // Saving a route while clearing the previous one must leave matching live and saved settings.
     for _ in 0..4 {
@@ -292,8 +357,14 @@ fn supervises_restarts_imports_and_stops() {
         );
     }
 
-    // Set again: it must come back after a restart of the supervisor.
+    // Remove the connector credential to simulate a failed startup; the committed route stays visible and editable.
     assert!(set(Some("cf-secret")).ok);
+    let first_instance = client::status(&dirs)
+        .unwrap()
+        .remote
+        .unwrap()
+        .supervisor_instance;
+    fs::remove_file(dirs.remote().cloudflare_token()).unwrap();
 
     // Stop: both sidecars end and the socket goes away; a new supervisor starts with CollieSocket already wanted.
     client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
@@ -307,14 +378,34 @@ fn supervises_restarts_imports_and_stops() {
             .map(|s| s.colliesocket.state == "running")
             .unwrap_or(false)
     });
-    wait_for("the route after restart of the supervisor", || {
+    wait_for("the saved inactive route after startup failure", || {
         client::status(&dirs)
-            .map(|s| {
-                s.remote
-                    .is_some_and(|r| r.tunnel.is_some_and(|t| t.state == "running"))
-            })
+            .map(|s| s.remote.is_some_and(|r| !r.active))
             .unwrap_or(false)
     });
+    let inactive = client::status(&dirs).unwrap().remote.unwrap();
+    assert_eq!(
+        inactive.route,
+        Route::Cloudflare {
+            hostname: "push.example.org".into()
+        }
+    );
+    assert!(inactive
+        .start_error
+        .as_deref()
+        .is_some_and(|e| e.contains("token")));
+    assert_ne!(inactive.supervisor_instance, first_instance);
+    let inactive_revision = inactive.route_revision;
+    let restarted_instance = inactive.supervisor_instance;
+    fs::write(dirs.remote().cloudflare_token(), b"cf-secret").unwrap();
+    let retry = set(None);
+    assert!(retry.ok, "{:?}", retry.error);
+    let retried = retry.status.unwrap().remote.unwrap();
+    assert!(retried.active);
+    assert_eq!(retried.supervisor_instance, restarted_instance);
+    assert_eq!(retried.route_revision, inactive_revision + 1);
+    let restarted_identity = client::status(&dirs).unwrap().remote.unwrap();
+    assert_eq!(restarted_identity.supervisor_instance, restarted_instance);
     client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
     sup2.join().unwrap().unwrap();
 }

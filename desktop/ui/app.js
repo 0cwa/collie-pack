@@ -2,62 +2,349 @@
 
 const desktopTransport = !!window.__TAURI__;
 let webToken = null;
+let webAuthRejected = false;
+let webAuthEpoch = 0;
+let webAuthVerifying = false;
+let webAuthAttemptId = 0;
+let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stopped' | 'running'
 const webSignIn = document.getElementById('web-sign-in');
-if (!desktopTransport) {
-  document.body.classList.add('headless');
-  for (const node of document.querySelectorAll('[data-capability="desktop"]')) node.hidden = true;
-  setWebToken(sessionStorage.getItem('collie-pack-token'));
-}
-function setWebToken(token) {
-  webToken = token;
-  webSignIn.hidden = !!token;
-  if (token) sessionStorage.setItem('collie-pack-token', token);
-  else sessionStorage.removeItem('collie-pack-token');
-}
-webSignIn.addEventListener('click', () => {
-  const token = window.prompt('Enter the Collie Pack web session token')?.trim();
-  if (token) {
-    setWebToken(token);
-    refreshHosting();
-  }
-});
-async function invoke(command, args) {
-  if (desktopTransport) return window.__TAURI__.core.invoke(command, args);
-  if (!webToken) throw new Error('A web session token is required.');
-  const token = webToken;
-  const response = await fetch(`/api/${encodeURIComponent(command)}`, {
-    method: 'POST',
-    headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(args || {}),
-    cache: 'no-store'
-  });
-  if (response.status === 401 && webToken === token) setWebToken(null);
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || `Request failed (${response.status}).`);
-  return result;
-}
 const $ = (id) => document.getElementById(id);
+let passwordVisible = false;
+let passwordRequest = 0;
 const say = (el, value, cls = '') => {
   if (el.textContent !== value) el.textContent = value;
   if (el.className !== cls) el.className = cls;
 };
-const feedback = (id, value, cls) => {
+const feedback = (id, value, cls = '') => {
   say($(id), value, cls);
   $(id).hidden = !value;
 };
+
+if (!desktopTransport) {
+  document.body.classList.add('headless');
+  for (const node of document.querySelectorAll('[data-capability="desktop"]')) node.hidden = true;
+  for (const node of document.querySelectorAll('[data-capability="headless"]')) node.hidden = false;
+  setWebToken(sessionStorage.getItem('collie-pack-token'));
+}
+function setWebToken(token) {
+  token = token || null;
+  if (token !== webToken) {
+    webAuthEpoch++;
+    if (passwordVisible) hidePassword();
+  }
+  webToken = token;
+  webSignIn.hidden = desktopTransport || !!token;
+  if (token) sessionStorage.setItem('collie-pack-token', token);
+  else sessionStorage.removeItem('collie-pack-token');
+}
+function openWebAuth(error = '') {
+  if (desktopTransport) return;
+  $('web-auth').hidden = false;
+  webSignIn.setAttribute('aria-expanded', 'true');
+  $('web-token-input').value = '';
+  $('web-auth-submit').disabled = false;
+  feedback('web-auth-error', error, error ? 'bad' : '');
+  if (error) $('web-token-input').setAttribute('aria-invalid', 'true');
+  else $('web-token-input').removeAttribute('aria-invalid');
+  $('web-token-input').focus();
+}
+function closeWebAuth({ restoreFocus = false, abortPending = false } = {}) {
+  if (abortPending && webAuthVerifying) {
+    webAuthVerifying = false;
+    webAuthAttemptId++;
+    webAuthEpoch++;
+    setWebToken(null);
+    hostingState = webAuthRejected ? 'auth_rejected' : 'auth_required';
+    showHosting(null);
+  }
+  $('web-auth').hidden = true;
+  webSignIn.setAttribute('aria-expanded', 'false');
+  $('web-token-input').value = '';
+  $('web-token-input').removeAttribute('aria-invalid');
+  feedback('web-auth-error', '');
+  $('web-auth-submit').disabled = false;
+  if (restoreFocus) (webSignIn.hidden ? $(view + '-title') : webSignIn).focus();
+}
+if (!desktopTransport) {
+  webSignIn.addEventListener('click', () => openWebAuth(webAuthRejected
+    ? 'That session token was rejected. Copy the current token from collie-pack-headless web and try again.' : ''));
+  $('web-auth-cancel').addEventListener('click', () => closeWebAuth({ restoreFocus: true, abortPending: true }));
+  $('web-auth').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') { event.preventDefault(); closeWebAuth({ restoreFocus: true, abortPending: true }); }
+  });
+  $('web-token-input').addEventListener('input', () => {
+    $('web-token-input').removeAttribute('aria-invalid');
+    if (!webAuthVerifying) feedback('web-auth-error', '');
+  });
+  $('web-auth-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    if (webAuthVerifying) return;
+    const token = $('web-token-input').value.trim();
+    if (!token) {
+      $('web-token-input').setAttribute('aria-invalid', 'true');
+      feedback('web-auth-error', 'Paste the session token printed by collie-pack-headless web.', 'bad');
+      $('web-token-input').focus();
+      return;
+    }
+    webAuthVerifying = true;
+    webAuthRejected = false;
+    $('web-auth-submit').disabled = true;
+    $('web-token-input').removeAttribute('aria-invalid');
+    feedback('web-auth-error', 'Checking session token…');
+    webAuthEpoch++;
+    const attemptEpoch = webAuthEpoch;
+    const attemptId = ++webAuthAttemptId;
+    webToken = token;
+    sessionStorage.removeItem('collie-pack-token');
+    webSignIn.hidden = true;
+    hostingState = 'loading';
+    feedback('services-message', '');
+    let result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
+    if (attemptId !== webAuthAttemptId) return;
+    if (result === 'stale' && attemptEpoch === webAuthEpoch) {
+      result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
+      if (attemptId !== webAuthAttemptId) return;
+    }
+    webAuthVerifying = false;
+    $('web-auth-submit').disabled = false;
+    if (result === 'ok') {
+      sessionStorage.setItem('collie-pack-token', token);
+      closeWebAuth();
+      $(view + '-title').focus();
+    } else if (result === 'auth_rejected') {
+      openWebAuth('That session token was rejected. Copy the current token from collie-pack-headless web and try again.');
+    } else if (result === 'unreachable') {
+      setWebToken(null);
+      $('web-token-input').value = '';
+      feedback('web-auth-error', 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.', 'bad');
+      $('web-auth-submit').focus();
+    }
+  });
+}
+async function invoke(command, args) {
+  if (desktopTransport) return window.__TAURI__.core.invoke(command, args);
+  if (!webToken) {
+    const err = new Error('Sign in with your web session token first.');
+    err.code = 'auth_required';
+    throw err;
+  }
+  const token = webToken;
+  const epoch = webAuthEpoch;
+  let response;
+  try {
+    response = await fetch(`/api/${encodeURIComponent(command)}`, {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(args || {}),
+      cache: 'no-store'
+    });
+  } catch {
+    if (epoch !== webAuthEpoch) { const err = new Error('Authentication attempt was replaced.'); err.code = 'stale_auth'; throw err; }
+    const err = new Error('Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.');
+    err.code = 'unreachable';
+    throw err;
+  }
+  if (response.status === 401) {
+    if (epoch === webAuthEpoch && webToken === token) {
+      webAuthRejected = true;
+      webAuthEpoch++;
+      webToken = null;
+      if (passwordVisible) hidePassword();
+      sessionStorage.removeItem('collie-pack-token');
+      webSignIn.hidden = false;
+      if (!webAuthVerifying) openWebAuth('That session token was rejected. Copy the current token from collie-pack-headless web and try again.');
+      const err = new Error('That session token was rejected. Copy the current token from collie-pack-headless web and try again.');
+      err.code = 'auth_rejected';
+      throw err;
+    }
+    const err = new Error('Authentication attempt was replaced.'); err.code = 'stale_auth'; throw err;
+  }
+  if (epoch !== webAuthEpoch) { const err = new Error('Authentication attempt was replaced.'); err.code = 'stale_auth'; throw err; }
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    throw new Error(result?.error || `Request failed (HTTP ${response.status}).`);
+  }
+  return response.json();
+}
+function errorDetail(error) {
+  const text = typeof error === 'string' ? error : error?.message || String(error || '');
+  return text.replace(/^Error:\s*/, '').trim();
+}
+
+let logsTrigger = null;
+async function openLogs(trigger) {
+  logsTrigger = trigger;
+  const panel = $('logs-panel');
+  panel.hidden = false;
+  $('logs-title').focus();
+  $('logs-path').textContent = 'Loading…';
+  $('logs-files').replaceChildren();
+  feedback('logs-copy-status', '');
+  try {
+    const info = await invoke('logs_info');
+    $('logs-path').textContent = info.logs_dir;
+    $('logs-context').textContent = info.source === 'supervisor'
+      ? `Path confirmed by the running ${info.runtime_kind.replace('_', ' ')} supervisor.`
+      : `Expected ${info.runtime_kind.replace('_', ' ')} location from this Pack client; the supervisor is stopped or unreachable.`;
+    $('logs-empty').hidden = info.files.some(file => file.exists);
+    for (const file of info.files) {
+      const item = document.createElement('li');
+      item.textContent = `${file.label}: ${file.file_name} — ${file.exists ? 'present' : 'not created yet'}`;
+      $('logs-files').append(item);
+    }
+  } catch (error) {
+    $('logs-path').textContent = 'Could not determine the Pack log location.';
+    $('logs-context').textContent = errorDetail(error);
+    $('logs-empty').hidden = true;
+  }
+}
+for (const id of ['logs-open', 'remote-logs-open']) $(id).addEventListener('click', event => openLogs(event.currentTarget));
+$('logs-close').addEventListener('click', () => { $('logs-panel').hidden = true; logsTrigger?.focus(); });
+$('logs-copy').addEventListener('click', async () => {
+  const path = $('logs-path').textContent;
+  if (!path || path === 'Loading…' || path.startsWith('Could not')) return;
+  let copied = false;
+  try { await navigator.clipboard.writeText(path); copied = true; } catch {}
+  if (!copied) {
+    const input = document.createElement('textarea');
+    input.value = path; input.setAttribute('readonly', ''); input.style.position = 'fixed'; input.style.opacity = '0';
+    document.body.append(input); input.select();
+    try { copied = document.execCommand('copy'); } catch {}
+    input.remove();
+  }
+  feedback('logs-copy-status', copied ? 'Copied the Pack host path.' : 'Copy was unavailable. Select and copy the path shown above.', copied ? 'ok' : 'bad');
+});
+let activeConfirm = null;
+function finishConfirm(accepted) {
+  if (!activeConfirm) return;
+  const { resolve, trigger } = activeConfirm;
+  activeConfirm = null;
+  $('confirm-dialog').close();
+  resolve(accepted);
+  if (accepted) $(view + '-title').focus();
+  else if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+  else $(view + '-title').focus();
+}
+function confirmAction({ title, paragraphs, confirmLabel, trigger, guard }) {
+  if (activeConfirm) return Promise.resolve(false);
+  $('confirm-title').textContent = title;
+  const body = $('confirm-body');
+  body.replaceChildren(...paragraphs.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+  $('confirm-ok').textContent = confirmLabel;
+  return new Promise((resolve) => {
+    activeConfirm = { resolve, trigger, guard };
+    $('confirm-dialog').showModal();
+    $('confirm-cancel').focus();
+  });
+}
+$('confirm-cancel').addEventListener('click', () => finishConfirm(false));
+$('confirm-ok').addEventListener('click', () => finishConfirm(true));
+$('confirm-dialog').addEventListener('cancel', (event) => { event.preventDefault(); finishConfirm(false); });
+$('confirm-dialog').addEventListener('click', (event) => { if (event.target === $('confirm-dialog')) finishConfirm(false); });
 const views = desktopTransport ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
+let setupStep = 'pushes';
+let setupProviderChoice = null;
+let setupPairingAccepted = false;
+function mountSetupWorkspaces(step) {
+  $('remote').append($('remote-workspace'));
+  $('enroll').append($('pairing-workspace'));
+  if (step === 'pushes') $('setup-remote-slot').append($('remote-workspace'));
+  if (step === 'pair') $('setup-pairing-slot').append($('pairing-workspace'));
+}
+function setupHash(step = setupStep) { return `#setup/${step}`; }
+function setupGo(step) { location.hash = setupHash(step); }
+function renderSetup() {
+  const steps = ['pushes', 'ntfy', 'pair', 'test'];
+  const index = steps.indexOf(setupStep);
+  const paired = hosting?.enrolled === true || (hosting?.devices_verified === true && (hosting.devices || []).some(d => d.active === true));
+  const managed = hosting?.remote;
+  const managedReady = !!managed && managed.active !== false && managed.provider?.responding === true;
+  const externalAllowed = !managed || managed.endpoint_policy === 'allow_external';
+  const managedSelected = setupProviderChoice === 'managed' || (setupProviderChoice === null && managedReady);
+  const canUseExternal = setupProviderChoice === 'external' && externalAllowed;
+  const externalUrl = $('setup-external-url').value.trim();
+  let validExternalUrl = false;
+  try { const url = new URL(externalUrl); validExternalUrl = url.protocol === 'https:' && !!url.hostname; } catch {}
+  const needsRecovery = hostingState !== 'running' || hostingStatusUncertain || !hosting?.devices_verified;
+  let recovery = '';
+  if (hostingState === 'loading') recovery = 'Checking Pack status…';
+  else if (hostingState === 'auth_required' || hostingState === 'auth_rejected') recovery = 'Sign in with the current web session token to check Pack status and continue phone setup.';
+  else if (hostingState === 'unreachable') recovery = 'Pack could not verify its current status. Check that the headless web server is running, then retry.';
+  else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
+  else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
+  else if (!hosting?.devices_verified) recovery = 'Pack could not verify authorized devices. Open Devices to check the relay before deciding whether a phone needs setup.';
+  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
+  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
+  else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
+  else if (setupStep === 'ntfy' && !managedSelected && !canUseExternal) recovery = 'Choose an allowed push server in step 1 before configuring ntfy.';
+  else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
+  else if (setupStep === 'pair' && !managedSelected && !canUseExternal) recovery = 'Choose and configure an allowed push server in step 1 before pairing.';
+  else if (setupStep === 'pair' && canUseExternal && !validExternalUrl) recovery = 'Enter the external HTTPS server URL in the ntfy step before pairing.';
+  else if (setupStep === 'pair' && paired && !setupPairingAccepted) recovery = 'Pack already sees an authorized device. Use Devices to add or manage linked devices.';
+  else if (setupStep === 'test' && !paired) recovery = 'Pair Collie IM and wait for Pack to verify the authorized device before testing delivery.';
+  say($('setup-recovery-text'), recovery);
+  $('setup-recovery').hidden = !recovery;
+  $('setup-retry').hidden = !['unreachable', 'loading'].includes(hostingState) && !hostingStatusUncertain;
+  $('setup-sign-in').hidden = !['auth_required', 'auth_rejected'].includes(hostingState);
+  $('setup-overview').hidden = hostingState !== 'stopped';
+  const blocked = needsRecovery || !!recovery;
+  for (const step of steps) $('setup-panel-' + step).hidden = blocked || step !== setupStep;
+  $('setup-live-status').hidden = !hosting || !hosting.devices_verified;
+  if (hosting?.devices_verified) say($('setup-live-status'), paired
+    ? 'Pack has verified at least one authorized device. Phone delivery remains untested.'
+    : 'Pack has verified that no phone is paired yet.');
+  for (const item of document.querySelectorAll('#setup-steps [data-step]')) {
+    if (item.dataset.step === setupStep) item.setAttribute('aria-current', 'step'); else item.removeAttribute('aria-current');
+  }
+  $('setup-back').hidden = index <= 0;
+  $('setup-next').hidden = blocked || setupStep === 'test';
+  $('setup-next').textContent = setupStep === 'pushes' ? 'Continue to ntfy' : setupStep === 'ntfy' ? 'Continue to pairing' : 'Continue to test';
+  $('setup-next').disabled = setupStep === 'pushes'
+    ? !(managedSelected && managedReady || canUseExternal)
+    : setupStep === 'ntfy' ? !(managedSelected && managedReady || canUseExternal && validExternalUrl) : !paired;
+  $('setup-exit').hidden = false;
+  $('setup-managed-option').hidden = !managedReady;
+  $('setup-external-option').hidden = !externalAllowed;
+  $('setup-provider-managed').checked = managedSelected;
+  $('setup-provider-external').checked = canUseExternal;
+  $('setup-policy-warning').hidden = externalAllowed || !managed;
+  $('setup-ntfy-managed').hidden = !managedReady || canUseExternal;
+  $('setup-ntfy-external').hidden = !canUseExternal;
+  if (managedReady) $('setup-ntfy-url').textContent = managed.public_url;
+  $('setup-pair-external-url').hidden = !canUseExternal;
+  $('setup-pair-external-url-value').textContent = canUseExternal ? externalUrl : '';
+  $('setup-observed-state').textContent = !hosting ? 'Pack has no current status to report.'
+    : !hosting.devices_verified ? 'Pack could not verify authorized devices.'
+    : paired ? 'Pack reports an authorized device. This does not confirm that a notification reached the phone.'
+    : 'Pack reports no authorized device yet. Pair Collie IM before testing delivery.';
+  $('setup-password-show').textContent = passwordVisible ? 'Hide' : 'Show';
+  $('setup-password-show').setAttribute('aria-label', passwordVisible ? 'Hide subscriber password' : 'Show subscriber password');
+  $('phone-password-show').hidden = view === 'setup' && setupStep !== 'ntfy';
+}
 function showView(focus) {
+  const previousView = view;
+  const previousStep = setupStep;
   const requested = location.hash.slice(1);
-  view = views.includes(requested) ? requested : 'hosting';
+  const match = /^setup\/(pushes|ntfy|pair|test)$/.exec(requested);
+  view = match ? 'setup' : views.includes(requested) ? requested : 'hosting';
+  if (match) setupStep = match[1];
+  mountSetupWorkspaces(view === 'setup' ? setupStep : null);
+  $('phone-password-show').hidden = view === 'setup' && setupStep !== 'ntfy';
   for (const id of views) $(id).hidden = id !== view;
+  $('setup').hidden = view !== 'setup';
   for (const link of document.querySelectorAll('nav a')) {
     if (link.hash === '#' + view) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (view !== 'remote') hidePassword();
+  if (passwordVisible && (previousView !== view || previousStep !== setupStep)) hidePassword();
+  else if (view !== 'remote' && !(view === 'setup' && setupStep === 'ntfy')) hidePassword();
   if (view !== 'hosting') clearBarkupOffer();
-  if (focus) $(view + '-title').focus();
+  if (view === 'setup') renderSetup();
+  if (focus) {
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? `setup-${setupStep}-title` : view + '-title').focus();
+  }
 }
 window.addEventListener('hashchange', () => showView(true));
 for (const link of document.querySelectorAll('nav a')) {
@@ -69,32 +356,103 @@ for (const link of document.querySelectorAll('nav a')) {
   });
 }
 
-function sidecarText(s) {
+function sidecarText(s, { paused = false } = {}) {
+  if (paused) return ['Paused', ''];
   if (!s || s.state === 'stopped') return ['Stopped', ''];
-  if (s.state === 'not-enrolled') return ['Waiting for device', ''];
+  if (s.state === 'not-enrolled') return ['Waiting for a paired device', ''];
   if (s.state === 'running') return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
-  return s.last_exit ? ['Restarting…', 'bad'] : ['Starting…', ''];
+  if (s.last_exit && s.last_exit !== 'stopped') return [`Restarting after an error (${s.last_exit})`, 'bad'];
+  return ['Starting…', ''];
 }
 
 const encryptedPush = 'Encrypted CollieSocket';
-const legacyPush = 'Legacy MollySocket';
-const unknownPush = 'Push type unverified';
+const legacyPush = 'Legacy MollySocket (unencrypted)';
+const unknownPush = 'Protection unverified';
 
 function modeText(device) {
   if (device.mode === 'legacy_unkeyed') return legacyPush;
   return /^encrypted_v[1-4]$/.test(device.mode) ? encryptedPush : unknownPush;
 }
 
+function modeBadgeClass(label) {
+  if (label === encryptedPush) return 'badge';
+  if (label === legacyPush) return 'badge warn';
+  return 'badge neutral';
+}
+
+function deviceBaseTitle(device) {
+  const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
+  return device.label || device.instance || (role ? `${role} device` : 'Paired device');
+}
+
+function deviceStateText(device) {
+  return {
+    revoked: 'Revoked',
+    stale: 'Stale',
+    provider_rejected: 'Rejected by push server'
+  }[device.state] || (device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Status unverified');
+}
+
+function unavailableSummary() {
+  if (hostingState === 'loading') return ['Checking…', ''];
+  if (hostingState === 'auth_required') return ['Sign in to view status', ''];
+  if (hostingState === 'auth_rejected') return ['Session token rejected', 'bad'];
+  if (hostingState === 'unreachable') return ['Web server unreachable', 'bad'];
+  return ['Stopped (background services are off)', ''];
+}
+
 let lastDevices;
+function accountLabels(devices) {
+  const accounts = [...new Set(devices.map(device => device.account_id).filter(Boolean))];
+  const base = new Map(accounts.map(id => {
+    const rows = devices.filter(device => device.account_id === id);
+    const labels = [...new Set(rows.map(device => device.label?.trim()).filter(Boolean))];
+    const instance = rows.map(device => device.instance?.trim()).find(Boolean);
+    return [id, labels[0] || instance || 'Signal account'];
+  }));
+  const counts = new Map();
+  for (const label of base.values()) counts.set(label, (counts.get(label) || 0) + 1);
+  const labels = new Map();
+  const used = new Set();
+  for (const id of accounts) {
+    const name = base.get(id);
+    let label = name;
+    if (counts.get(name) > 1) {
+      let length = Math.min(8, id.length);
+      label = `${name} (ID ending in ${id.slice(-length)})`;
+      while (used.has(label) && length < id.length) {
+        length = Math.min(id.length, length + 4);
+        label = `${name} (ID ending in ${id.slice(-length)})`;
+      }
+      if (used.has(label)) {
+        let number = accounts.indexOf(id) + 1;
+        label = `${name} (account ${number})`;
+        while (used.has(label)) label = `${name} (account ${++number})`;
+      }
+    }
+    if (used.has(label)) {
+      let number = accounts.indexOf(id) + 1;
+      label = `${name} (account ${number})`;
+      while (used.has(label)) label = `${name} (account ${++number})`;
+    }
+    labels.set(id, label);
+    used.add(label);
+  }
+  return labels;
+}
 function showDevices(st) {
   const devices = st?.devices || [];
   const list = $('devices-list');
   const empty = $('devices-empty');
   empty.hidden = devices.length > 0;
-  const text = !st ? 'Start background services in Overview to view devices.'
-    : st.devices_verified ? 'No devices paired.'
-    : 'Pack could not verify the devices yet.';
-  say(empty, text);
+  const emptyText = hostingState === 'loading' ? 'Checking authorized devices…'
+    : hostingState === 'auth_required' ? 'Sign in with your web session token to view authorized devices.'
+    : hostingState === 'auth_rejected' ? 'Your session token was rejected. Sign in again to view authorized devices.'
+    : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server to load authorized devices.'
+    : !st ? 'Start background services in Overview to view authorized devices.'
+    : st.devices_verified ? 'No devices paired yet.'
+    : 'Pack could not verify authorized devices from CollieSocket yet.';
+  say(empty, emptyText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
   list.hidden = devices.length === 0;
   const active = devices.filter(d => d.active === true);
   const modes = new Set(active.map(modeText));
@@ -104,7 +462,10 @@ function showDevices(st) {
     || (st?.devices_verified === false && (st.enrolled || devices.length > 0));
   const known = encrypted && legacy ? 'Mixed encrypted and legacy push'
     : encrypted ? encryptedPush : legacy ? legacyPush : '';
-  feedback('relay-mode', incomplete ? (known ? `${known} · Some devices unverified` : unknownPush) : known, 'badge');
+  const relayModeLabel = incomplete ? (known ? `${known} · Some devices unverified` : unknownPush) : known;
+  const relayBadgeClass = !relayModeLabel ? 'badge'
+    : (legacy ? 'badge warn' : incomplete ? 'badge neutral' : 'badge');
+  feedback('relay-mode', relayModeLabel, relayBadgeClass);
   $('legacy-push-note').hidden = !legacy;
   const key = JSON.stringify(devices);
   if (key === lastDevices) return;
@@ -113,6 +474,7 @@ function showDevices(st) {
   const origins = [...new Set(active.map(d => d.endpoint_origin || 'Push server unverified'))];
   endpoints.replaceChildren();
   endpoints.hidden = origins.length === 0;
+  $('relay-endpoints-label').hidden = origins.length === 0;
   for (const origin of origins) {
     const item = document.createElement('li');
     item.textContent = origin;
@@ -120,44 +482,67 @@ function showDevices(st) {
   }
   list.replaceChildren();
   const multipleAccounts = new Set(devices.map(d => d.account_id).filter(Boolean)).size > 1;
+  const accountNames = accountLabels(devices);
+  const titleCounts = new Map();
+  for (const device of devices) {
+    const name = deviceBaseTitle(device);
+    titleCounts.set(name, (titleCounts.get(name) || 0) + 1);
+  }
   for (const device of devices) {
     const item = document.createElement('li');
     const heading = document.createElement('div');
     heading.className = 'row';
     const title = document.createElement('strong');
     const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
-    title.textContent = device.label || device.instance || (role ? `${role} phone` : 'Existing device');
+    const baseTitle = deviceBaseTitle(device);
+    title.textContent = baseTitle;
     const badge = document.createElement('span');
-    badge.className = 'badge';
-    badge.textContent = modeText(device);
+    const mode = modeText(device);
+    badge.className = modeBadgeClass(mode);
+    badge.textContent = mode;
     heading.append(title, badge);
     const endpoint = document.createElement('p');
-    const activity = { revoked: 'Revoked', stale: 'Stale', provider_rejected: 'Provider rejected' }[device.state]
-      || (device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Activity unverified');
-    endpoint.textContent = [role, activity, device.endpoint_origin].filter(Boolean).join(' · ');
+    const activity = deviceStateText(device);
+    const originText = device.endpoint_origin || (device.active === true ? 'Push server unverified' : '');
+    endpoint.textContent = [role, activity, originText].filter(Boolean).join(' · ');
     item.append(heading, endpoint);
+    if (device.state === 'provider_rejected') {
+      const hint = document.createElement('p');
+      hint.className = 'note';
+      hint.textContent = 'The push server rejected wakes for this device. Check ntfy and your push server settings.';
+      item.append(hint);
+    } else if (device.state === 'stale') {
+      const hint = document.createElement('p');
+      hint.className = 'note';
+      hint.textContent = 'This device has not updated recently. Check ntfy and Collie IM on the device.';
+      item.append(hint);
+    }
     if (device.account_id && multipleAccounts) {
       const account = document.createElement('p');
       account.className = 'note';
-      account.textContent = `Account ${device.account_id}`;
+      account.textContent = accountNames.get(device.account_id) || 'Signal account';
       item.append(account);
     }
     if (device.mode === 'encrypted_v4' && device.active === true && device.account_id && device.receiver_id) {
+      const accessibleName = titleCounts.get(baseTitle) > 1
+        ? `${baseTitle} (receiver ID ending in ${device.receiver_id.slice(-8)})`
+        : baseTitle;
       const revoke = document.createElement('button');
       revoke.className = 'secondary device-revoke';
       revoke.type = 'button';
-      revoke.textContent = 'Revoke';
-      revoke.setAttribute('aria-label', `Revoke ${title.textContent}`);
+      revoke.textContent = 'Revoke push access';
+      revoke.setAttribute('aria-label', `Revoke push access for ${accessibleName}`);
       revoke.addEventListener('click', async () => {
-        if (!window.confirm(`Revoke push access for ${title.textContent}?`)) return;
+        const prompt = `Revoke push access for ${accessibleName}?\n\nCollieSocket will stop sending notifications to this device.`;
+        if (!window.confirm(prompt)) return;
         revoke.disabled = true;
         feedback('devices-result', '');
         try {
           await invoke('enrollment_revoke', { accountId: device.account_id, receiverId: device.receiver_id });
-          feedback('devices-result', `Push access revoked for ${title.textContent}.`, 'ok');
+          feedback('devices-result', `Push access revoked for ${accessibleName}.`, 'ok');
           await refreshHosting();
         } catch {
-          feedback('devices-result', 'Could not revoke push access. Refresh the device list and try again.', 'bad');
+          feedback('devices-result', `Could not revoke push access for ${accessibleName}. Refresh the device list and try again.`, 'bad');
         } finally { revoke.disabled = false; }
       });
       item.append(revoke);
@@ -167,37 +552,111 @@ function showDevices(st) {
 }
 
 let hosting;
-let hostingBusy = false;
-let hostingPoll = false;
+let hostingStatusAt = 0;
+let hostingStatusUncertain = false;
+let stopAwaitingConfirmation = false;
+const pendingActions = new Set();
+let pairingRetirementBusy = false;
+let hostingPollSeq = 0;
+let hostingPollActive = false;
+let hostingStateEpoch = 0;
+
+function syncHostControls() {
+  const lifecycle = pendingActions.has('lifecycle');
+  const route = pendingActions.has('route');
+  const local = pendingActions.has('local');
+  const any = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  $('start-stop').disabled = any;
+  $('relay-toggle').disabled = any || !hosting;
+  $('local-toggle').disabled = any || !hosting;
+  for (const id of ['remote-clear', 'remote-change']) if ($(id)) $(id).disabled = any;
+  if ($('remote-check')) $('remote-check').disabled = lifecycle || route || hosting?.remote?.active === false;
+  $('remote-save').disabled = any || !routeKind();
+  $('remote-cancel').disabled = any;
+  for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
+  for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
+  updatePairingControls();
+}
 
 function showHosting(st) {
   hosting = st;
+  if (st && pairingSession && pairingBoundRouteFingerprint !== null
+    && pairingBoundRouteFingerprint !== routeFingerprint(st)) {
+    const staleSession = pairingSession;
+    retirePairing();
+    pairingBoundRouteFingerprint = null;
+    feedback('pair-msg', 'The saved push server changed in another Pack client. Checking whether the old QR is still active…', 'bad');
+    void reconcileStalePairing(staleSession);
+  }
+  if (activeConfirm?.guard && !activeConfirm.guard()) finishConfirm(false);
   const remote = st?.remote;
   const local = st?.local_provider_enabled;
-  say($('colliesocket'), ...sidecarText(st?.colliesocket));
-  say($('whistle'), local ? (st.whistle.responding ? 'Ready' : sidecarText(st.whistle)[0]) : 'Off');
-  const whistleStatuses = [];
-  if (remote) whistleStatuses.push(`Public on :18081${remote.provider.responding ? '' : ` · ${sidecarText(remote.provider)[0]}`}`);
-  if (local) whistleStatuses.push(`Local KDE on :18080${st.whistle.responding ? '' : ` · ${sidecarText(st.whistle)[0]}`}`);
-  say($('whistle-summary'), whistleStatuses.join(' / ') || 'Off');
+
+  if (!st) {
+    const [text, cls] = unavailableSummary();
+    say($('colliesocket'), text, cls);
+    say($('whistle'), text, cls);
+    say($('phone-server-config'), 'Push server configuration cannot be checked until Pack status is available.', cls);
+    say($('phone-whistle-status'), text, cls);
+    say($('kde-whistle-status'), desktopTransport ? text : 'Desktop-only job', cls);
+  } else {
+    say($('colliesocket'), ...sidecarText(st.colliesocket, { paused: !st.relay_enabled }));
+    say($('whistle'), ...(local ? (st.whistle.responding ? ['Ready', 'ok'] : sidecarText(st.whistle)) : ['Off', '']));
+    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'No Pack push server configured. You can use an allowed external HTTPS provider.';
+    say($('phone-server-config'), phoneConfig);
+    const phoneStatus = !remote ? ['Off (optional)', '']
+      : remote.active === false ? ['Saved configuration · unavailable', 'bad']
+      : remote.provider?.responding ? ['Ready', 'ok'] : sidecarText(remote.provider);
+    say($('phone-whistle-status'), ...phoneStatus);
+    const kdeStatus = !desktopTransport ? ['Desktop-only job', '']
+      : !local ? ['Off', '']
+      : st.whistle?.responding ? ['Ready on this computer', 'ok'] : sidecarText(st.whistle);
+    say($('kde-whistle-status'), ...kdeStatus);
+  }
+
+  const devicesVerified = st?.devices_verified === true;
+  const paired = st?.enrolled === true || (st?.devices || []).some(d => d.active === true);
+  const offerSetup = !!st && hostingState === 'running' && !hostingStatusUncertain && devicesVerified && !paired;
+  $('setup-cta').hidden = !offerSetup;
+  $('paired-help').hidden = !(st && hostingState === 'running' && !hostingStatusUncertain && devicesVerified && paired);
+  if (offerSetup) {
+    const configured = !!remote;
+    const ready = configured && remote.active !== false && remote.provider?.responding === true;
+    $('setup-cta-title').textContent = configured ? 'Finish phone setup' : 'Set up a phone';
+    $('setup-cta-copy').textContent = configured
+      ? ready ? `Pack’s push server is ready at ${remote.public_url}. Continue by configuring ntfy.`
+        : `Pack’s push server is saved at ${remote.public_url}, but is unavailable. Recover it before configuring ntfy.`
+      : 'Choose an allowed HTTPS push server, configure ntfy, pair Collie IM, and find Test my push in the same guided flow.';
+    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Set up a phone';
+    $('start-phone-setup').href = setupHash(configured && ready ? 'ntfy' : 'pushes');
+  }
 
   const provider = {
-    this_computer: 'This computer',
-    external: 'External provider',
-    different_origin: 'Different push server',
-    public_unavailable: 'Public server starting or unavailable',
-    no_active_device: 'Waiting for device',
-    unverified: 'Push server unverified'
+    this_computer: ['Using this computer', 'route-state ok'],
+    external: ['Using an external push server', 'route-state'],
+    different_origin: ['Using a different push server', 'route-state bad'],
+    public_unavailable: ['Public server starting or unavailable', 'route-state bad'],
+    no_active_device: ['Waiting for a paired device', 'route-state'],
+    unverified: ['Push server unverified', 'route-state']
   };
-  $('provider-route').textContent = st ? provider[st.phone_provider] || 'Push server unverified' : 'Supervisor stopped';
+  const routeState = st ? (provider[st.phone_provider] || provider.unverified)
+    : hostingState === 'loading' ? ['Checking…', 'route-state']
+    : hostingState === 'auth_required' ? ['Sign in to check', 'route-state']
+    : hostingState === 'auth_rejected' ? ['Session token rejected', 'route-state bad']
+    : hostingState === 'unreachable' ? ['Web server unreachable', 'route-state bad']
+    : ['Background services stopped', 'route-state'];
+  say($('provider-route'), routeState[0], routeState[1]);
+
   const policyNote = remote?.endpoint_policy === 'allow_external'
-    ? 'The relay permits external providers subject to its configuration.'
-    : 'Pack sends only to its own public push server. Set ntfy to the Pack URL and pair again, or allow external push providers.';
+    ? 'External push servers are currently allowed by CollieSocket’s configuration.'
+    : `Pack currently allows only its own public push server. Point ntfy at ${remote?.public_url} and pair again, or allow external push servers in Push Server & Public Access.`;
   let warning = '';
   if (remote && st.phone_provider === 'different_origin') {
-    warning = `At least one phone is set up to receive push from a server other than ${remote.public_url}. ${policyNote}`;
+    warning = `At least one paired device is set up to receive push from a server other than ${remote.public_url}. ${policyNote}`;
   } else if (remote && st.phone_provider === 'unverified' && st.enrolled) {
-    warning = `Pack cannot verify whether the phone is set up to receive push from ${remote.public_url}.`;
+    warning = `Pack cannot verify whether your phone is set up to receive push from ${remote.public_url}.`;
+  } else if (remote && st.phone_provider === 'public_unavailable') {
+    warning = `Your phone is set up for ${remote.public_url}, but Pack’s public push server is not ready yet. Check Push Server & Public Access.`;
   }
   $('provider-warning').textContent = warning;
   $('provider-warning').hidden = !warning;
@@ -206,17 +665,31 @@ function showHosting(st) {
     $(id).hidden = !visible;
     $(id).textContent = label;
   };
-  customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Enable relay');
-  customize('local-toggle', !!st, local ? 'Turn off local provider' : 'Turn on local provider');
-  customize('start-stop', desktopTransport || !!webToken, st ? 'Stop background services' : 'Start background services');
-  $('background-state').textContent = !desktopTransport && !webToken
-    ? 'Enter the session token to manage background services.'
-    : st ? 'Hosting continues when you close this window.' : 'Background services are stopped.';
+  customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Resume relay');
+  customize('local-toggle', !!st, local ? 'Turn off local server' : 'Turn on local server');
+  customize('start-stop', desktopTransport || (!!webToken && hostingState !== 'unreachable'), st ? 'Stop all background services' : 'Start background services');
+
+  const bgText = hostingState === 'loading' ? 'Checking background services…'
+    : hostingState === 'auth_required' ? 'Sign in with the session token printed by collie-pack-headless web to manage background services.'
+    : hostingState === 'auth_rejected' ? 'That session token was rejected. Select Sign in with token and paste the current token from collie-pack-headless web.'
+    : hostingState === 'unreachable' && !st ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.'
+    : st ? (hostingStatusUncertain
+      ? `Showing last known status from ${Math.max(1, Math.floor((Date.now() - hostingStatusAt) / 1000))} seconds ago; the latest check failed, so the current service state is unknown.`
+      : desktopTransport
+      ? 'Hosting continues when you close this window. Reopen Pack from the system tray.'
+      : 'Background services are running. Closing this browser tab leaves hosting active.')
+    : (desktopTransport
+      ? 'Background services are stopped for this session. Start them here, or reopen Pack to start them again (start at login also starts them on your next login if enabled).'
+      : 'Background services are stopped for this session. Select Start background services to start hosting again.');
+  say($('background-state'), bgText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'note background-state bad' : 'note background-state');
+
   if (desktopTransport) showBarkup(st);
   showDevices(st);
   showRemote(remote, !!st);
   updatePairingControls();
   updateKupControls();
+  syncHostControls();
+  if (view === 'setup') renderSetup();
 }
 
 let barkupPairing = false;
@@ -234,21 +707,23 @@ function clearBarkupOffer() {
 function showBarkup(st) {
   const barkup = st?.barkup;
   const ready = barkup?.service?.responding === true;
-  const [label, style] = !st ? ['Start background services to manage Barkup.', '']
+  const [label, style] = hostingState === 'loading' ? ['Checking…', '']
+    : !st ? ['Stopped — start background services to manage Barkup.', '']
     : !barkup ? ['Restart background services to manage Barkup.', '']
+    : !barkup.available ? ['Unavailable — the Collie Barkup binary was not found in this install.', 'bad']
     : !barkup.enabled ? ['Off', '']
     : ready ? ['Ready on this computer', 'ok']
-    : !barkup.service ? ['Could not start', 'bad']
+    : !barkup.service ? ['Could not start — check local logs.', 'bad']
     : sidecarText(barkup.service);
-  say($('barkup-status'), ...(!barkup || barkup.available ? [label, style] : ['Barkup executable is unavailable.', 'bad']));
+  say($('barkup-status'), label, style);
   $('barkup-location').hidden = !barkup;
   $('barkup-path').textContent = barkup?.data_dir || '';
-  $('barkup-toggle').textContent = barkup?.enabled ? 'Disable Barkup' : 'Enable Barkup';
-  $('barkup-toggle').disabled = hostingBusy || barkupPairing || !(barkup?.enabled || barkup?.available);
+  $('barkup-toggle').textContent = barkup?.enabled ? 'Turn off Barkup' : 'Turn on Barkup';
+  $('barkup-toggle').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !(barkup?.enabled || barkup?.available);
   $('barkup-pair').hidden = !barkup?.enabled;
   if (!ready || (barkupPid !== undefined && barkupPid !== barkup?.service?.pid)) clearBarkupOffer();
   barkupPid = barkup?.service?.pid;
-  $('barkup-pair').disabled = hostingBusy || barkupPairing || !ready || barkupExpiry > Date.now();
+  $('barkup-pair').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !ready || barkupExpiry > Date.now();
 }
 
 function updateBarkupClock() {
@@ -257,21 +732,29 @@ function updateBarkupClock() {
   if (remaining <= 0) {
     clearBarkupOffer();
     showBarkup(hosting);
-    feedback('barkup-message', 'Pairing offer expired. Create a new offer when ready.');
+    feedback('barkup-message', 'This local pairing offer expired. Create a new offer when you’re ready to connect a backup client.');
     return;
   }
   $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
 }
 
 $('barkup-toggle').addEventListener('click', () => {
+  if (hostingStatusUncertain) return;
+  const turningOn = !hosting?.barkup?.enabled;
   clearBarkupOffer();
-  hostAction($('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: !hosting?.barkup?.enabled });
+  hostAction('barkup', $('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: turningOn }, {
+    success: turningOn
+      ? 'Collie Barkup turned on. Wait until it is ready before creating a local pairing offer.'
+      : 'Collie Barkup turned off. Existing backups in your backup folder were kept.',
+    failurePrefix: turningOn ? 'Could not turn on Collie Barkup' : 'Could not turn off Collie Barkup'
+  });
 });
 $('barkup-pair').addEventListener('click', async () => {
+  if (hostingStatusUncertain || pairingRetirementBusy || pendingActions.size > 0 || kupBusy) return;
   barkupPairing = true;
   showBarkup(hosting);
   const request = ++barkupRequest;
-  feedback('barkup-message', '');
+  feedback('barkup-message', 'Creating local pairing offer…');
   try {
     const offer = await invoke('barkup_pair_create');
     if (request !== barkupRequest || view !== 'hosting' || !hosting?.barkup?.service?.responding) return;
@@ -280,9 +763,15 @@ $('barkup-pair').addEventListener('click', async () => {
     barkupExpiry = expiry;
     $('barkup-payload').value = JSON.stringify(offer);
     $('barkup-offer').hidden = false;
+    feedback('barkup-message', '');
     updateBarkupClock();
-  } catch {
-    if (request === barkupRequest) feedback('barkup-message', 'Could not create the pairing offer. Check that Barkup is ready and try again.', 'bad');
+  } catch (error) {
+    if (request === barkupRequest) {
+      const detail = errorDetail(error);
+      feedback('barkup-message', detail && detail !== 'Invalid expiry'
+        ? `Could not create a local pairing offer: ${detail}`
+        : 'Could not create a local pairing offer. Check that Barkup is ready and try again.', 'bad');
+    }
   } finally {
     barkupPairing = false;
     showBarkup(hosting);
@@ -294,58 +783,184 @@ $('barkup-copy').addEventListener('click', async () => {
   const payload = $('barkup-payload');
   try {
     await navigator.clipboard.writeText(payload.value);
-    feedback('barkup-message', 'Pairing offer copied. Paste it into your local backup client.', 'ok');
+    feedback('barkup-message', 'Local pairing offer copied. Paste it into your backup client on this computer.', 'ok');
   } catch {
     payload.focus();
     payload.select();
-    feedback('barkup-message', 'Copy the selected pairing offer using your keyboard.');
+    feedback('barkup-message', 'Clipboard access is unavailable. Press Ctrl+C to copy the selected pairing offer.');
   }
 });
 
-async function refreshHosting() {
-  if (hostingBusy || hostingPoll) return;
-  hostingPoll = true;
+async function refreshHosting({ force = false, expectedEpoch } = {}) {
+  if (!force && (pendingActions.size > 0 || hostingPollActive)) return 'skipped';
+  if (!desktopTransport && !webToken) {
+    hostingState = webAuthRejected ? 'auth_rejected' : 'auth_required';
+    showHosting(null);
+    return hostingState;
+  }
+  const pollId = ++hostingPollSeq;
+  const startStateEpoch = hostingStateEpoch;
+  hostingPollActive = true;
   try {
     const st = await invoke('supervisor_status');
-    if (!hostingBusy) showHosting(st);
-  } catch {
-    if (!hostingBusy) showHosting(null);
-  } finally { hostingPoll = false; }
+    if (pollId !== hostingPollSeq || (!force && startStateEpoch !== hostingStateEpoch) || pendingActions.size > 0
+      || (expectedEpoch !== undefined && expectedEpoch !== webAuthEpoch)) return 'stale';
+    webAuthRejected = false;
+    hostingState = st ? 'running' : 'stopped';
+    hostingStatusAt = Date.now();
+    hostingStatusUncertain = false;
+    if (stopAwaitingConfirmation && !st) {
+      stopAwaitingConfirmation = false;
+      feedback('services-message', desktopTransport
+        ? 'Background services stopped for this session. Reopening Collie Pack or logging in with start at login enabled will start them again.'
+        : 'Background services stopped for this session.', 'ok');
+    }
+    showHosting(st);
+    return 'ok';
+  } catch (error) {
+    if (error?.code === 'stale_auth' || pollId !== hostingPollSeq
+      || (!force && startStateEpoch !== hostingStateEpoch) || pendingActions.size > 0
+      || (expectedEpoch !== undefined && expectedEpoch !== webAuthEpoch)) return 'stale';
+    hostingState = error?.code === 'auth_rejected' ? 'auth_rejected'
+      : error?.code === 'unreachable' ? 'unreachable'
+      : error?.code === 'auth_required' ? 'auth_required'
+      : errorDetail(error).includes('supervisor is not running') ? 'stopped'
+      : hosting ? hostingState : 'unreachable';
+    if (stopAwaitingConfirmation && hostingState === 'stopped') {
+      stopAwaitingConfirmation = false;
+      feedback('services-message', desktopTransport
+        ? 'Background services stopped for this session. Reopening Collie Pack or logging in with start at login enabled will start them again.'
+        : 'Background services stopped for this session.', 'ok');
+    }
+    if (pendingActions.size === 0) {
+      if (error?.code === 'auth_rejected' || error?.code === 'auth_required') {
+        hostingStatusUncertain = false;
+        showHosting(null);
+      } else if (hosting) {
+        hostingStatusUncertain = true;
+        showHosting(hosting);
+      } else {
+        hostingStatusUncertain = false;
+        showHosting(null);
+      }
+    }
+    return hostingState;
+  } finally { if (pollId === hostingPollSeq) hostingPollActive = false; }
 }
 
-async function hostAction(button, message, command, args) {
-  if (hostingBusy) return;
-  hostingBusy = true;
-  button.disabled = true;
-  feedback(message, '');
+async function hostAction(scope, button, message, command, args, copy = {}) {
+  if (pendingActions.size > 0 || kupBusy || pairingRetirementBusy) return false;
+  pendingActions.add(scope);
+  hostingStateEpoch++;
+  button.setAttribute('aria-busy', 'true');
+  syncHostControls();
+  feedback(message, `${copy.pending || 'Saving service changes…'} Other service changes are temporarily unavailable until this finishes.`);
+  let succeeded = false;
+  let staleAuth = false;
+  let failureText = '';
   try {
     const st = await invoke(command, args);
-    if (st) showHosting(st);
+    succeeded = true;
+    if (st) {
+      hostingState = 'running';
+      if (pendingActions.size === 1) showHosting(st);
+    } else if (command === 'stop_hosting') {
+      stopAwaitingConfirmation = true;
+      feedback(message, 'Stop request accepted. Waiting for the supervisor to confirm that services stopped.');
+    } else if (command === 'start_hosting') {
+      const current = await invoke('supervisor_status');
+      hostingState = current ? 'running' : 'stopped';
+      showHosting(current);
+    }
+    if (copy.success && command !== 'stop_hosting') feedback(message, copy.success, copy.successClass ?? 'ok');
   } catch (error) {
-    feedback(message, String(error), 'bad');
+    if (error?.code === 'stale_auth') staleAuth = true;
+    const detail = errorDetail(error);
+    failureText = copy.failurePrefix && detail ? `${copy.failurePrefix}: ${detail}` : detail || copy.failurePrefix || 'Action failed.';
+    if (!staleAuth) feedback(message, failureText, 'bad');
   } finally {
-    button.disabled = false;
-    hostingBusy = false;
-    if (desktopTransport) showBarkup(hosting);
-    refreshHosting();
+    button.removeAttribute('aria-busy');
+    pendingActions.delete(scope);
+    hostingStateEpoch++;
+    syncHostControls();
+    if (pendingActions.size === 0 && succeeded && command !== 'stop_hosting') void refreshHosting({ force: true });
   }
+  if (!succeeded && !staleAuth) {
+    const refreshed = await refreshHosting({ force: true });
+    if (copy.failureAfterRefresh) {
+      const observed = refreshed === 'ok'
+        ? hosting?.remote ? `The refreshed status shows ${hosting.remote.public_url}.` : 'The refreshed status shows no configured public server.'
+        : 'Pack could not confirm the current route; the last displayed status may be out of date.';
+      feedback(message, `${failureText} The route may have changed partly; ${observed}`, 'bad');
+    }
+  }
+  return succeeded;
 }
 $('relay-toggle').addEventListener('click', ({ currentTarget }) => {
-  if (hosting) hostAction(currentTarget, 'services-message', 'set_relay', { enabled: !hosting.relay_enabled });
+  if (!hosting) return;
+  const enabling = !hosting.relay_enabled;
+  hostAction('relay', currentTarget, 'services-message', 'set_relay', { enabled: enabling }, {
+    pending: enabling ? 'Resuming CollieSocket relay…' : 'Pausing CollieSocket relay…',
+    success: enabling
+      ? (hosting.enrolled ? 'CollieSocket relay resumed.' : 'CollieSocket relay is ready to start once a device is paired.')
+      : 'CollieSocket relay paused. Push servers and other services stay running.',
+    failurePrefix: enabling ? 'Could not resume the relay' : 'Could not pause the relay'
+  });
 });
 $('local-toggle').addEventListener('click', ({ currentTarget }) => {
-  if (hosting) hostAction(currentTarget, 'kup-message', 'set_local_provider', { enabled: !hosting.local_provider_enabled });
+  if (!hosting) return;
+  const enabling = !hosting.local_provider_enabled;
+  hostAction('local', currentTarget, 'kup-message', 'set_local_provider', { enabled: enabling }, {
+    pending: enabling ? 'Starting local KDE push server…' : 'Stopping local KDE push server…',
+    success: enabling ? 'Local KDE push server turned on.' : 'Local KDE push server turned off.',
+    failurePrefix: enabling ? 'Could not start the local KDE push server' : 'Could not stop the local KDE push server'
+  });
 });
-$('start-stop').addEventListener('click', ({ currentTarget }) => {
-  hostAction(currentTarget, 'services-message', hosting ? 'stop_hosting' : 'start_hosting');
+$('start-stop').addEventListener('click', async ({ currentTarget }) => {
+  if (pendingActions.size || kupBusy) return;
+  const stopping = !!hosting;
+  if (stopping) {
+    const supervisorPid = hosting?.supervisor_pid;
+    const confirmed = await confirmAction({
+      title: 'Stop background services for this session?',
+      confirmLabel: 'Stop services', trigger: currentTarget,
+      guard: () => !!hosting && hosting.supervisor_pid === supervisorPid,
+      paragraphs: [
+        desktopTransport
+          ? 'This stops CollieSocket, any running Collie Whistle push servers, Pack-managed tunnels, and Collie Barkup and the system tray icon.'
+          : 'This stops CollieSocket, any running Collie Whistle push servers, and Pack-managed tunnels for this session.',
+        desktopTransport
+          ? 'Your saved settings and paired devices stay in place. Background services will start again if you select Start background services, reopen Collie Pack, or log in with start at login enabled.'
+          : 'Your saved settings and paired devices stay in place. Services stay stopped in this web UI until you select Start background services or run a collie-pack-headless command (or your system service starts them).'
+      ]
+    });
+    if (!confirmed) return;
+    const current = await refreshHosting({ force: true });
+    if (current !== 'ok' || !hosting || hosting.supervisor_pid !== supervisorPid) {
+      feedback('services-message', current === 'ok'
+        ? 'Background service state changed while the question was open. Review the current status before stopping services; no stop request was sent.'
+        : 'Pack could not confirm the current background service state. No stop request was sent; check the status and try again.', 'bad');
+      if (!currentTarget.hidden && !currentTarget.disabled) currentTarget.focus();
+      return;
+    }
+  }
+  await hostAction('lifecycle', currentTarget, 'services-message', stopping ? 'stop_hosting' : 'start_hosting', undefined, {
+    pending: stopping ? 'Stopping background services…' : 'Starting background services…',
+    success: stopping
+      ? desktopTransport ? 'Background services stopped for this session. Reopening Collie Pack or logging in with start at login enabled will start them again.' : 'Background services stopped for this session.'
+      : 'Background services started.',
+    failurePrefix: stopping ? 'Could not stop background services' : 'Could not start background services'
+  });
+  if (!currentTarget.hidden && !currentTarget.disabled) currentTarget.focus();
 });
 
 let kup;
 let kupBusy = false;
 let kupPoll = false;
-function providerText(details) {
+function providerText(details, { isOurs = false } = {}) {
+  if (isOurs) return 'Collie Pack (Ntfy · http://127.0.0.1:18080)';
   if (!details?.provider) return 'No provider selected';
-  const settings = [details.url, details.url && details.auth_method && `auth: ${details.auth_method}`].filter(Boolean);
+  const settings = [details.url, details.url && details.auth_method && details.auth_method !== 'None' && `auth: ${details.auth_method}`].filter(Boolean);
   return settings.length ? `${details.provider} (${settings.join(', ')})` : details.provider;
 }
 function updateKupControls() {
@@ -355,17 +970,19 @@ function updateKupControls() {
 function showKup(k) {
   kup = k;
   const unavailable = k.state === 'not_running' || k.state === 'error';
-  const text = k.state === 'not_running' ? 'Enable Push notifications in KDE System Settings.'
-    : k.state === 'error' ? 'KDE provider status unavailable.'
-    : providerText(k.current);
-  say($('kup-text'), text, unavailable ? 'bad' : '');
+  const text = k.state === 'not_running' ? 'KUnifiedPush is not running. Enable Push notifications in KDE System Settings.'
+    : k.state === 'error' ? 'Could not read KDE push settings.'
+    : providerText(k.current, { isOurs: k.state === 'ours' });
+  say($('kup-text'), text, unavailable ? 'bad' : k.state === 'ours' ? 'ok' : '');
   $('kup-switch').hidden = unavailable || k.state === 'ours' || !!k.saved;
   $('kup-restore').hidden = !k.saved;
-  $('kup-restore').disabled = unavailable || kupBusy;
   $('kup-saved').hidden = !k.saved;
-  $('kup-saved').textContent = k.saved ? `Saved provider — ${providerText(k.saved)}` : '';
+  $('kup-saved').textContent = k.saved
+    ? (k.saved.provider ? `Saved KDE provider: ${providerText(k.saved)}` : 'Saved KDE setting: No provider selected')
+    : '';
   $('kup-restore').textContent = k.saved?.url ? `Restore ${k.saved.url}` : 'Restore previous provider';
   updateKupControls();
+  syncHostControls();
 }
 async function refreshKup() {
   if (kupBusy || kupPoll || view !== 'kup') return;
@@ -381,23 +998,25 @@ async function refreshKup() {
   } finally { kupPoll = false; }
 }
 async function changeKup(command, args) {
-  if (kupBusy) return;
+  if (kupBusy || pendingActions.size > 0 || hostingStatusUncertain || pairingRetirementBusy) return;
   kupBusy = true;
-  feedback('kup-message', '');
-  $('kup-set').disabled = $('kup-restore').disabled = $('local-toggle').disabled = true;
+  feedback('kup-message', command === 'kup_restore' ? 'Restoring previous KDE provider…' : 'Switching KDE to Pack…');
+  syncHostControls();
   try {
     const result = await invoke(command, args);
     showKup(result);
     if (result.message) feedback('kup-message', result.message, 'bad');
-    else if (result.state === 'not_running') feedback('kup-message', 'KDE Push notifications are unavailable.', 'bad');
-    else feedback('kup-message', command === 'kup_restore' ? 'Previous provider restored.' : 'KDE switched to Pack.', 'ok');
+    else if (result.state === 'not_running') feedback('kup-message', 'KUnifiedPush is not running. Enable Push notifications in KDE System Settings.', 'bad');
+    else feedback('kup-message', command === 'kup_restore'
+      ? 'Previous KDE provider restored and Pack’s local server turned off.'
+      : 'KDE switched to Pack’s local push server. KDE apps will reconnect automatically.', 'ok');
   } catch (e) {
-    feedback('kup-message', String(e), 'bad');
+    feedback('kup-message', `Could not update KDE push settings: ${errorDetail(e)}`, 'bad');
   } finally {
     kupBusy = false;
-    $('kup-set').disabled = $('local-toggle').disabled = false;
     if (kup) showKup(kup);
-    refreshHosting();
+    syncHostControls();
+    void refreshHosting({ force: true });
   }
 }
 $('kup-set').addEventListener('click', () => changeKup('kup_apply', { revision: kup.revision }));
@@ -407,15 +1026,46 @@ async function refreshBackground() {
   if (view !== 'kup') return;
   try {
     const b = await invoke('background_status');
-    if (b.error) say($('bg-text'), `Could not ask the desktop: ${b.error}`, 'bad');
-    else if (b.result?.autostart) say($('bg-text'), 'Pack starts when you log in.', 'ok');
-    else if (b.result) say($('bg-text'), 'Start at login is off.');
-    else say($('bg-text'), 'Start at login status is unknown.');
-  } catch { say($('bg-text'), 'Desktop settings unavailable.', 'bad'); }
+    const outcome = b.outcome;
+    const prior = b.last_answered;
+    const saidAgo = (unix) => `${Math.max(0, Math.floor(Date.now() / 1000 - unix))} seconds ago`;
+    if (b.error) {
+      const session = b.last_answered_this_session ? 'earlier in this session' : 'an earlier session';
+      const priorText = prior
+        ? ` The last answered desktop response was from ${session} (${saidAgo(prior.reported_at_unix)}); current permission is unknown.` : '';
+      say($('bg-text'), `Could not request start-at-login permission from your desktop: ${b.error}.${priorText}`, 'bad');
+    } else if (outcome?.kind === 'answered' && outcome.autostart) {
+      say($('bg-text'), 'Last desktop response (this session): start at login allowed. Your desktop’s autostart settings hold the live setting.', 'ok');
+    } else if (outcome?.kind === 'answered' && outcome.background) {
+      say($('bg-text'), 'Last desktop response (this session): background running allowed, start at login off. Check your desktop’s autostart settings to change it.');
+    } else if (outcome?.kind === 'answered') {
+      say($('bg-text'), 'Last desktop response (this session): start at login not allowed. Check your desktop’s autostart settings to change it.');
+    } else if (outcome?.kind === 'cancelled') {
+      say($('bg-text'), 'Start-at-login prompt was dismissed. Check your desktop’s autostart settings to verify or change current permission.');
+    } else if (outcome?.kind === 'failed') {
+      say($('bg-text'), 'Your desktop did not complete the start-at-login request. Try again or check your desktop’s autostart settings.', 'bad');
+    } else if (prior) {
+      const age = saidAgo(prior.reported_at_unix);
+      const report = prior.autostart
+        ? 'start at login allowed'
+        : prior.background ? 'background running allowed, start at login off' : 'start at login not allowed';
+      say($('bg-text'), `Last desktop response from an earlier session (${age}): ${report}. Current permission is unknown; check your desktop’s autostart settings or request start at login again.`);
+      if (b.history_error) $('bg-text').textContent += ` The latest result could not be saved: ${b.history_error}`;
+    } else if (b.asked) {
+      say($('bg-text'), 'Pack cannot read current start-at-login permission from your desktop. Check your desktop’s autostart settings, or request start at login again.');
+    } else {
+      say($('bg-text'), 'Waiting for your desktop’s response to the first-run start-at-login request…');
+    }
+    if (b.history_error && outcome?.kind === 'answered') $('bg-text').textContent += ` The desktop response was received, but Pack could not save its history: ${b.history_error}`;
+    if (b.flag_error) $('bg-text').textContent += ` ${b.flag_error}`;
+    $('bg-ask').textContent = b.asked ? 'Request start at login again' : 'Request start at login';
+  } catch {
+    say($('bg-text'), 'Desktop start-at-login settings are unavailable in this environment.', 'bad');
+  }
 }
 $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
   currentTarget.disabled = true;
-  say($('bg-text'), 'Asking the desktop…');
+  say($('bg-text'), 'Requesting start-at-login permission from your desktop…');
   try { await invoke('request_background'); }
   catch { /* Refresh the desktop's reported result. */ }
   finally {
@@ -426,6 +1076,9 @@ $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
 
 let editingRoute = false;
 let shownRemoteUrl = null;
+let remoteCheckSeq = 0;
+let shownRouteIdentity = null;
+let remoteMsgAuto = false;
 let tunsKeyLoaded = false;
 let tunsKeyLoading = false;
 const routeKind = () => document.querySelector('input[name="route"]:checked')?.value;
@@ -440,8 +1093,15 @@ async function loadTunsKey() {
   try {
     $('tuns-key').textContent = await invoke('tuns_ssh_key');
     tunsKeyLoaded = true;
-  } catch (e) { $('tuns-key').textContent = `Could not load the SSH key: ${e}`; }
+  } catch (e) { $('tuns-key').textContent = `Could not load Pack’s SSH public key: ${errorDetail(e)}`; }
   finally { tunsKeyLoading = false; }
+}
+function updateCloudflareTokenHint() {
+  const keepingSavedToken = editingRoute && hosting?.remote?.route?.kind === 'cloudflare';
+  $('cf-token-note').textContent = keepingSavedToken
+    ? 'Leave blank to keep the saved tunnel token.'
+    : 'Paste the tunnel token from Cloudflare so Pack can connect.';
+  $('cf-token').placeholder = keepingSavedToken ? 'Saved token (leave blank to keep)' : '';
 }
 function showRouteFields() {
   const kind = routeKind();
@@ -450,44 +1110,79 @@ function showRouteFields() {
   $('remote-save').disabled = !kind;
   tunsPreview();
   if (kind === 'tuns') loadTunsKey();
+  if (kind === 'cloudflare') updateCloudflareTokenHint();
 }
 function tunnelText(r) {
-  if (!r.tunnel) return r.route.kind === 'funnel' ? ['Managed by Tailscale on this computer', ''] : ['Managed outside Pack', ''];
-  if (r.tunnel.state === 'running') return ['Process running · check reachability below', ''];
-  return r.tunnel.last_exit ? [`Reconnecting · ${r.tunnel.last_exit}`, 'bad'] : ['Starting…', ''];
+  if (!r.tunnel) {
+    return r.route.kind === 'funnel'
+      ? ['Managed by Tailscale on this computer', '']
+      : ['Managed by your proxy or server', ''];
+  }
+  if (r.tunnel.state === 'running') return ['Connector running', ''];
+  if (r.tunnel.last_exit && r.tunnel.last_exit !== 'stopped') {
+    return [`Reconnecting (${r.tunnel.last_exit}) — check credentials and local logs`, 'bad'];
+  }
+  return ['Starting connector…', ''];
 }
 function showRemote(r, online) {
-  const providerReady = r?.provider.responding === true;
+  const providerReady = r?.active !== false && r?.provider.responding === true;
   for (const node of document.querySelectorAll('[data-public-provider]')) node.hidden = !providerReady;
   if (!providerReady) hidePassword();
-  const changed = r?.public_url !== shownRemoteUrl;
+  const identity = r ? `${hosting?.supervisor_pid || 0}/${r.supervisor_instance || ''}/${r.route_revision || 0}` : null;
+  const changed = r?.public_url !== shownRemoteUrl || identity !== shownRouteIdentity;
   if (changed) {
+    remoteCheckSeq++;
     shownRemoteUrl = r?.public_url;
+    shownRouteIdentity = identity;
     feedback('remote-check-msg', '');
     hidePassword();
   }
   if (r) {
     $('remote-url').textContent = r.public_url;
     $('remote-tls').textContent = r.tls_ends;
-    $('remote-policy').textContent = r.endpoint_policy === 'allow_external' ? 'External providers allowed by relay configuration' : 'Pack’s public push server only';
+    $('remote-policy').textContent = r.endpoint_policy === 'allow_external'
+      ? 'This server and other servers allowed by CollieSocket'
+      : 'This public server only (requires up=1)';
     say($('remote-provider'), ...sidecarText(r.provider));
     say($('remote-tunnel'), ...tunnelText(r));
+    feedback('remote-start-error', r.active === false
+      ? `${r.start_error || 'The saved route services are not running.'} Find the supervisor log for details.` : '');
+    $('remote-check').disabled = r.active === false;
+    $('remote-clear').dataset.routeIdentity = identity || '';
   }
   $('remote-current').hidden = !r || editingRoute;
   $('remote-form').hidden = !online || (!!r && !editingRoute);
   $('remote-cancel').hidden = !r;
   $('remote-save').textContent = r ? 'Save public server settings' : 'Enable public server';
-  if (!online) feedback('remote-msg', 'Start background services in Overview to configure public access.');
-  if (online && $('remote-msg').textContent.startsWith('Start background services')) feedback('remote-msg', '');
+  if (!online) {
+    remoteMsgAuto = true;
+    const msg = hostingState === 'loading' ? 'Checking background services…'
+      : hostingState === 'auth_required' ? 'Sign in with your web session token to configure public access.'
+      : hostingState === 'auth_rejected' ? 'Your session token was rejected. Sign in again to configure public access.'
+      : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is still running.'
+      : 'Start background services in Overview to configure public access.';
+    feedback('remote-msg', msg, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
+  } else if (remoteMsgAuto) {
+    remoteMsgAuto = false;
+    feedback('remote-msg', '');
+  }
+}
+function routeIdentityKnown(r) { return !!r && Number(r.route_revision) > 0 && !!r.supervisor_instance && Number(hosting?.supervisor_pid) > 0; }
+function routeIdentity(r, status = hosting) {
+  return { supervisor_pid: Number(status?.supervisor_pid || 0), supervisor_instance: r?.supervisor_instance || '', route_revision: Number(r?.route_revision || 0) };
+}
+function sameRouteIdentity(a, b) {
+  return !!a && !!b && a.supervisor_pid === b.supervisor_pid && a.supervisor_instance === b.supervisor_instance && a.route_revision === b.route_revision;
 }
 for (const radio of document.querySelectorAll('input[name="route"]')) radio.addEventListener('change', showRouteFields);
 $('tuns-user').addEventListener('input', tunsPreview);
 $('tuns-name').addEventListener('input', tunsPreview);
 $('remote-form').addEventListener('submit', async (event) => {
   event.preventDefault();
-  if (hostingBusy) return;
+  if (pendingActions.size > 0 || kupBusy || pairingRetirementBusy || !hosting) return;
   const kind = routeKind();
   if (!kind) return;
+  const wasConfigured = !!hosting?.remote;
   const route = { kind };
   let cloudflareToken = null;
   if (kind === 'tuns') { route.user = $('tuns-user').value; route.name = $('tuns-name').value; }
@@ -495,32 +1190,56 @@ $('remote-form').addEventListener('submit', async (event) => {
   if (kind === 'funnel') route.hostname = $('funnel-host').value;
   if (kind === 'url') route.url = $('url-value').value;
   const endpointPolicy = $('allow-external').checked ? 'allow_external' : 'self_hosted_only';
-  hostingBusy = true;
-  $('remote-save').disabled = true;
-  feedback('remote-msg', 'Saving public access settings…');
+  if (!(await retirePairingBeforeRouteMutation())) return;
+  pendingActions.add('route');
+  remoteCheckSeq++;
+  hostingStateEpoch++;
+  $('remote-save').setAttribute('aria-busy', 'true');
+  syncHostControls();
+  remoteMsgAuto = false;
+  feedback('remote-msg', 'Saving public access settings… Other service changes are temporarily unavailable until this finishes.');
   try {
     const st = await invoke('set_route', { route, cloudflareToken, endpointPolicy });
     $('cf-token').value = '';
     editingRoute = false;
+    hostingState = 'running';
     showHosting(st);
-    feedback('remote-msg', 'Public server enabled. Check it from outside before configuring your phone.', 'ok');
-  } catch (e) { feedback('remote-msg', `Could not save settings: ${e}`, 'bad'); }
-  finally {
-    hostingBusy = false;
-    $('remote-save').disabled = false;
-    refreshHosting();
+    feedback('remote-msg', wasConfigured
+      ? 'Settings saved. Check the public URL. If it changed, update ntfy on your phone.'
+      : 'Public server enabled. Check the public URL before setting up ntfy on your phone.', 'ok');
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? 'setup-pushes-title' : 'remote-title').focus();
+  } catch (e) {
+    feedback('remote-msg', `Could not save public access settings: ${errorDetail(e)}`, 'bad');
+  } finally {
+    $('remote-save').removeAttribute('aria-busy');
+    pendingActions.delete('route');
+    hostingStateEpoch++;
+    syncHostControls();
+    void refreshHosting({ force: true });
   }
 });
 $('remote-check').addEventListener('click', async ({ currentTarget }) => {
+  if (!routeIdentityKnown(hosting?.remote)) {
+    feedback('remote-check-msg', 'This supervisor does not report a current route identity. Refresh the page or restart Pack, then retry the check.', 'bad');
+    return;
+  }
   currentTarget.disabled = true;
   const url = shownRemoteUrl;
-  feedback('remote-check-msg', 'Checking from outside…');
+  const sequence = ++remoteCheckSeq;
+  const measuredIdentity = routeIdentity(hosting.remote);
+  feedback('remote-check-msg', 'Checking the route health response and anonymous subscription response…');
   try {
     const check = await invoke('check_route');
-    if (url === shownRemoteUrl) feedback('remote-check-msg', check.detail, check.reachable && check.subscribers_need_token ? 'ok' : 'bad');
+    const identityMatches = sameRouteIdentity(check.route_identity, measuredIdentity) && sameRouteIdentity(routeIdentity(hosting?.remote), measuredIdentity);
+    if (sequence === remoteCheckSeq && url === shownRemoteUrl && identityMatches && !check.superseded) {
+      feedback('remote-check-msg', `${check.detail} Phone delivery is separate; use Test my push in Collie IM.`, check.reachable && check.subscribers_need_token ? 'ok' : 'bad');
+    } else if (sequence === remoteCheckSeq) feedback('remote-check-msg', 'The route changed while this check was running. Check the current route again.', 'bad');
   } catch (e) {
-    if (url === shownRemoteUrl) feedback('remote-check-msg', `Check failed: ${e}`, 'bad');
-  } finally { currentTarget.disabled = false; }
+    if (sequence === remoteCheckSeq && url === shownRemoteUrl) {
+      feedback('remote-check-msg', `Could not complete the external check: ${errorDetail(e)}`, 'bad');
+    }
+  } finally { currentTarget.disabled = hosting?.remote?.active === false || !routeIdentityKnown(hosting?.remote); }
 });
 $('remote-change').addEventListener('click', () => {
   const config = hosting?.remote;
@@ -529,10 +1248,11 @@ $('remote-change').addEventListener('click', () => {
   document.querySelector(`input[name="route"][value="${route.kind}"]`).checked = true;
   $('allow-external').checked = config.endpoint_policy === 'allow_external';
   if (route.kind === 'tuns') { $('tuns-user').value = route.user; $('tuns-name').value = route.name; }
-  if (route.kind === 'cloudflare') $('cf-host').value = route.hostname;
+  if (route.kind === 'cloudflare') { $('cf-host').value = route.hostname; $('cf-token').value = ''; }
   if (route.kind === 'funnel') $('funnel-host').value = route.hostname;
   if (route.kind === 'url') $('url-value').value = route.url;
   editingRoute = true;
+  remoteMsgAuto = false;
   hidePassword();
   feedback('remote-msg', '');
   showRemote(config, true);
@@ -542,36 +1262,134 @@ $('remote-change').addEventListener('click', () => {
 $('remote-cancel').addEventListener('click', () => {
   editingRoute = false;
   $('cf-token').value = '';
+  remoteMsgAuto = false;
   feedback('remote-msg', '');
   showRemote(hosting?.remote, !!hosting);
   $('remote-change').focus();
 });
 $('remote-clear').addEventListener('click', async ({ currentTarget }) => {
-  await hostAction(currentTarget, 'remote-msg', 'clear_route');
-  if (hosting && !hosting.remote) {
+  if (!hosting?.remote || pendingActions.size > 0 || kupBusy || pairingRetirementBusy) return;
+  const remote = hosting.remote;
+  if (!routeIdentityKnown(remote)) {
+    feedback('remote-msg', 'Pack cannot confirm the current route identity. Refresh the page or restart Pack before turning off this route; no change was sent.', 'bad');
+    return;
+  }
+  const identityAtConfirm = routeIdentity(remote);
+  const routeKindAtConfirm = remote.route.kind;
+  let paragraph;
+  if (routeKindAtConfirm === 'cloudflare') {
+    paragraph = 'This stops Pack’s public push server and Cloudflare tunnel, and deletes the saved Cloudflare tunnel token. Pack keeps your subscriber password so you can re-enable public access later.';
+  } else if (routeKindAtConfirm === 'tuns') {
+    paragraph = 'This stops Pack’s public push server and tuns.sh tunnel. Pack keeps its SSH key and your subscriber password so you can re-enable public access later.';
+  } else {
+    paragraph = 'This stops Pack’s public push server on this computer (port 18081) and forgets this route. Pack keeps your subscriber password. Stop or change your external tunnel or proxy separately.';
+  }
+  const impact = remote.endpoint_policy === 'self_hosted_only'
+    ? `CollieSocket will restart using its default allowed push servers. Phones using ${remote.public_url} in ntfy will stop receiving push notifications until switched to another reachable push server.`
+    : `Phones using ${remote.public_url} in ntfy will stop receiving push notifications until switched to another reachable push server.`;
+  const confirmed = await confirmAction({
+    title: 'Turn off public push server?', confirmLabel: 'Turn off public server', trigger: currentTarget,
+    paragraphs: [paragraph,
+      `Saved route identity: supervisor ${identityAtConfirm.supervisor_pid}, instance ${identityAtConfirm.supervisor_instance || 'unavailable'}, revision ${identityAtConfirm.route_revision || 'unavailable'}.`,
+      impact
+    ],
+    guard: () => routeIdentityKnown(hosting?.remote) && sameRouteIdentity(routeIdentity(hosting?.remote), identityAtConfirm) && !!hosting?.remote && hosting.remote.public_url === remote.public_url
+      && hosting.remote.route.kind === routeKindAtConfirm && hosting.remote.endpoint_policy === remote.endpoint_policy,
+  });
+  if (!confirmed) return;
+  remoteCheckSeq++;
+  const current = await refreshHosting({ force: true });
+  const currentRemote = hosting?.remote;
+  if (current !== 'ok' || !currentRemote || !sameRouteIdentity(routeIdentity(currentRemote), identityAtConfirm) || currentRemote.public_url !== remote.public_url
+    || currentRemote.route.kind !== routeKindAtConfirm || currentRemote.endpoint_policy !== remote.endpoint_policy) {
+    feedback('remote-msg', current === 'ok'
+      ? 'Public server settings changed while the question was open. Review the current server before turning it off; no change was sent.'
+      : 'Pack could not confirm the current public server settings. No change was sent; check the status and try again.', 'bad');
+    if (!currentTarget.hidden && !currentTarget.disabled) currentTarget.focus();
+    return;
+  }
+  if (!(await retirePairingBeforeRouteMutation())) return;
+  remoteMsgAuto = false;
+  const ok = await hostAction('route', currentTarget, 'remote-msg', 'clear_route', { expectedIdentity: identityAtConfirm }, {
+    pending: 'Turning off public push server…',
+    failurePrefix: 'Could not turn off the public push server',
+    failureAfterRefresh: true
+  });
+  if (ok) {
     $('allow-external').checked = false;
-    feedback('remote-msg', 'Public server is off. Configure ntfy with a reachable server if your phone was using it.');
+    const success = routeKindAtConfirm === 'cloudflare'
+      ? 'Public server turned off and saved Cloudflare token deleted. If your phone used this server, choose another reachable server in ntfy.'
+      : routeKindAtConfirm === 'tuns'
+        ? 'Public server turned off. If your phone used this server, choose another reachable server in ntfy.'
+        : 'Public server turned off. If your phone used this server, choose another reachable server in ntfy, and manage your external tunnel or proxy separately.';
+    feedback('remote-msg', success, 'ok');
+    if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
+    else $(view === 'setup' ? 'setup-pushes-title' : 'remote-title').focus();
+  } else if (!currentTarget.hidden && !currentTarget.disabled) {
+    currentTarget.focus();
   }
 });
 
-let passwordRequest = 0;
 function hidePassword() {
   passwordRequest++;
+  passwordVisible = false;
   $('phone-password').textContent = '••••••';
   $('phone-password-show').textContent = 'Show';
   $('phone-password-show').setAttribute('aria-label', 'Show subscriber password');
+  $('setup-ntfy-password').textContent = '••••••';
+  $('setup-password-show').textContent = 'Show';
+  $('setup-password-show').setAttribute('aria-label', 'Show subscriber password');
 }
-$('phone-password-show').addEventListener('click', async ({ currentTarget }) => {
-  if (currentTarget.textContent === 'Hide') { hidePassword(); return; }
+async function togglePhonePassword(currentTarget) {
+  if (passwordVisible) { hidePassword(); return; }
   const request = ++passwordRequest;
   try {
     const login = await invoke('phone_login');
-    if (login && request === passwordRequest && view === 'remote' && hosting?.remote?.provider.responding) {
+    const activeContext = view === 'remote' || (view === 'setup' && setupStep === 'ntfy');
+    if (login && request === passwordRequest && activeContext && hosting?.remote?.provider.responding
+      && hosting?.remote?.active !== false && (desktopTransport || !!webToken)) {
+      passwordVisible = true;
       $('phone-password').textContent = login.password;
+      $('setup-ntfy-password').textContent = login.password;
       currentTarget.textContent = 'Hide';
       currentTarget.setAttribute('aria-label', 'Hide subscriber password');
     }
-  } catch (e) { feedback('remote-msg', `Could not read the subscriber password: ${e}`, 'bad'); }
+  } catch (e) {
+    remoteMsgAuto = false;
+    feedback(view === 'setup' ? 'setup-ntfy-msg' : 'remote-msg', `Could not read the subscriber password: ${errorDetail(e)}`, 'bad');
+  }
+}
+$('phone-password-show').addEventListener('click', ({ currentTarget }) => togglePhonePassword(currentTarget));
+$('setup-password-show').addEventListener('click', ({ currentTarget }) => togglePhonePassword(currentTarget));
+$('setup-external-url').addEventListener('input', renderSetup);
+for (const radio of document.querySelectorAll('input[name="setup-provider"]')) {
+  radio.addEventListener('change', () => {
+    if (!radio.checked) return;
+    setupProviderChoice = radio.value;
+    renderSetup();
+  });
+}
+$('setup-back').addEventListener('click', () => setupGo(['pushes', 'ntfy', 'pair', 'test'][Math.max(0, ['pushes', 'ntfy', 'pair', 'test'].indexOf(setupStep) - 1)]));
+$('setup-next').addEventListener('click', () => {
+  if ($('setup-next').disabled) return;
+  const next = { pushes: 'ntfy', ntfy: 'pair', pair: 'test' }[setupStep];
+  if (next) setupGo(next);
+});
+$('setup-copy-url').addEventListener('click', async () => {
+  const value = $('setup-ntfy-url').textContent;
+  try { await navigator.clipboard.writeText(value); feedback('setup-ntfy-msg', 'Server URL copied.', 'ok'); }
+  catch { feedback('setup-ntfy-msg', 'Copy is unavailable. Select and copy the server URL shown above.'); }
+});
+$('setup-retry').addEventListener('click', async ({ currentTarget }) => {
+  currentTarget.disabled = true;
+  await refreshHosting({ force: true });
+  currentTarget.disabled = false;
+  renderSetup();
+  currentTarget.focus();
+});
+$('setup-sign-in').addEventListener('click', () => {
+  if (!desktopTransport) { webSignIn.click(); return; }
+  $('setup-recovery').focus();
 });
 
 let pairingSession = null;
@@ -579,6 +1397,7 @@ let pairingRequestBytes = null;
 let pairingPoll = false;
 let pairingBusy = false;
 let pairingAccounts = [];
+let pairingAccountOptionsKey = '';
 function drawPairingQr(size, path) {
   const svg = $('pair-qr');
   const quiet = 4;
@@ -592,33 +1411,43 @@ function updatePairingControls() {
   const remote = hosting?.remote;
   const canUseExternal = !remote || remote.endpoint_policy === 'allow_external';
   const managedPushReady = remote?.provider.responding === true;
-  const text = !hosting ? 'Start background services in Overview to pair a phone.'
-    : !canUseExternal && !managedPushReady ? 'Wait for the public push server in Push Server & Public Access, then pair your phone.'
-    : canUseExternal ? 'Set up ntfy with a reachable HTTPS push server on your phone. Pair on the same trusted private network.'
-    : 'Pair on the same trusted private network.';
-  say($('pair-readiness'), text);
+  const text = hostingState === 'loading' ? 'Checking background services…'
+    : hostingState === 'auth_required' ? 'Sign in with your web session token to pair a phone.'
+    : hostingState === 'auth_rejected' ? 'Your session token was rejected. Sign in again to pair a phone.'
+    : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
+    : !hosting ? 'Start background services in Overview to pair a phone.'
+    : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
+    : !canUseExternal ? 'Set up ntfy on your phone with Pack’s server below, then pair on the same trusted private network.'
+    : managedPushReady ? 'Set up ntfy on your phone with Pack’s server below or another allowed HTTPS server. Connect your phone and this computer to the same trusted network.'
+    : 'Install ntfy on your phone and set it up as your UnifiedPush distributor. Use an allowed HTTPS push server and put both devices on the same trusted network.';
+  say($('pair-readiness'), text, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
   $('pair-provider-setup').hidden = !managedPushReady;
   $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
   $('pair-new').textContent = pairingSession?.intent === 'pair_bridge' ? 'New QR' : 'Pair phone';
-  $('pair-new').disabled = pairingBusy || !hosting || (!canUseExternal && !managedPushReady);
-  const accounts = [...new Set((hosting?.devices || [])
-    .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
-      && d.account_id && /^encrypted_v[1-4]$/.test(d.mode))
-    .map(d => d.account_id))];
+  const serviceWritePending = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  $('pair-new').disabled = pairingBusy || serviceWritePending || !hosting || (!canUseExternal && !managedPushReady);
+  const eligibleDevices = (hosting?.devices_verified === true ? hosting.devices || [] : []).filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
+    && d.account_id && /^encrypted_v[1-4]$/.test(d.mode));
+  const accounts = [...new Set(eligibleDevices.map(d => d.account_id))];
+  const labels = accountLabels(eligibleDevices);
   const accountSelect = $('pair-account');
-  if (accounts.join(',') !== pairingAccounts.join(',')) {
+  const optionKey = JSON.stringify(accounts.map(id => [id, labels.get(id)]));
+  if (optionKey !== pairingAccountOptionsKey) {
     const previous = accountSelect.value;
-    accountSelect.replaceChildren(new Option('Select an account', ''), ...accounts.map(id => new Option(id, id)));
+    accountSelect.replaceChildren(new Option('Select an account', ''), ...accounts.map(id => new Option(labels.get(id), id)));
     accountSelect.value = accounts.length === 1 ? accounts[0] : accounts.includes(previous) ? previous : '';
     pairingAccounts = accounts;
+    pairingAccountOptionsKey = optionKey;
   }
   $('pair-account-field').hidden = accounts.length < 2;
   $('pair-linked-row').hidden = accounts.length === 0;
+  $('pair-linked').textContent = pairingSession?.intent === 'add_receiver' ? 'New linked-device QR' : 'Add linked device';
   $('pair-linked').disabled = $('pair-new').disabled || !accountSelect.value;
-  $('pair-submit').disabled = pairingBusy || !pairingSession || !pairingRequestBytes?.length;
-  $('pair-request').disabled = pairingBusy || !pairingSession;
+  accountSelect.disabled = pairingBusy || serviceWritePending;
+  $('pair-submit').disabled = pairingBusy || serviceWritePending || !pairingSession || !pairingRequestBytes?.length;
+  $('pair-request').disabled = pairingBusy || serviceWritePending || !pairingSession;
   $('pair-cancel').hidden = !pairingSession;
-  $('pair-cancel').disabled = pairingBusy;
+  $('pair-cancel').disabled = pairingBusy || serviceWritePending;
 }
 function retirePairing() {
   pairingSession = null;
@@ -629,52 +1458,107 @@ function retirePairing() {
   $('pair-qr').replaceChildren();
   $('pair-box').hidden = true;
   $('pair-route-help').hidden = true;
+  pairingBoundRouteFingerprint = null;
 }
 function pairingErrorText(error, fallback) {
   const code = typeof error === 'string' ? error : error?.message;
   switch (code) {
-    case 'session_expired': return 'This QR expired. Create a new QR and scan it in Collie IM.';
-    case 'invalid_session': return 'This QR is no longer available. Create a new QR and scan it in Collie IM.';
-    case 'session_consumed': return 'This QR was already used. Check Authorized devices before pairing again.';
+    case 'The selected Signal account is no longer eligible. Choose an active encrypted account and try again.':
+      return code;
+    case 'No active encrypted Signal account is available for a linked device.':
+      return code;
+    case 'Pack could not verify active encrypted Signal accounts. Refresh Devices before adding a linked device.':
+      return code;
+    case 'session_expired':
+      return 'This QR expired. Create a new QR and scan it in Collie IM.';
+    case 'invalid_session':
+      return 'This QR is no longer active—it may have been cancelled or replaced. Create a new QR and scan it in Collie IM.';
+    case 'session_consumed':
+      return 'This QR was already used. Check Authorized devices below before pairing again.';
+    case 'input_too_large':
+      return 'That text is too large to be a pairing request. Copy only the text from Share pairing request in Collie IM.';
+    case 'invalid_endpoint':
+      return 'CollieSocket rejected the phone’s push server address. Check that ntfy uses an allowed HTTPS push server, then scan a new QR.';
+    case 'capacity_exceeded':
+    case 'queue_full':
+      return 'CollieSocket could not accept another pairing request right now. Wait a moment and try again with a new QR.';
+    case 'state_unavailable':
+      return 'CollieSocket was not ready to finish pairing. Check that background services are running, then try again with a new QR.';
     case 'epoch_conflict':
     case 'idempotency_conflict':
     case 'invalid_enrollment':
-      return 'CollieSocket rejected this pairing request. Scan a new QR in Collie IM and try again.';
-    default: return fallback;
+    case 'invalid_offer':
+    case 'invalid_request':
+    case 'invalid_envelope':
+    case 'invalid_json':
+    case 'invalid_key':
+    case 'unsupported_version':
+    case 'unsupported_intent':
+    case 'capability_required':
+    case 'encryption_required':
+      return 'CollieSocket rejected this pairing request. Create a new QR, scan it in Collie IM, and try again.';
+    default:
+      return fallback;
   }
 }
 async function newPairing(intent) {
   if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
+  const pairingIntent = intent;
+  const selectedAccountId = pairingIntent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null;
+  setupPairingAccepted = false;
   pairingBusy = true;
   updatePairingControls();
-  feedback('pair-msg', 'Creating a single-use QR…');
+  feedback('pair-msg', 'Creating a single-use QR (valid for 5 minutes)…');
   feedback('pair-result', '');
   try {
     if (pairingSession) {
       await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
       retirePairing();
     }
+    const status = await invoke('supervisor_status');
+    if (!status) throw new Error('Background services stopped while preparing the pairing offer.');
+    hosting = status;
+    hostingState = 'running';
+    if (pairingIntent === 'add_receiver' && status.devices_verified !== true) {
+      showHosting(status);
+      throw new Error('Pack could not verify active encrypted Signal accounts. Refresh Devices before adding a linked device.');
+    }
+    const eligible = new Set((status.devices_verified === true ? status.devices || [] : [])
+      .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
+        && d.account_id && /^encrypted_v[1-4]$/.test(d.mode))
+      .map(d => d.account_id));
+    if (pairingIntent === 'add_receiver' && (eligible.size > 1 && !selectedAccountId || selectedAccountId && !eligible.has(selectedAccountId))) {
+      showHosting(status);
+      throw new Error('The selected Signal account is no longer eligible. Choose an active encrypted account and try again.');
+    }
+    if (pairingIntent === 'add_receiver' && eligible.size === 0) {
+      showHosting(status);
+      throw new Error('No active encrypted Signal account is available for a linked device.');
+    }
+    showHosting(status);
     const detail = await invoke('pairing_create', {
       hostLabel: hosting.pairing_host_label || 'This Collie Pack',
       ttlSeconds: 300,
-      intent,
-      accountId: intent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null
+      intent: pairingIntent,
+      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null
     });
     const offer = detail.offer;
     const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
+    pairingBoundRouteFingerprint = routeFingerprint(hosting);
     drawPairingQr(detail.size, detail.path);
     $('pair-host').textContent = offer.host_label;
     $('pair-provider').textContent = offer.provider_origin ? ` · ${offer.provider_origin}` : '';
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
-    feedback('pair-msg', 'Scan in Collie IM under Settings → Notifications → Configure UnifiedPush, then tap Pair. Keep this QR private.', 'ok');
+    const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
+    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → Notification relay. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
     $('pair-route-help').textContent = transport.submit_url
-      ? 'If the phone can’t reach Pack, connect both devices to the same trusted private network, or paste the request from Collie IM.'
-      : 'Pack could not open a pairing address. Connect both devices to the same trusted private network for automatic pairing, or paste the request from Collie IM.';
+      ? 'If Collie IM can’t connect to Pack, check that both devices are on the same trusted network or paste the pairing request below.'
+      : 'Pack could not open a local pairing address. Paste the request below, or connect both devices to the same trusted network and generate a new QR code.';
     updatePairingClock();
   } catch (error) {
-    feedback('pair-msg', pairingErrorText(error, 'Could not create a QR. Check that background services are running and try again.'), 'bad');
+    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether it created a QR. Check Authorized devices before creating another offer; an unclaimed QR expires after five minutes.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }
 }
@@ -688,16 +1572,18 @@ function updatePairingClock() {
     pairingRequestBytes = null;
     $('pair-request').value = '';
     $('pair-submit').disabled = true;
+    feedback('pair-msg', pairingErrorText('session_expired'), 'bad');
   }
   $('pair-countdown').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
 }
 function showPaired(device, pasted = false, warning) {
-  const result = pasted ? 'Pairing request accepted. Check Collie IM on your phone.'
+  const result = pasted ? 'Pairing request accepted. Check Collie IM on your phone to confirm.'
     : pairingSession?.intent === 'add_receiver' ? 'Linked device paired.' : 'Phone paired.';
   const status = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
     ? `${modeText(device)} · ${device.endpoint_origin || 'Push server unverified'}.`
-    : 'Device status could not yet be verified.';
-  const saveWarning = warning ? 'Pack could not save its local pairing status. Check Authorized devices.' : '';
+    : 'Device details could not be verified yet—check Authorized devices below.';
+  const saveWarning = warning ? 'Pack could not save the pairing status here. Check Authorized devices below.' : '';
+  setupPairingAccepted = view === 'setup' && setupStep === 'pair';
   feedback('pair-result', [result, status, saveWarning].filter(Boolean).join(' '), 'ok');
   retirePairing();
   updatePairingControls();
@@ -705,7 +1591,7 @@ function showPaired(device, pasted = false, warning) {
   void refreshHosting();
 }
 async function refreshPairing() {
-  if (!pairingSession || pairingBusy || pairingPoll || view !== 'enroll') return;
+  if (!pairingSession || pairingBusy || pairingPoll || !(view === 'enroll' || (view === 'setup' && setupStep === 'pair'))) return;
   const session = pairingSession;
   pairingPoll = true;
   try {
@@ -715,12 +1601,60 @@ async function refreshPairing() {
     } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
       retirePairing();
       updatePairingControls();
-      feedback('pair-msg', state === 'expired'
-        ? pairingErrorText('session_expired')
-        : 'This QR is no longer available. Create a new QR to try again.', 'bad');
+      const msg = state === 'expired' ? pairingErrorText('session_expired')
+        : state === 'cancelled' ? 'This QR was cancelled. Create a new QR when you’re ready to pair.'
+        : state === 'superseded' ? 'This QR was replaced by a newer one. Scan the current QR or create a new one.'
+        : pairingErrorText('invalid_session');
+      feedback('pair-msg', msg, 'bad');
     }
   } catch { /* The active offer remains visible; the next poll can recover. */ }
   finally { pairingPoll = false; }
+}
+let pairingBoundRouteFingerprint = null;
+function routeFingerprint(status = hosting) {
+  const route = status?.remote;
+  return JSON.stringify(route ? [status?.supervisor_pid || 0, route.supervisor_instance || '', route.route_revision || 0,
+    route.public_url || '', route.endpoint_policy || ''] : [status?.supervisor_pid || 0, '', 0, '', '']);
+}
+async function retirePairingBeforeRouteMutation() {
+  if (pairingRetirementBusy) return false;
+  if (!pairingSession) return true;
+  const session = pairingSession;
+  pairingRetirementBusy = true;
+  syncHostControls();
+  feedback('pair-msg', 'Cancelling the active QR before changing its push server…');
+  feedback('remote-msg', 'Cancelling the active QR before changing the push server…');
+  try {
+    await invoke('pairing_cancel', { sessionId: session.session_id });
+    if (pairingSession === session) retirePairing();
+    pairingBoundRouteFingerprint = null;
+    feedback('pair-msg', 'The active QR was cancelled before the push server change. Create a new QR after the route is ready.');
+    feedback('remote-msg', 'The active QR was cancelled before the push server change. Create a new QR after the route is ready.');
+    return true;
+  } catch (error) {
+    const message = `Pack could not confirm that the active QR was cancelled, so the route change was not sent. The QR may still work until it expires. Check Authorized devices and try again. ${errorDetail(error)}`;
+    feedback('pair-msg', message, 'bad');
+    feedback('remote-msg', message, 'bad');
+    return false;
+  } finally {
+    pairingRetirementBusy = false;
+    syncHostControls();
+  }
+}
+async function reconcileStalePairing(session) {
+  try {
+    const result = await invoke('pairing_status', { sessionId: session.session_id });
+    if (result.state === 'active') {
+      await invoke('pairing_cancel', { sessionId: session.session_id });
+      feedback('pair-msg', 'The saved push server changed in another Pack client. The old QR was cancelled; create a new QR after checking the current route.');
+    } else if (result.state === 'consumed') {
+      feedback('pair-msg', 'The push server changed while this QR was active. A pairing request may already have completed; check Authorized devices before pairing again.', 'bad');
+    } else {
+      feedback('pair-msg', 'The saved push server changed in another Pack client. The old QR is no longer shown; check Authorized devices before creating another one.');
+    }
+  } catch (error) {
+    feedback('pair-msg', `The saved push server changed in another Pack client. Pack hid the old QR but could not verify its state. Check Authorized devices before creating another QR. ${errorDetail(error)}`, 'bad');
+  }
 }
 $('pair-new').addEventListener('click', () => newPairing('pair_bridge'));
 $('pair-linked').addEventListener('click', () => newPairing('add_receiver'));
@@ -732,16 +1666,17 @@ $('pair-cancel').addEventListener('click', async () => {
   try {
     await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
     retirePairing();
-    feedback('pair-msg', 'Pairing cancelled.');
+    feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
   } catch (error) {
-    feedback('pair-msg', pairingErrorText(error, 'Could not cancel this QR. Try again or wait for it to expire.'), 'bad');
+    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Authorized devices before pairing again.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }
 });
 $('pair-request').addEventListener('input', ({ currentTarget }) => {
   pairingRequestBytes = currentTarget.value.length <= 11264 ? new TextEncoder().encode(currentTarget.value) : null;
   if (pairingRequestBytes?.length > 11264) pairingRequestBytes = null;
-  feedback('pair-result', currentTarget.value && !pairingRequestBytes ? 'This pairing request is too long. Copy only the request from Collie IM.' : '', 'bad');
+  feedback('pair-result', currentTarget.value && !pairingRequestBytes
+    ? 'That text is too large to be a pairing request. Copy only the text from Share pairing request in Collie IM.' : '', 'bad');
   updatePairingControls();
 });
 $('pair-submit').addEventListener('click', async () => {
@@ -750,16 +1685,20 @@ $('pair-submit').addEventListener('click', async () => {
   try {
     sessionId = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(pairingRequestBytes))?.session_id;
   } catch {
-    feedback('pair-result', 'Paste the pairing request from Collie IM.', 'bad');
+    feedback('pair-result', 'That does not look like a pairing request from Collie IM. Copy the full text from Share pairing request and paste it here.', 'bad');
+    return;
+  }
+  if (!sessionId) {
+    feedback('pair-result', 'That does not look like a pairing request from Collie IM. Copy the full text from Share pairing request and paste it here.', 'bad');
     return;
   }
   if (sessionId !== pairingSession.session_id) {
-    feedback('pair-result', 'This request is for a different QR. Scan the current QR in Collie IM.', 'bad');
+    feedback('pair-result', 'This request is for a different QR. Scan the current QR in Collie IM and share the request again.', 'bad');
     return;
   }
   pairingBusy = true;
   updatePairingControls();
-  feedback('pair-result', 'Verifying pairing request…');
+  feedback('pair-result', 'Checking pairing request with CollieSocket…');
   let bytes = '';
   for (const byte of pairingRequestBytes) bytes += String.fromCharCode(byte);
   try {
@@ -767,7 +1706,7 @@ $('pair-submit').addEventListener('click', async () => {
     if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no pairing receipt.');
     showPaired(result.enrollment, true, result.warning);
   } catch (error) {
-    feedback('pair-result', pairingErrorText(error, 'Could not accept this pairing request. Copy it again from Collie IM or scan a new QR.'), 'bad');
+    feedback('pair-result', pairingErrorText(error, 'Pack could not confirm the pairing request outcome. Check Authorized devices before submitting it again.'), 'bad');
   } finally {
     pairingBusy = false;
     updatePairingControls();

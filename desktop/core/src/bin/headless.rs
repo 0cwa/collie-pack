@@ -35,6 +35,7 @@ const HELP: &str = "Collie Pack headless\n\
 Usage:\n\
   collie-pack-headless daemon\n\
   collie-pack-headless status [--json]\n\
+  collie-pack-headless logs-path [--json]\n\
   collie-pack-headless link-qr\n\
   collie-pack-headless devices [--json]\n\
   collie-pack-headless devices revoke [--account-id <uuid>] --receiver-id <uuid>\n\
@@ -98,6 +99,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             }
             Ok(())
         }
+        "logs-path" => logs_path(dirs, args.iter().any(|a| a == "--json")),
         "devices" if args.get(1).is_some_and(|arg| arg == "revoke") => {
             revoke_device(dirs, &args[2..])
         }
@@ -447,6 +449,54 @@ fn status(dirs: &Dirs) -> Result<Status, String> {
     client::status(dirs)
 }
 
+fn logs_info(dirs: &Dirs) -> pack_core::proto::LogsInfo {
+    match client::request(dirs, &Request::LogsInfo, Duration::from_secs(3)) {
+        Ok(reply) if reply.ok => reply
+            .detail
+            .and_then(|d| serde_json::from_value(d).ok())
+            .unwrap_or_else(|| {
+                pack_core::paths::logs_info(
+                    dirs,
+                    pack_core::proto::RuntimeKind::Headless,
+                    pack_core::proto::LogPathSource::ConfiguredFallback,
+                )
+            }),
+        _ => pack_core::paths::logs_info(
+            dirs,
+            pack_core::proto::RuntimeKind::Headless,
+            pack_core::proto::LogPathSource::ConfiguredFallback,
+        ),
+    }
+}
+
+fn logs_path(dirs: &Dirs, as_json: bool) -> Result<(), String> {
+    let info = logs_info(dirs);
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("Pack host log directory: {}", info.logs_dir.display());
+        if info.source == pack_core::proto::LogPathSource::ConfiguredFallback {
+            println!("The supervisor is not reachable; this is the expected location from this command's configuration.");
+        }
+        for file in info.files {
+            println!(
+                "{}: {} ({})",
+                file.label,
+                info.logs_dir.join(file.file_name).display(),
+                if file.exists {
+                    "present"
+                } else {
+                    "not created yet"
+                }
+            );
+        }
+    }
+    Ok(())
+}
+
 fn sidecar_label(s: &pack_core::proto::SidecarStatus) -> String {
     let responding = if s.responding { ", ready" } else { "" };
     format!("{}{} (restarts: {})", s.state, responding, s.restarts)
@@ -745,11 +795,14 @@ fn route_check(dirs: &Dirs) -> Result<(), String> {
     ensure_supervisor(dirs)?;
     let reply = client::request(dirs, &Request::CheckRoute, Duration::from_secs(45))?;
     let check: Check = reply_detail(reply)?;
-    println!("{}", check.detail);
+    println!(
+        "Pack route observation: {} Phone delivery is separate; use Test my push in Collie IM.",
+        check.detail
+    );
     if check.reachable && check.subscribers_need_token {
         Ok(())
     } else {
-        Err("route check did not verify provider reachability and subscriber authentication".into())
+        Err("the expected health and anonymous-denial responses were not both observed".into())
     }
 }
 
@@ -967,6 +1020,9 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
         ("GET", "/api/status") | ("POST", "/api/supervisor_status") => {
             serde_json::to_value(client::status(dirs).ok()).map_err(|e| e.to_string())
         }
+        ("POST", "/api/logs_info") => {
+            serde_json::to_value(logs_info(dirs)).map_err(|e| e.to_string())
+        }
         ("POST", "/api/start_hosting") => {
             ensure_supervisor(dirs)?;
             Ok(Value::Null)
@@ -986,8 +1042,16 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
         )?)
         .map_err(|e| e.to_string()),
         ("POST", "/api/clear_route") => {
-            serde_json::to_value(route_request(dirs, Request::ClearRoute)?)
-                .map_err(|e| e.to_string())
+            let expected_identity = value
+                .get("expectedIdentity")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(|e| e.to_string())?;
+            let request = expected_identity.map_or(Request::ClearRoute, |expected_identity| {
+                Request::ClearRouteIf { expected_identity }
+            });
+            serde_json::to_value(route_request(dirs, request)?).map_err(|e| e.to_string())
         }
         ("POST", "/api/set_route") => {
             let route: Route =
@@ -1312,6 +1376,10 @@ mod tests {
             tls_ends: "reverse proxy".into(),
             provider: status.whistle.clone(),
             tunnel: None,
+            route_revision: 1,
+            supervisor_instance: "test-instance".into(),
+            active: true,
+            start_error: None,
         });
 
         let text = status_lines(&status).join("\n");
@@ -1579,6 +1647,10 @@ mod tests {
                             reachable: true,
                             subscribers_need_token: true,
                             detail: "health passed; anonymous subscription rejected".into(),
+                            health_result: "healthy".into(),
+                            anonymous_result: "whistle_denied_anonymous".into(),
+                            route_identity: None,
+                            superseded: false,
                         })
                         .unwrap(),
                     ),
@@ -1655,6 +1727,7 @@ mod tests {
             "/api/pairing_status",
             "/api/pairing_cancel",
             "/api/pairing_submit",
+            "/api/logs_info",
         ] {
             for authorization in [None, Some("Bearer wrong")] {
                 let mut headers = HashMap::new();
@@ -1670,6 +1743,25 @@ mod tests {
                 assert_eq!(dispatch_http(&request, &dirs, "expected").0, 401, "{path}");
             }
         }
+        assert!(!dirs.socket().exists());
+    }
+
+    #[test]
+    fn logs_location_is_on_demand_and_behind_web_session_auth() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
+        let req = HttpRequest {
+            method: "POST".into(),
+            path: "/api/logs_info".into(),
+            headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+            body: b"{}".to_vec(),
+        };
+        let (status, _, body) = dispatch_http(&req, &dirs, "expected");
+        assert_eq!(status, 200);
+        let value: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(value["source"], "configured_fallback");
+        assert_eq!(value["logs_dir"], dirs.logs().display().to_string());
+        assert_eq!(value["files"].as_array().unwrap().len(), 6);
         assert!(!dirs.socket().exists());
     }
 

@@ -12,7 +12,7 @@ use pack_core::{
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Duration};
 
 mod tray;
@@ -48,11 +48,23 @@ fn daemon() {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize, Clone)]
+struct BackgroundHistory {
+    schema: u32,
+    reported_at_unix: u64,
+    background: bool,
+    autostart: bool,
+}
+
 #[derive(Default, Serialize, Clone)]
 struct Background {
     asked: bool,
-    result: Option<portal::BackgroundResult>,
+    outcome: Option<portal::BackgroundOutcome>,
+    last_answered: Option<BackgroundHistory>,
+    last_answered_this_session: bool,
     error: Option<String>,
+    history_error: Option<String>,
+    flag_error: Option<String>,
 }
 
 struct App {
@@ -63,22 +75,148 @@ struct App {
 
 fn ask_background(app: &App) {
     let r = portal::request_background(
-        "Keep push notifications arriving after you close the window, and start hosting at login.",
+        "Keep Collie Pack’s background services running after you close the window, and start them automatically when you log in.",
         &["collie-pack", "daemon"],
     );
     let mut b = app.background.lock().unwrap();
     b.asked = true;
     match r {
-        Ok(res) => {
-            b.result = Some(res);
+        Ok(outcome) => {
+            if let portal::BackgroundOutcome::Answered {
+                background,
+                autostart,
+            } = outcome
+            {
+                let history = BackgroundHistory {
+                    schema: 1,
+                    reported_at_unix: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                    background,
+                    autostart,
+                };
+                b.last_answered_this_session = true;
+                b.last_answered = Some(history.clone());
+                match save_background_history(&app.dirs.background_result(), &history) {
+                    Ok(()) => {
+                        b.history_error = None;
+                    }
+                    Err(e) => b.history_error = Some(e),
+                }
+            }
+            b.outcome = Some(outcome);
             b.error = None;
         }
         Err(e) => {
-            b.result = None;
+            b.outcome = None;
             b.error = Some(e);
         }
     }
-    let _ = std::fs::write(app.dirs.background_flag(), b"");
+    if let Err(e) = std::fs::write(app.dirs.background_flag(), b"") {
+        b.flag_error = Some(format!("Could not record the first-run request flag: {e}"));
+    } else {
+        b.flag_error = None;
+    }
+}
+
+fn save_background_history(
+    path: &std::path::Path,
+    history: &BackgroundHistory,
+) -> Result<(), String> {
+    use std::{fs::OpenOptions, io::Write, os::unix::fs::OpenOptionsExt};
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let temp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let bytes = serde_json::to_vec(history).map_err(|e| e.to_string())?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temp, path)?;
+        Ok::<_, std::io::Error>(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result.map_err(|e| e.to_string())
+}
+
+fn load_background_history(path: &std::path::Path) -> Option<BackgroundHistory> {
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    if value.get("schema")?.as_u64()? != 1 {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+#[cfg(test)]
+mod background_history_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn scratch() -> std::path::PathBuf {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "pack-background-history-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn history_is_private_atomic_and_schema_gated() {
+        let dir = scratch();
+        let path = dir.join("background-result.json");
+        let record = BackgroundHistory {
+            schema: 1,
+            reported_at_unix: 123,
+            background: true,
+            autostart: false,
+        };
+        save_background_history(&path, &record).unwrap();
+        let loaded = load_background_history(&path).unwrap();
+        assert_eq!(loaded.schema, 1);
+        assert_eq!(loaded.reported_at_unix, 123);
+        assert!(loaded.background);
+        assert!(!loaded.autostart);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let reopened = Background {
+            last_answered: Some(loaded),
+            ..Background::default()
+        };
+        assert_eq!(
+            reopened.last_answered.as_ref().unwrap().reported_at_unix,
+            123
+        );
+        assert!(!reopened.last_answered_this_session);
+
+        std::fs::write(
+            &path,
+            r#"{"schema":99,"reported_at_unix":123,"background":true,"autostart":true}"#,
+        )
+        .unwrap();
+        assert!(load_background_history(&path).is_none());
+        assert!(load_background_history(&dir.join("missing.json")).is_none());
+
+        let directory_target = dir.join("target-directory");
+        std::fs::create_dir(&directory_target).unwrap();
+        assert!(save_background_history(&directory_target, &record).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[tauri::command]
@@ -101,9 +239,9 @@ fn route_request(app: &App, req: Request) -> Result<Status, String> {
     let reply = client::request(&app.dirs, &req, Duration::from_secs(20))?;
     match (reply.ok, reply.status) {
         (true, Some(s)) => Ok(s),
-        _ => Err(reply
-            .error
-            .unwrap_or_else(|| "the supervisor did not answer".into())),
+        _ => Err(reply.error.unwrap_or_else(|| {
+            "Background services did not answer. Try again or check local logs.".into()
+        })),
     }
 }
 
@@ -113,7 +251,7 @@ fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
         (true, Some(value)) => Ok(value),
         _ => Err(reply
             .error
-            .unwrap_or_else(|| "pairing request failed".into())),
+            .unwrap_or_else(|| "The pairing request did not complete.".into())),
     }
 }
 
@@ -196,8 +334,14 @@ fn set_route(
 }
 
 #[tauri::command]
-fn clear_route(app: tauri::State<App>) -> Result<Status, String> {
-    route_request(&app, Request::ClearRoute)
+fn clear_route(
+    app: tauri::State<App>,
+    expected_identity: Option<pack_core::proto::RouteIdentity>,
+) -> Result<Status, String> {
+    let request = expected_identity.map_or(Request::ClearRoute, |expected_identity| {
+        Request::ClearRouteIf { expected_identity }
+    });
+    route_request(&app, request)
 }
 
 #[tauri::command]
@@ -220,9 +364,9 @@ async fn set_barkup(app: tauri::State<'_, App>, enabled: bool) -> Result<Status,
             Duration::from_secs(20),
         )?;
         reply.status.ok_or_else(|| {
-            reply
-                .error
-                .unwrap_or_else(|| "The supervisor did not answer".into())
+            reply.error.unwrap_or_else(|| {
+                "Background services did not answer. Try again or check local logs.".into()
+            })
         })
     })
     .await
@@ -237,23 +381,64 @@ async fn barkup_pair_create(
     tauri::async_runtime::spawn_blocking(move || {
         let reply = client::request(&dirs, &Request::BarkupPairCreate, Duration::from_secs(20))?;
         let detail = reply.detail.ok_or_else(|| {
-            reply
-                .error
-                .unwrap_or_else(|| "The supervisor did not return a pairing offer".into())
+            reply.error.unwrap_or_else(|| {
+                "Background services did not return a local pairing offer.".into()
+            })
         })?;
         serde_json::from_value(detail)
-            .map_err(|_| "The supervisor returned an invalid pairing offer".into())
+            .map_err(|_| "Background services returned an invalid local pairing offer.".into())
     })
     .await
     .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-fn check_route(app: tauri::State<App>) -> Result<Check, String> {
-    let reply = client::request(&app.dirs, &Request::CheckRoute, Duration::from_secs(40))?;
-    match (reply.ok, reply.detail) {
-        (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
-        _ => Err(reply.error.unwrap_or_else(|| "check failed".into())),
+async fn check_route(app: tauri::State<'_, App>) -> Result<Check, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(&dirs, &Request::CheckRoute, Duration::from_secs(40))?;
+        match (reply.ok, reply.detail) {
+            (true, Some(d)) => serde_json::from_value(d).map_err(|e| e.to_string()),
+            _ => Err(reply
+                .error
+                .unwrap_or_else(|| "The external route check did not complete.".into())),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn logs_info(app: tauri::State<'_, App>) -> Result<pack_core::proto::LogsInfo, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match client::request(&dirs, &Request::LogsInfo, Duration::from_secs(3)) {
+            Ok(reply) if reply.ok => reply
+                .detail
+                .and_then(|d| serde_json::from_value(d).ok())
+                .unwrap_or_else(|| {
+                    pack_core::paths::logs_info(
+                        &dirs,
+                        app_log_runtime(),
+                        pack_core::proto::LogPathSource::ConfiguredFallback,
+                    )
+                }),
+            _ => pack_core::paths::logs_info(
+                &dirs,
+                app_log_runtime(),
+                pack_core::proto::LogPathSource::ConfiguredFallback,
+            ),
+        }
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+fn app_log_runtime() -> pack_core::proto::RuntimeKind {
+    if portal::in_flatpak() {
+        pack_core::proto::RuntimeKind::Flatpak
+    } else {
+        pack_core::proto::RuntimeKind::NativeDesktop
     }
 }
 
@@ -347,7 +532,7 @@ fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
         let review = app.kup_review.lock().unwrap();
         (review.0 == revision).then(|| review.1.clone()).flatten()
     };
-    let review_again = "KDE settings changed. Review the current provider before switching.";
+    let review_again = "KDE push settings changed. Review the current provider before switching.";
     let result = (|| -> Result<(), String> {
         let kup = Kup::session().map_err(|e| e.to_string())?;
         let url = local_url();
@@ -366,7 +551,7 @@ fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
                     break;
                 }
                 if std::time::Instant::now() >= deadline {
-                    return Err("Pack’s local provider did not start. Check its status before switching KDE.".into());
+                    return Err("Pack’s local push server did not start in time. Wait for it to be ready and try again.".into());
                 }
             }
         }
@@ -403,6 +588,9 @@ fn background_status(app: tauri::State<App>) -> Background {
     if !b.asked && app.dirs.background_flag().exists() {
         b.asked = true;
     }
+    if b.last_answered.is_none() {
+        b.last_answered = load_background_history(&app.dirs.background_result());
+    }
     b
 }
 
@@ -419,10 +607,14 @@ fn window() {
         std::process::exit(1)
     });
     let first_run = !dirs.background_flag().exists();
+    let last_answered = load_background_history(&dirs.background_result());
     tauri::Builder::default()
         .manage(App {
             dirs,
-            background: Mutex::new(Background::default()),
+            background: Mutex::new(Background {
+                last_answered,
+                ..Background::default()
+            }),
             kup_review: Mutex::new((0, None)),
         })
         .setup(move |tauri_app| {
@@ -461,6 +653,7 @@ fn window() {
             set_barkup,
             barkup_pair_create,
             check_route,
+            logs_info,
             tuns_ssh_key,
             phone_login
         ])

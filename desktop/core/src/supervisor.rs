@@ -104,6 +104,45 @@ fn listening(port: u16) -> bool {
     .is_ok()
 }
 
+/// Check that the configured port belongs to this supervised child, not another process sharing
+/// the host network namespace. Probe between ownership checks to guard against a restart race.
+fn sidecar_responding(sidecar: &Sidecar, port: u16, probe: impl FnOnce(u16) -> bool) -> bool {
+    let Some(pid) = sidecar.snapshot().0 else {
+        return false;
+    };
+    owns_listener(pid, port)
+        && probe(port)
+        && owns_listener(pid, port)
+        && sidecar.snapshot().0 == Some(pid)
+}
+
+fn owns_listener(pid: u32, port: u16) -> bool {
+    let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
+        return false;
+    };
+    let address = format!(
+        "{:08X}:{port:04X}",
+        u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
+    );
+    let inode = tcp.lines().skip(1).find_map(|line| {
+        let mut fields = line.split_whitespace().skip(1);
+        let local = fields.next()?;
+        let state = fields.nth(1)?;
+        if local == address && state == "0A" {
+            fields.nth(5)
+        } else {
+            None
+        }
+    });
+    let Some(inode) = inode else { return false };
+    let socket = std::path::PathBuf::from(format!("socket:[{inode}]"));
+    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|mut files| {
+        files.any(|file| {
+            file.is_ok_and(|file| fs::read_link(file.path()).is_ok_and(|target| target == socket))
+        })
+    })
+}
+
 /// CollieSocket's loopback readiness probe: 200 only when its push loop is alive.
 fn ready(port: u16) -> bool {
     let Ok(mut s) = TcpStream::connect_timeout(
@@ -267,11 +306,14 @@ struct Services {
     colliesocket: Sidecar,
     relay_env: Vec<(String, String)>,
     remote: Option<RemoteRun>,
+    saved_route: Option<PublicConfig>,
+    route_revision: u64,
+    route_error: Option<String>,
+    supervisor_instance: String,
 }
 
 struct RemoteRun {
     route: Route,
-    endpoint_policy: EndpointPolicy,
     provider: Sidecar,
     tunnel: Option<Sidecar>,
 }
@@ -293,17 +335,17 @@ fn start_remote(
     settings: &Settings,
     config: PublicConfig,
 ) -> Result<RemoteRun, String> {
-    let PublicConfig {
-        route,
-        endpoint_policy,
-    } = config;
+    let PublicConfig { route, .. } = config;
     let files = dirs.remote();
     let token = files
         .provider_token_value()
-        .ok_or("the public provider has no token")?;
+        .ok_or("The public push server has no subscriber password yet. Save the route again.")?;
     if let Route::Tuns { .. } = route {
         if !files.ssh_key().is_file() {
-            return Err("Pack's SSH key for tuns.sh is missing".into());
+            return Err(
+                "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again."
+                    .into(),
+            );
         }
     }
     let tunnel = remote::tunnel_command(
@@ -348,7 +390,6 @@ fn start_remote(
     });
     Ok(RemoteRun {
         route,
-        endpoint_policy,
         provider,
         tunnel,
     })
@@ -706,29 +747,56 @@ impl Supervisor {
         let enrolled = has_enrollment(&self.dirs, devices_verified.then_some(&devices));
         let relay_enabled = !self.dirs.relay_paused().exists();
         let local_provider_enabled = self.whistle.wanted();
-        let mut colliesocket = services
-            .colliesocket
-            .status(services.colliesocket.wanted() && ready(self.settings.ready_port));
+        let mut colliesocket = services.colliesocket.status(
+            services.colliesocket.wanted()
+                && sidecar_responding(&services.colliesocket, self.settings.ready_port, ready),
+        );
         if relay_enabled && !enrolled && colliesocket.state == "stopped" {
             colliesocket.state = "not-enrolled".into();
         }
-        let remote = services.remote.as_ref().map(|r| RemoteStatus {
-            public_url: r.route.public_url(),
-            tls_ends: r.route.tls_ends().into(),
-            route: r.route.clone(),
-            endpoint_policy: r.endpoint_policy,
-            provider: r
-                .provider
-                .status(listening(self.settings.public_whistle_port)),
-            tunnel: r.tunnel.as_ref().map(|t| t.status(true)),
+        let remote = services.saved_route.as_ref().map(|saved| {
+            let active = services.remote.as_ref().filter(|r| r.route == saved.route);
+            let stopped = || crate::proto::SidecarStatus {
+                state: "stopped".into(),
+                pid: None,
+                restarts: 0,
+                last_exit: services.route_error.clone(),
+                responding: false,
+            };
+            RemoteStatus {
+                public_url: saved.route.public_url(),
+                tls_ends: saved.route.tls_ends().into(),
+                route: saved.route.clone(),
+                endpoint_policy: saved.endpoint_policy,
+                provider: active
+                    .map(|r| {
+                        r.provider.status(sidecar_responding(
+                            &r.provider,
+                            self.settings.public_whistle_port,
+                            listening,
+                        ))
+                    })
+                    .unwrap_or_else(stopped),
+                tunnel: active
+                    .and_then(|r| r.tunnel.as_ref().map(|t| t.status(true)))
+                    .or_else(|| {
+                        matches!(saved.route, Route::Tuns { .. } | Route::Cloudflare { .. })
+                            .then(stopped)
+                    }),
+                route_revision: services.route_revision,
+                supervisor_instance: services.supervisor_instance.clone(),
+                active: active.is_some(),
+                start_error: services.route_error.clone(),
+            }
         });
         Status {
             supervisor_pid: std::process::id(),
             pairing_host_label: pairing::default_host_label(),
             whistle_url: whistle_url(self.settings.whistle_port),
-            whistle: self
-                .whistle
-                .status(local_provider_enabled && listening(self.settings.whistle_port)),
+            whistle: self.whistle.status(
+                local_provider_enabled
+                    && sidecar_responding(&self.whistle, self.settings.whistle_port, listening),
+            ),
             colliesocket,
             enrolled,
             relay_enabled,
@@ -749,6 +817,42 @@ impl Supervisor {
         }
     }
 
+    fn clear_route(&self, expected_identity: Option<crate::proto::RouteIdentity>) -> Reply {
+        let _change = self.changes.lock().unwrap();
+        let mut services = self.services.lock().unwrap();
+        if let Some(expected) = expected_identity {
+            let current = services
+                .saved_route
+                .as_ref()
+                .map(|_| crate::proto::RouteIdentity {
+                    supervisor_pid: std::process::id(),
+                    route_revision: services.route_revision,
+                    supervisor_instance: services.supervisor_instance.clone(),
+                });
+            if current.as_ref() != Some(&expected) {
+                return Reply::err("The saved public route changed after confirmation. Refresh status and confirm the current route.");
+            }
+        }
+        if let Err(e) = self.dirs.remote().clear() {
+            let effective = self.dirs.remote().load();
+            if effective != services.saved_route {
+                services.route_revision = services.route_revision.wrapping_add(1);
+                services.saved_route = effective.clone();
+                services.route_error = Some("Route files changed but cleanup did not finish. Review settings and try again.".into());
+                services.remote = None;
+                self.update_relay_policy(&mut services, effective.as_ref());
+            }
+            return Reply::err(e);
+        }
+        services.route_revision = services.route_revision.wrapping_add(1);
+        services.saved_route = None;
+        services.route_error = None;
+        services.remote = None;
+        self.update_relay_policy(&mut services, None);
+        drop(services);
+        self.status_reply()
+    }
+
     fn update_relay_policy(&self, services: &mut Services, config: Option<&PublicConfig>) {
         let env = relay_env(config);
         if services.relay_env != env {
@@ -762,6 +866,19 @@ impl Supervisor {
     fn handle(&self, req: Request) -> Reply {
         match req {
             Request::Status => self.status_reply(),
+            Request::LogsInfo => {
+                let runtime_kind = runtime_kind();
+                let info = crate::paths::logs_info(
+                    &self.dirs,
+                    runtime_kind,
+                    crate::proto::LogPathSource::Supervisor,
+                );
+                Reply {
+                    ok: true,
+                    detail: serde_json::to_value(info).ok(),
+                    ..Default::default()
+                }
+            }
             Request::PhoneLink => match phone_link::configured_phone_link(
                 &self.bins.colliesocket,
                 &self.dirs.colliesocket_config(),
@@ -800,7 +917,7 @@ impl Supervisor {
                         }
                     }
                 };
-                let origin = services.remote.as_ref().and_then(|r| {
+                let origin = services.saved_route.as_ref().and_then(|r| {
                     pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url()))
                 });
                 let result = pairing::create(
@@ -995,11 +1112,19 @@ impl Supervisor {
                 let mut services = self.services.lock().unwrap();
                 let files = self.dirs.remote();
                 if matches!(route, Route::Tuns { .. }) && !files.ssh_key().is_file() {
-                    return Reply::err("Pack's SSH key for tuns.sh is missing");
+                    return Reply::err(
+                        "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again.",
+                    );
                 }
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
                     return Reply::err(e);
                 }
+                services.route_revision = services.route_revision.wrapping_add(1);
+                services.saved_route = Some(PublicConfig {
+                    route: route.clone(),
+                    endpoint_policy,
+                });
+                services.route_error = None;
                 // Stop the old tunnel before the new one takes the port.
                 services.remote = None;
                 let config = PublicConfig {
@@ -1009,21 +1134,18 @@ impl Supervisor {
                 self.update_relay_policy(&mut services, Some(&config));
                 match start_remote(&self.dirs, &self.bins, &self.settings, config) {
                     Ok(r) => services.remote = Some(r),
-                    Err(e) => return Reply::err(e),
+                    Err(e) => {
+                        services.route_error = Some(e.clone());
+                        drop(services);
+                        return Reply::err(e);
+                    }
                 }
                 drop(services);
                 self.status_reply()
             }
-            Request::ClearRoute => {
-                let _change = self.changes.lock().unwrap();
-                let mut services = self.services.lock().unwrap();
-                if let Err(e) = self.dirs.remote().clear() {
-                    return Reply::err(e);
-                }
-                services.remote = None;
-                self.update_relay_policy(&mut services, None);
-                drop(services);
-                self.status_reply()
+            Request::ClearRoute => self.clear_route(None),
+            Request::ClearRouteIf { expected_identity } => {
+                self.clear_route(Some(expected_identity))
             }
             Request::SetRelay { enabled } => {
                 let _change = self.changes.lock().unwrap();
@@ -1037,7 +1159,7 @@ impl Supervisor {
                     fs::write(path, b"")
                 };
                 if let Err(e) = saved {
-                    return Reply::err(format!("cannot save relay preference: {e}"));
+                    return Reply::err(format!("Could not save the relay pause setting: {e}"));
                 }
                 let services = self.services.lock().unwrap();
                 let (devices, verified) = self.devices(&services.relay_env);
@@ -1059,11 +1181,13 @@ impl Supervisor {
             }
             Request::SetBarkup { enabled } => {
                 let Some(barkup) = &self.barkup else {
-                    return Reply::err("Barkup is available in Pack desktop");
+                    return Reply::err("Collie Barkup is available only in the Pack desktop app.");
                 };
                 let _change = self.changes.lock().unwrap();
                 if self.stop.load(Ordering::SeqCst) {
-                    return Reply::err("background services are stopping");
+                    return Reply::err(
+                        "Background services are stopping. Wait a moment and try again.",
+                    );
                 }
                 match barkup.set_enabled(enabled) {
                     Ok(()) => self.status_reply(),
@@ -1077,19 +1201,41 @@ impl Supervisor {
                     ..Default::default()
                 },
                 Some(Err(error)) => Reply::err(error),
-                None => Reply::err("Barkup is available in Pack desktop"),
+                None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
             },
             Request::CheckRoute => {
-                let url = match self.services.lock().unwrap().remote.as_ref() {
-                    Some(r) => r.route.public_url(),
-                    None => return Reply::err("no public route is set"),
+                let (url, identity) = match {
+                    let s = self.services.lock().unwrap();
+                    s.saved_route.as_ref().map(|r| {
+                        (
+                            r.route.public_url(),
+                            crate::proto::RouteIdentity {
+                                supervisor_pid: std::process::id(),
+                                route_revision: s.route_revision,
+                                supervisor_instance: s.supervisor_instance.clone(),
+                            },
+                        )
+                    })
+                } {
+                    Some((url, identity)) => (url, identity),
+                    None => return Reply::err("No public push server route is configured."),
                 };
                 match remote::check(&self.bins.curl, &url, Duration::from_secs(15)) {
-                    Ok(c) => Reply {
-                        ok: true,
-                        detail: serde_json::to_value(c).ok(),
-                        ..Default::default()
-                    },
+                    Ok(mut c) => {
+                        let s = self.services.lock().unwrap();
+                        let now_current = s.route_revision == identity.route_revision
+                            && s.supervisor_instance == identity.supervisor_instance
+                            && s.saved_route
+                                .as_ref()
+                                .is_some_and(|r| r.route.public_url() == url);
+                        c.route_identity = Some(identity);
+                        c.superseded = !now_current;
+                        Reply {
+                            ok: true,
+                            detail: serde_json::to_value(c).ok(),
+                            ..Default::default()
+                        }
+                    }
                     Err(e) => Reply::err(e),
                 }
             }
@@ -1311,6 +1457,7 @@ fn run_impl(
         fs::read_to_string(dirs.local_provider_preference()).is_ok_and(|s| s.trim() == "on"),
     );
     let public = dirs.remote().load();
+    let saved_route = public.clone();
     let env = relay_env(public.as_ref());
     let devices = enrollment::status(&bins.colliesocket, &cfg, &env);
     let colliesocket = relay(
@@ -1319,15 +1466,18 @@ fn run_impl(
         &env,
         !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
     );
+    let mut route_error = None;
     let remote = public.and_then(
         |config| match start_remote(&dirs, &bins, &settings, config) {
             Ok(r) => Some(r),
             Err(e) => {
                 log(&dirs, &format!("public route not started: {e}"));
+                route_error = Some(e);
                 None
             }
         },
     );
+    let route_revision = if saved_route.is_some() { 1 } else { 0 };
     let barkup = desktop_integration.then(|| {
         let service = Barkup::new(&dirs, &bins);
         if service.enabled() {
@@ -1347,6 +1497,10 @@ fn run_impl(
             colliesocket,
             relay_env: env,
             remote,
+            saved_route,
+            route_revision,
+            route_error,
+            supervisor_instance: supervisor_instance(),
         }),
         changes: Mutex::new(()),
         devices: Mutex::new(Some(DeviceSnapshot {
@@ -1442,9 +1596,66 @@ fn log(dirs: &Dirs, msg: &str) {
     }
 }
 
+fn supervisor_instance() -> String {
+    let pid = std::process::id();
+    let started = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{pid}-{started}")
+}
+
+#[cfg(feature = "desktop")]
+fn runtime_kind() -> crate::proto::RuntimeKind {
+    if crate::portal::in_flatpak() {
+        crate::proto::RuntimeKind::Flatpak
+    } else {
+        crate::proto::RuntimeKind::NativeDesktop
+    }
+}
+#[cfg(not(feature = "desktop"))]
+fn runtime_kind() -> crate::proto::RuntimeKind {
+    crate::proto::RuntimeKind::Headless
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn port_conflict_does_not_mark_a_non_listening_child_ready() {
+        let unrelated = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = unrelated.local_addr().unwrap().port();
+        let dir = tempfile::tempdir().unwrap();
+        let service = Sidecar::new(
+            Spec {
+                program: "/bin/sleep".into(),
+                args: vec!["30".into()],
+                envs: vec![],
+                clear_env: false,
+                log: dir.path().join("sleep.log"),
+                backoff: Duration::from_millis(50),
+                max_backoff: Duration::from_millis(100),
+            },
+            true,
+        );
+        let started = Instant::now();
+        while service.snapshot().0.is_none() && started.elapsed() < Duration::from_secs(2) {
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            listening(port),
+            "the unrelated process owns the configured port"
+        );
+        let status = service.status(sidecar_responding(&service, port, listening));
+        assert!(status.pid.is_some(), "the supervised child is running");
+        assert!(
+            !status.responding,
+            "a conflicting listener is not the child"
+        );
+        service.stop();
+    }
 
     #[test]
     fn older_configs_get_the_key_file_once_and_user_keys_are_left_alone() {

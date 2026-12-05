@@ -143,6 +143,11 @@ the acceptance below.
 Pack shows KDE's current provider and can switch it to local Whistle in one
 explicit action with a saved restore point. It ships no D-Bus distributor of its own. A contentless
 "new Signal activity" notice is optional and off by default. Flatpak comes first.
+Overview separates phone notifications, KDE notifications, encrypted backups and
+background services. A verified unpaired user can follow a transient four-step
+phone setup through provider choice, ntfy, pairing and the Collie IM push test;
+saved route state and verified device status determine the entry point. Provider
+readiness does not establish phone delivery.
 
 The [desktop guide](../desktop/README.md) owns lifecycle, local provider,
 KUnifiedPush setup, pairing, packaging and test instructions. The separate

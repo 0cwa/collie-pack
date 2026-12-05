@@ -4,7 +4,7 @@ A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.co
 
 ## Overview
 
-Follow the path from Signal through CollieSocket and a push server to the phone. The service cards show relay and Whistle status separately. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
+Follow the path from Signal through CollieSocket and a push server to the phone. Overview groups **Phone notifications**, **KDE notifications**, **Encrypted backups**, and **Background services**. A verified unpaired install offers **Set up a phone**; existing devices remain available directly under **Devices**. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
 
 ## Headless CLI and web UI
 
@@ -18,6 +18,7 @@ Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI 
 
 ```sh
 collie-pack-headless status --json
+collie-pack-headless logs-path
 collie-pack-headless link-qr
 collie-pack-headless devices
 collie-pack-headless pair start --host-label "Home Pack" --ttl 300
@@ -46,7 +47,7 @@ when the receiver ID identifies a single enrollment for revocation.
 
 `route set` accepts `tuns`, `cloudflare`, `funnel`, and `url`. Pass a Cloudflare token through `--token-stdin` or `COLLIE_PACK_CLOUDFLARE_TOKEN`, not an argument. Endpoint checks show whether enrollment mode and origin are verified and whether an active endpoint differs from the configured public origin.
 
-Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Enter web session token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. The browser transport hides desktop controls while shared hosting, public access and device pairing use the same supervisor.
+Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1:18090`. It prints the loopback URL and a one-session bearer token; keep the token private. Select **Sign in with token** to sign in. The page stores it in the current tab's session storage. Select **Start background services** in Overview if the supervisor is stopped. The API requires that token for every command. The browser transport hides desktop controls while shared hosting, public access and device pairing use the same supervisor.
 
 The built-in HTTP server listens only on loopback. Use `--listen` to change the local port or bind to IPv6 loopback, for example `--listen '[::1]:18090'`. For remote access, use a trusted TLS reverse proxy on the same machine or a secure tunnel to the loopback address. The session token is still required. Remove `--allow-non-loopback` from older commands and point `--listen` at loopback.
 
@@ -63,15 +64,18 @@ Optional. Saving a route turns on token-guarded Collie Whistle at `127.0.0.1:180
 
 In Cloudflare Zero Trust, create a tunnel and select `cloudflared`. Paste the **Tunnel Token** so Pack can run the connector. Under **Published Application Routes**, point a Cloudflare-managed hostname to `http://127.0.0.1:18081` and enter that **Public Hostname** in Pack. Quick tunnel URLs change on restart and break push for paired phones.
 
-Pack retries its own tunnels at the same hostname. **Check from outside** probes health and verifies that an anonymous subscription receives HTTP 403. Set ntfy to the server URL and add the displayed subscriber credentials under Manage users. The username is `collie`. The password and HTTPS termination point appear alongside the route. [pico+](https://pico.sh/plus), [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/), [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel).
+Pack retries its own tunnels at the same hostname. **Check public URL** observes the health response and the anonymous subscription response. A result is bound to the saved route revision; it does not prove Whistle identity, subscriber login, or phone delivery. Use **Test my push** in Collie IM for phone delivery. Set ntfy to the server URL and add the displayed subscriber credentials under Manage users. The username is `collie`. The password and HTTPS termination point appear alongside the route. [pico+](https://pico.sh/plus), [Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/concepts/), [Tailscale Funnel](https://tailscale.com/docs/reference/tailscale-cli/funnel).
+
+Use **Find Pack logs** in the app, or run `collie-pack-headless logs-path` on the Pack host, to get the fixed service log locations. The command reports the expected location from its own configuration when the supervisor is stopped. Log contents are not exposed by the app or web API.
 
 By default, the relay permits only that HTTPS origin and requires an `up=1` query parameter, including for later Signal endpoint updates. **Allow external push providers** in route settings opts back into the relay's configured endpoint policy. Turning off the public server returns the relay to that policy, stops Whistle on port 18081 and stops Pack's tunnel. The Cloudflare token is removed. The subscriber password and SSH key stay for reuse. Manage external tunnels and proxies in the service that runs them.
 
 ## Devices
 
-1. Install ntfy, select it as the UnifiedPush distributor and configure the server and any subscriber credentials first. Use Pack's public URL if enabled, or another reachable HTTPS provider allowed by relay policy.
-2. Connect the computer and phone to the same trusted private network. In **Devices**, select **Pair phone**. Scan the QR in Collie IM under **Settings → Notifications → Configure UnifiedPush**, then tap **Pair**. Pack shows the paired phone in **Authorized devices**.
-3. If Collie IM can’t reach Pack, move both devices to the same trusted network and try a new QR, or use **Share pairing request** in Collie IM and **Paste pairing request** while the Pack QR is active. The QR expires in five minutes. For air-gapped recovery, use the [headless CLI](#headless-cli-and-web-ui).
+1. In the guided **Set up a phone** flow, choose a reachable HTTPS provider. Pack hosting is optional; external providers are available only when allowed by relay policy.
+2. Configure ntfy for the exact server URL. For Pack hosting, use **Manage users** and the displayed subscriber credentials. Then choose ntfy as the UnifiedPush distributor in Collie IM.
+3. Connect the computer and phone to the same trusted private network. In **Devices**, select **Pair phone**, or use **Pair Collie IM** in guided setup. Scan the QR in Collie IM under **Settings → Notifications → Configure UnifiedPush → Notification relay**, then tap **Pair**. Pack shows the paired phone in **Authorized devices**.
+4. In Collie IM, open UnifiedPush settings and select **Test my push**. Pack reports observed service and pairing status separately; it cannot confirm delivery to the phone. If Collie IM can’t reach Pack, move both devices to the same trusted network and try a new QR, or use **Share pairing request** in Collie IM and **Paste pairing request** while the Pack QR is active. The QR expires in five minutes. For air-gapped recovery, use the [headless CLI](#headless-cli-and-web-ui).
 
 CollieSocket encrypts the wake. Whistle or ntfy and the phone’s distributor pass ciphertext to Collie IM, which decrypts the wake and fetches actual messages separately from Signal. The push provider can see IP addresses, timing and topics. Legacy unkeyed MollySocket sends plaintext wakes and lacks authenticated endpoint updates. Set up Signal WebSocket fallback in Collie IM. Multi-provider push failover is planned for Collie Fetch. If delivery stops, check that the relay is running, ntfy is connected and its configured server is reachable, then use Collie IM's push test. A missing confirmation cannot identify the failed hop.
 

@@ -1,0 +1,23 @@
+FROM docker.io/library/rust:1.90-alpine AS build
+ARG BARKUP_REPO=https://github.com/0cwa/collie-barkup.git
+ARG BARKUP_COMMIT=c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2
+RUN apk add --no-cache git musl-dev
+WORKDIR /src
+RUN git init . && git remote add origin "${BARKUP_REPO}" \
+    && git fetch --depth=1 origin "${BARKUP_COMMIT}" \
+    && git checkout --detach FETCH_HEAD \
+    && test "$(git rev-parse HEAD)" = "${BARKUP_COMMIT}"
+RUN cargo build --release --locked \
+    && mkdir -m 700 -p /out/data && chown 65532:65532 /out/data \
+    && cp target/release/collie-barkup /out/collie-barkup
+
+FROM scratch
+COPY --from=build /out/collie-barkup /collie-barkup
+COPY --from=build --chown=65532:65532 /out/data /data
+VOLUME ["/data"]
+ENV BARKUP_DATA=/data BARKUP_BIND=0.0.0.0:8082
+USER 65532:65532
+EXPOSE 8082
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 CMD ["/collie-barkup", "healthcheck"]
+ENTRYPOINT ["/collie-barkup"]
+CMD ["serve"]

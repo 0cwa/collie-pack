@@ -1,0 +1,19 @@
+[Unit]
+Description=Collie Pack Cloudflare Tunnel exposure
+Wants=network-online.target collie-pack-whistle.service
+After=network-online.target collie-pack-whistle.service
+Conflicts=collie-pack-caddy.service collie-pack-tuns.service collie-pack-tailscale.service
+
+[Container]
+ContainerName=collie-pack-exposure
+Image=docker.io/cloudflare/cloudflared:2026.10.7
+Network=collie-pack.network
+EnvironmentFile=%h/.config/collie-pack/cloudflare.env
+Exec=tunnel --no-autoupdate run
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

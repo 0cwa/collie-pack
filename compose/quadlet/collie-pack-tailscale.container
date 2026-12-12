@@ -1,0 +1,24 @@
+[Unit]
+Description=Collie Pack Tailscale Funnel exposure
+Wants=network-online.target collie-pack-whistle.service
+After=network-online.target collie-pack-whistle.service
+Conflicts=collie-pack-cloudflare.service collie-pack-caddy.service collie-pack-tuns.service
+
+[Container]
+ContainerName=collie-pack-exposure
+Image=docker.io/tailscale/tailscale:v1.92.3
+Network=collie-pack.network
+Environment=TS_AUTH_ONCE=true
+Environment=TS_STATE_DIR=/var/lib/tailscale
+Environment=TS_USERSPACE=true
+Environment=TS_SERVE_CONFIG=/config/serve.json
+EnvironmentFile=%h/.config/collie-pack/tailscale.env
+Volume=%h/.local/share/collie-pack/tailscale:/var/lib/tailscale:Z
+Volume=%h/.config/collie-pack/tailscale:/config:ro,Z
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

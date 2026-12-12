@@ -1,0 +1,95 @@
+name: compose
+
+on:
+  push:
+    branches: [main]
+    paths: ['compose/**', '.github/workflows/compose.yml']
+  pull_request:
+    paths: ['compose/**', '.github/workflows/compose.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: Build and push multi-arch images to GHCR
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Compose shell entrypoints
+        run: sh -n compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh
+      - name: Validate Compose profiles, overrides, and Quadlet units
+        run: python3 compose/test-config.py docker compose
+      - name: Smoke-build lightweight helper images
+        working-directory: compose
+        run: |
+          docker build -f Containerfile.caddy -t localhost/collie-pack-caddy:2.10 .
+          docker build -f Containerfile.tuns -t localhost/collie-pack-tuns:1 .
+
+  publish-images:
+    needs: validate
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.push_images == true)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: colliesocket
+            file: Containerfile.colliesocket
+            tag: f8db2525d9ea
+          - name: whistle
+            file: Containerfile.whistle
+            tag: 04eef194746a
+          - name: barkup
+            file: Containerfile.barkup
+            tag: c962bb08f352
+          - name: caddy
+            file: Containerfile.caddy
+            tag: "2.10"
+          - name: tuns
+            file: Containerfile.tuns
+            tag: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Lowercase GHCR owner
+        id: meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          printf 'owner=%s\n' "$owner" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: compose
+          file: compose/${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/collie-pack-${{ matrix.name }}:latest
+          cache-from: type=gha,scope=compose-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=compose-${{ matrix.name }}

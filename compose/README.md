@@ -1,12 +1,12 @@
 # Collie Pack with rootless Compose
 
-This Compose route runs CollieSocket on AMD64 or ARM64 Linux, including Raspberry Pi OS, Debian and Fedora IoT. It needs Podman with a Compose provider (or Docker Compose), Git, and the Rust build images. The relay connects outbound to Signal; it publishes no host ports. Its SQLite database and VAPID key live together in the Compose-managed `colliesocket-data` volume.
+This Compose route runs CollieSocket on AMD64 or ARM64 Linux, including Raspberry Pi OS, Debian and Fedora IoT. It needs Podman with a Compose provider (or Docker Compose), or Podman Quadlet for native systemd units. The relay connects outbound to Signal; it publishes no host ports. Its SQLite database and VAPID key live together in the Compose-managed `colliesocket-data` volume.
 
-The optional Collie Whistle image is built as a `scratch` image from the pinned private source. It binds only to the Compose network as `whistle:8080`; a tiny static entrypoint exits before Whistle starts if `WHISTLE_TOKEN` is empty. It is started only with a provider or exposure profile. Set `PUSH_ORIGIN` to the phone's public HTTPS origin; the default relay policy permits only that origin and requires `up=1`, matching the desktop and hosted routes. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only when you intentionally want CollieSocket to use other provider origins.
+The optional Collie Whistle image is built as a `scratch` image from the pinned public `collie-whistle` commit. It binds only to the Compose network as `whistle:8080`; a tiny static entrypoint exits before Whistle starts if `WHISTLE_TOKEN` is empty. It is started only with a provider or exposure profile. Set `PUSH_ORIGIN` to the phone's public HTTPS origin; the default relay policy permits only that origin and requires `up=1`, matching the desktop and hosted routes. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only when you intentionally want CollieSocket to use other provider origins.
 
-## Prepare the images
+## Prepare the environment and images
 
-Copy the example environment file and protect it. Set `PUSH_ORIGIN` to the HTTPS origin the phone will use. If you are using an existing provider such as ntfy.sh, leave the Whistle token empty and skip the Whistle build.
+Copy the example environment file and protect it. Set `PUSH_ORIGIN` to the HTTPS origin the phone will use. If you are using an existing provider such as ntfy.sh, leave `WHISTLE_TOKEN` empty and skip the Whistle profile.
 
 ```sh
 cd compose
@@ -15,33 +15,27 @@ install -m 600 .env.example .env
 
 Replace `podman compose` with `docker compose` for rootless Docker. The images initialize service-owned directories in named volumes on first use.
 
-To use Whistle, extract the exact private source commit into the ignored `whistle-source` build context. This reads the local repository and does not change its checkout:
+The three Rust sidecar Containerfiles (`Containerfile.colliesocket`, `Containerfile.whistle`, and `Containerfile.barkup`) fetch their pinned public source commits directly—no manual local repository archive is required.
 
-```sh
-(
-  set -eu
-  pin=04eef194746aaacc36e98807fe85e7497cf56f54
-  mkdir -m 700 whistle-source
-  git -C /path/to/collie-whistle archive "$pin" -o "$PWD/whistle-source/source.tar"
-  tar -xf whistle-source/source.tar -C whistle-source
-  rm whistle-source/source.tar
-  printf '%s\n' "$pin" > whistle-source/.collie-pack-source-commit
-)
-```
-
-Create a long random `WHISTLE_TOKEN` in `.env` and keep `.env` mode 0600. Do not put the token in a URL or enrollment. Build the base relay with:
+Build the base relay locally with:
 
 ```sh
 podman compose -f compose.yml --env-file .env build colliesocket
 ```
 
-For Whistle, use a Compose implementation with named additional build contexts (Docker Compose 2.17 or newer, or a compatible Podman Compose provider):
+To include Whistle, set a long random `WHISTLE_TOKEN` in `.env` (keep `.env` mode 0600, and do not put the token in a URL or enrollment) and build it with:
 
 ```sh
 podman compose -f compose.yml --env-file .env --profile provider build whistle
 ```
 
-The `Containerfile.whistle` build checks the requested pin and compiles the source context for the selected host architecture. The runtime image is `scratch`, runs as UID 65532, and contains the server binary and its token guard.
+The `Containerfile.whistle` build verifies the pinned commit and compiles `collie-whistle` for the host architecture. The runtime image is `scratch`, runs as UID 65532, and contains the server binary and its token guard.
+
+### Prebuilt images and custom overrides
+
+To pull prebuilt multi-arch (`amd64`/`arm64`) release images from GitHub Container Registry instead of compiling Rust locally (for example on a Raspberry Pi), set `IMAGE_REGISTRY=ghcr.io/0cwa` in `.env` and start without `--build`.
+
+All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose/compose.override.yml` file rather than editing `compose.yml`.
 
 ## Run CollieSocket
 
@@ -59,25 +53,17 @@ the volumes and relay identity.
 ## Optional Collie Barkup
 
 Set a long random `BARKUP_TOKEN` in the mode-0600 `.env` file. Barkup rejects
-missing or invalid tokens at startup. From `compose/`, archive the exact commit
-from a local [Collie Barkup checkout](https://github.com/0cwa/collie-barkup) and
-build the image with its upstream Containerfile:
+missing or invalid tokens at startup. `Containerfile.barkup` fetches the pinned
+[Collie Barkup](https://github.com/0cwa/collie-barkup) commit directly, or pulls
+the prebuilt image when `IMAGE_REGISTRY=ghcr.io/0cwa` is set:
 
 ```sh
-(
-  set -eu
-  pin=c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2
-  src=barkup-source-c962bb08f352
-  mkdir -m 700 "$src"
-  git -C /path/to/collie-barkup archive "$pin" -o "$PWD/$src/source.tar"
-  tar -xf "$src/source.tar" -C "$src"
-  rm "$src/source.tar"
-)
 podman compose -f compose.yml --env-file .env --profile barkup up -d --build
 podman compose -f compose.yml --env-file .env --profile barkup ps
 ```
 
-Local clients use `http://127.0.0.1:18082`. Barkup is on a separate network
+Local clients use `http://127.0.0.1:18082` by default (configurable via
+`BARKUP_BIND_HOST` and `BARKUP_PORT` in `.env`). Barkup is on a separate network
 from Whistle's public routes. Use a separate secure transport for remote access.
 For local testing, create a 10-minute, single-use pairing offer:
 
@@ -221,15 +207,24 @@ denied before sharing the hostname. [ntfy installation](https://docs.ntfy.sh/ins
 and the [UnifiedPush ACL example](https://docs.ntfy.sh/config/#example-unifiedpush)
 describe the ntfy commands.
 
-## Rootless boot with Quadlet
+## Rootless boot with Podman Quadlet
 
-The [Quadlet example](quadlet/collie-pack.container) starts the already-built CollieSocket container at user login. Copy it to `~/.config/containers/systemd/collie-pack.container`, edit the image tag if needed, ensure the bind mount exists and is owned for container UID 65532, then start the generated service:
+The modular [Quadlet units](quadlet/) run the same containers directly under rootless systemd without requiring a Compose provider. Copy only the units you want into `~/.config/containers/systemd/`:
+
+- **Outbound relay only:** `collie-pack.container`
+- **Optional internal Whistle:** `collie-pack.network` and `collie-pack-whistle.container`
+- **Optional public exposure (pick at most one, with Whistle):** `collie-pack-cloudflare.container`, `collie-pack-caddy.container`, `collie-pack-tuns.container`, or `collie-pack-tailscale.container`
+- **Optional loopback Barkup (separate from the Whistle network):** `collie-pack-barkup.container`
+
+Each Quadlet unit reads its own mode-0600 env file under `~/.config/collie-pack/` so tokens stay isolated per service (`compose.env` for the relay, `whistle.env`, `barkup.env`, `cloudflare.env`, `caddy.env`, `tuns.env`, or `tailscale.env`). Exposure units declare `Conflicts=` against each other so systemd keeps at most one exposure active. If you pull prebuilt GHCR images instead of building locally, replace `localhost/` with `ghcr.io/0cwa/` and remove `Pull=never` in the copied `.container` files.
+
+For the outbound-only relay:
 
 ```sh
 mkdir -p ~/.config/containers/systemd ~/.config/collie-pack ~/.local/share/collie-pack/colliesocket
 chmod 700 ~/.local/share/collie-pack/colliesocket
 podman unshare chown 65532:65532 ~/.local/share/collie-pack/colliesocket
-cp compose/quadlet/collie-pack.container ~/.config/containers/systemd/collie-pack.container
+cp compose/quadlet/collie-pack.container ~/.config/containers/systemd/
 (
   umask 077
   cat > ~/.config/collie-pack/compose.env <<'ENV'
@@ -241,8 +236,17 @@ systemctl --user daemon-reload
 systemctl --user start collie-pack.service
 ```
 
-Quadlet generates the boot dependency from the sample’s `[Install]` section.
-For boot without an interactive login, enable user lingering through the machine's normal administrator process. This Quadlet starts the outbound-only relay only; use rootless Compose when enabling Whistle or a tunnel profile.
+When enabling optional units, create their mode-0600 env file and state directory before starting:
+
+- **Barkup:** `~/.config/collie-pack/barkup.env` (`BARKUP_TOKEN=...`) and `~/.local/share/collie-pack/barkup` (mode 0700, `podman unshare chown 65532:65532`).
+- **Whistle:** `~/.config/collie-pack/whistle.env` (`WHISTLE_TOKEN=...`).
+- **Caddy:** `~/.config/collie-pack/caddy.env` (`PUSH_HOSTNAME=...`), `~/.config/collie-pack/Caddyfile`, and `~/.local/share/collie-pack/caddy` (mode 0700, `podman unshare chown 10001:10001`).
+- **tuns.sh:** `~/.config/collie-pack/tuns.env` (`TUNS_NAME=...`), `~/.config/collie-pack/tuns_known_hosts`, and `~/.config/collie-pack/secrets/tuns_ed25519` (mode 0600).
+- **Tailscale:** `~/.config/collie-pack/tailscale.env` (`TS_AUTHKEY=...`, `TS_HOSTNAME=...`), `~/.config/collie-pack/tailscale/serve.json`, and `~/.local/share/collie-pack/tailscale` (mode 0700).
+- **Cloudflare:** `~/.config/collie-pack/cloudflare.env` (`TUNNEL_TOKEN=...`).
+
+Quadlet generates the boot dependency from each unit's `[Install]` section.
+For boot without an interactive login, enable user lingering through the machine's normal administrator process.
 
 ## SELinux and storage
 

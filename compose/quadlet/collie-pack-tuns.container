@@ -1,0 +1,21 @@
+[Unit]
+Description=Collie Pack tuns.sh SSH tunnel exposure
+Wants=network-online.target collie-pack-whistle.service
+After=network-online.target collie-pack-whistle.service
+Conflicts=collie-pack-cloudflare.service collie-pack-caddy.service collie-pack-tailscale.service
+
+[Container]
+ContainerName=collie-pack-exposure
+Image=localhost/collie-pack-tuns:1
+Pull=never
+Network=collie-pack.network
+EnvironmentFile=%h/.config/collie-pack/tuns.env
+Volume=%h/.config/collie-pack/secrets/tuns_ed25519:/run/secrets/tuns_ed25519:ro,Z
+Volume=%h/.config/collie-pack/tuns_known_hosts:/run/tuns/known_hosts:ro,Z
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

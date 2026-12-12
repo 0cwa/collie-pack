@@ -1,0 +1,25 @@
+[Unit]
+Description=Collie Pack Caddy HTTPS exposure
+Wants=network-online.target collie-pack-whistle.service
+After=network-online.target collie-pack-whistle.service
+Conflicts=collie-pack-cloudflare.service collie-pack-tuns.service collie-pack-tailscale.service
+
+[Container]
+ContainerName=collie-pack-exposure
+Image=localhost/collie-pack-caddy:2.10
+Pull=never
+User=10001:10001
+Network=collie-pack.network
+EnvironmentFile=%h/.config/collie-pack/caddy.env
+PublishPort=80:8080
+PublishPort=443:8443
+PublishPort=443:8443/udp
+Volume=%h/.config/collie-pack/Caddyfile:/etc/caddy/Caddyfile:ro,Z
+Volume=%h/.local/share/collie-pack/caddy:/var/lib/caddy:Z
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

@@ -1,8 +1,9 @@
 FROM docker.io/library/rust:1.90-alpine AS build
-ARG COLLIESOCKET_COMMIT
+ARG COLLIESOCKET_REPO=https://github.com/0cwa/colliesocket.git
+ARG COLLIESOCKET_COMMIT=f8db2525d9ea25661efd4903037cc3f2ecdbe918
 RUN apk add --no-cache git musl-dev openssl-dev openssl-libs-static sqlite-dev sqlite-static
 WORKDIR /src
-RUN git init . && git remote add origin https://github.com/0cwa/colliesocket.git \
+RUN git init . && git remote add origin "${COLLIESOCKET_REPO}" \
     && git fetch --depth=1 origin "${COLLIESOCKET_COMMIT}" \
     && git checkout --detach FETCH_HEAD \
     && test "$(git rev-parse HEAD)" = "${COLLIESOCKET_COMMIT}"

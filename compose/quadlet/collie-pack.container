@@ -9,6 +9,11 @@ Image=localhost/collie-pack-colliesocket:f8db2525d9ea
 Pull=never
 EnvironmentFile=%h/.config/collie-pack/compose.env
 Volume=%h/.local/share/collie-pack/colliesocket:/var/lib/collie-pack/colliesocket:Z
+HealthCmd=curl --fail --silent http://127.0.0.1:18021/readyz
+HealthInterval=30s
+HealthTimeout=3s
+HealthRetries=3
+HealthStartPeriod=20s
 
 [Service]
 Restart=always

@@ -28,9 +28,9 @@ focus_from_top() {
   xdotool key --clearmodifiers ctrl+Home
   click 24 25
 }
-open_view() {
+open_view() { # open_view <nth view>: "Find Pack logs" in the header comes before the navigation links.
   focus_from_top
-  for _ in $(seq 1 "$1"); do xdotool key --clearmodifiers Tab; done
+  for _ in $(seq 0 "$1"); do xdotool key --clearmodifiers Tab; done
   xdotool key --clearmodifiers Return
   sleep 1
 }

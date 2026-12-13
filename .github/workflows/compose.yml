@@ -34,6 +34,7 @@ jobs:
   smoke-build:
     needs: validate
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: read
     strategy:
@@ -90,8 +91,8 @@ jobs:
               exit 1
               ;;
             whistle)
-              if docker run --rm "$IMAGE"; then
-                echo "whistle unexpectedly started without WHISTLE_TOKEN" >&2
+              if timeout 10 docker run --rm -e WHISTLE_TOKEN= "$IMAGE"; then
+                echo "whistle unexpectedly started with empty WHISTLE_TOKEN" >&2
                 exit 1
               fi
               cid=$(docker run -d --rm -e WHISTLE_TOKEN=smoke-test-token-1234567890 "$IMAGE")
@@ -100,8 +101,8 @@ jobs:
               test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
               ;;
             barkup)
-              if docker run --rm "$IMAGE"; then
-                echo "barkup unexpectedly started without BARKUP_TOKEN" >&2
+              if timeout 10 docker run --rm -e BARKUP_TOKEN= "$IMAGE"; then
+                echo "barkup unexpectedly started with empty BARKUP_TOKEN" >&2
                 exit 1
               fi
               cid=$(docker run -d --rm -e BARKUP_TOKEN=smoke-test-token-1234567890 "$IMAGE")

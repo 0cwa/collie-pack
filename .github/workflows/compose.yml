@@ -30,14 +30,103 @@ jobs:
         run: sh -n compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh
       - name: Validate Compose profiles, overrides, and Quadlet units
         run: python3 compose/test-config.py docker compose
-      - name: Smoke-build lightweight helper images
-        working-directory: compose
+
+  smoke-build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: colliesocket
+            file: Containerfile.colliesocket
+            tag: f8db2525d9ea
+          - name: whistle
+            file: Containerfile.whistle
+            tag: 04eef194746a
+          - name: barkup
+            file: Containerfile.barkup
+            tag: c962bb08f352
+          - name: caddy
+            file: Containerfile.caddy
+            tag: "2.10"
+          - name: tuns
+            file: Containerfile.tuns
+            tag: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: compose
+          file: compose/${{ matrix.file }}
+          load: true
+          push: false
+          tags: localhost/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+          cache-from: type=gha,scope=compose-amd64-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=compose-amd64-${{ matrix.name }}
+      - name: Runtime smoke test (${{ matrix.name }})
+        env:
+          IMAGE: localhost/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+          SERVICE: ${{ matrix.name }}
         run: |
-          docker build -f Containerfile.caddy -t localhost/collie-pack-caddy:2.10 .
-          docker build -f Containerfile.tuns -t localhost/collie-pack-tuns:1 .
+          set -eu
+          case "$SERVICE" in
+            colliesocket)
+              cid=$(docker run -d --rm -e PUSH_ORIGIN=https://push.example.org "$IMAGE")
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              for _ in $(seq 1 30); do
+                if docker exec "$cid" curl --fail --silent http://127.0.0.1:18021/readyz >/dev/null 2>&1; then
+                  docker exec "$cid" test -s /var/lib/collie-pack/colliesocket/vapid.key
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid"
+              exit 1
+              ;;
+            whistle)
+              if docker run --rm "$IMAGE"; then
+                echo "whistle unexpectedly started without WHISTLE_TOKEN" >&2
+                exit 1
+              fi
+              cid=$(docker run -d --rm -e WHISTLE_TOKEN=smoke-test-token-1234567890 "$IMAGE")
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              sleep 2
+              test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
+              ;;
+            barkup)
+              if docker run --rm "$IMAGE"; then
+                echo "barkup unexpectedly started without BARKUP_TOKEN" >&2
+                exit 1
+              fi
+              cid=$(docker run -d --rm -e BARKUP_TOKEN=smoke-test-token-1234567890 "$IMAGE")
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              for _ in $(seq 1 15); do
+                if docker exec "$cid" /collie-barkup healthcheck; then
+                  docker exec "$cid" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid"
+              exit 1
+              ;;
+            caddy)
+              docker run --rm "$IMAGE" caddy version
+              test "$(docker run --rm --entrypoint id "$IMAGE" -u)" = "10001"
+              ;;
+            tuns)
+              docker run --rm --entrypoint sh "$IMAGE" -c 'sh -n /usr/local/bin/tuns-entrypoint && ssh -V'
+              ;;
+          esac
 
   publish-images:
-    needs: validate
+    needs: [validate, smoke-build]
     if: >-
       (github.event_name == 'release' && !github.event.release.prerelease) ||
       (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.push_images == true)

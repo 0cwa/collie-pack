@@ -3,8 +3,8 @@ on:
   push:
     branches: [main]
     paths: ['desktop/**', '.github/workflows/desktop.yml']
+  # Runs on every PR, because GitHub waits forever for a required check that a path filter skipped.
   pull_request:
-    paths: ['desktop/**', '.github/workflows/desktop.yml']
 permissions:
   contents: read
 jobs:

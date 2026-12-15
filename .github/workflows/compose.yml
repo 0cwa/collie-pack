@@ -91,22 +91,38 @@ jobs:
               exit 1
               ;;
             whistle)
-              if timeout 10 docker run --rm -e WHISTLE_TOKEN= "$IMAGE"; then
-                echo "whistle unexpectedly started with empty WHISTLE_TOKEN" >&2
+              neg="collie-pack-neg-$SERVICE-$$"
+              cid=""
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              set +e
+              out=$(timeout 10 docker run --name "$neg" -e WHISTLE_TOKEN= "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 2 ] || ! printf '%s\n' "$out" | grep -Fq "WHISTLE_TOKEN is required"; then
+                printf 'whistle empty-token check failed (exit %s): %s\n' "$rc" "$out" >&2
                 exit 1
               fi
               cid=$(docker run -d --rm -e WHISTLE_TOKEN=smoke-test-token-1234567890 "$IMAGE")
-              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               sleep 2
               test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
               ;;
             barkup)
-              if timeout 10 docker run --rm -e BARKUP_TOKEN= "$IMAGE"; then
-                echo "barkup unexpectedly started with empty BARKUP_TOKEN" >&2
+              neg="collie-pack-neg-$SERVICE-$$"
+              cid=""
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              set +e
+              out=$(timeout 10 docker run --name "$neg" -e BARKUP_TOKEN= "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 1 ] || ! printf '%s\n' "$out" | grep -Fq "BARKUP_TOKEN must be non-empty"; then
+                printf 'barkup empty-token check failed (exit %s): %s\n' "$rc" "$out" >&2
                 exit 1
               fi
               cid=$(docker run -d --rm -e BARKUP_TOKEN=smoke-test-token-1234567890 "$IMAGE")
-              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               for _ in $(seq 1 15); do
                 if docker exec "$cid" /collie-barkup healthcheck; then
                   docker exec "$cid" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null

@@ -3,6 +3,8 @@ Description=Collie Pack Cloudflare Tunnel exposure
 Wants=network-online.target collie-pack-whistle.service
 After=network-online.target collie-pack-whistle.service
 Conflicts=collie-pack-caddy.service collie-pack-tuns.service collie-pack-tailscale.service
+After=collie-pack-caddy.service
+Before=collie-pack-tailscale.service collie-pack-tuns.service
 
 [Container]
 ContainerName=collie-pack-exposure

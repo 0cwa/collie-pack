@@ -20,13 +20,13 @@ The three Rust sidecar Containerfiles (`Containerfile.colliesocket`, `Containerf
 Build the base relay locally with:
 
 ```sh
-podman compose -f compose.yml --env-file .env build colliesocket
+podman compose --env-file .env build colliesocket
 ```
 
 To include Whistle, set a long random `WHISTLE_TOKEN` in `.env` (keep `.env` mode 0600, and do not put the token in a URL or enrollment) and build it with:
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile provider build whistle
+podman compose --env-file .env --profile provider build whistle
 ```
 
 The `Containerfile.whistle` build verifies the pinned commit and compiles `collie-whistle` for the host architecture. The runtime image is `scratch`, runs as UID 65532, and contains the server binary and its token guard.
@@ -35,15 +35,15 @@ The `Containerfile.whistle` build verifies the pinned commit and compiles `colli
 
 To pull prebuilt multi-arch (`amd64`/`arm64`) release images from GitHub Container Registry instead of compiling Rust locally (for example on a Raspberry Pi), set `IMAGE_REGISTRY=ghcr.io/0cwa` in `.env` and start without `--build`.
 
-All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose/compose.override.yml` file rather than editing `compose.yml`.
+All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).
 
 ## Run CollieSocket
 
 Start only the relay for outbound-only Signal delivery:
 
 ```sh
-podman compose -f compose.yml --env-file .env up -d colliesocket
-podman compose -f compose.yml --env-file .env ps
+podman compose --env-file .env up -d colliesocket
+podman compose --env-file .env ps
 ```
 
 The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. Compose does not provide Pack's temporary LAN pairing listener; use its trusted container exec flow below. The first start creates a private VAPID key in the volume. Back up the stopped
@@ -54,12 +54,18 @@ the volumes and relay identity.
 
 Set a long random `BARKUP_TOKEN` in the mode-0600 `.env` file. Barkup rejects
 missing or invalid tokens at startup. `Containerfile.barkup` fetches the pinned
-[Collie Barkup](https://github.com/0cwa/collie-barkup) commit directly, or pulls
-the prebuilt image when `IMAGE_REGISTRY=ghcr.io/0cwa` is set:
+[Collie Barkup](https://github.com/0cwa/collie-barkup) commit directly when
+building locally, or Compose pulls the prebuilt image when
+`IMAGE_REGISTRY=ghcr.io/0cwa` is set:
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile barkup up -d --build
-podman compose -f compose.yml --env-file .env --profile barkup ps
+# Local build from pinned source:
+podman compose --env-file .env --profile barkup up -d --build
+
+# Prebuilt image (with IMAGE_REGISTRY=ghcr.io/0cwa in .env):
+podman compose --env-file .env --profile barkup up -d
+
+podman compose --env-file .env --profile barkup ps
 ```
 
 Local clients use `http://127.0.0.1:18082` by default (configurable via
@@ -68,7 +74,7 @@ from Whistle's public routes. Use a separate secure transport for remote access.
 For local testing, create a 10-minute, single-use pairing offer:
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile barkup exec -T barkup \
+podman compose --env-file .env --profile barkup exec -T barkup \
   /collie-barkup pair create --url http://127.0.0.1:18082
 ```
 
@@ -85,7 +91,7 @@ Keep the offer and session ID private. Offers expire after 300 seconds by
 default (1–600 seconds) and are single-use.
 
 ```sh
-podman compose -f compose.yml --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing create \
   --host-label "My Compose Pack" --ttl-seconds 300 --qr
 ```
@@ -95,10 +101,10 @@ the exact request bytes through stdin and retain the authenticated receipt.
 Pairing has no public listener; use trusted local access to the container.
 
 ```sh
-podman compose -f compose.yml --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing submit --stdin \
   < /private/path/sealed-request.json
-podman compose -f compose.yml --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
@@ -123,7 +129,7 @@ public half of the persisted key. With `qrencode` installed, pipe the link to
 `qrencode -t ANSIUTF8` to scan it from the terminal.
 
 ```sh
-header=$(podman compose -f compose.yml --env-file .env exec -T colliesocket \
+header=$(podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint vapid test https://push.example.org)
 case "$header" in
   *,k=*) printf 'mollysocket://link?vapid=%s&type=airgapped\n' "${header##*,k=}" ;;
@@ -137,10 +143,10 @@ The pinned sender limits the input to 8 KiB. The command leaves the original
 file in place and creates no second copy.
 
 ```sh
-podman compose -f compose.yml --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint enrollment import --stdin \
   < /private/path/enrollment.json
-podman compose -f compose.yml --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint enrollment status
 ```
 
@@ -149,7 +155,7 @@ podman compose -f compose.yml --env-file .env exec -T colliesocket \
 Create a high-entropy token and save it as `WHISTLE_TOKEN` in the mode-0600 `.env` file. Then choose **one** exposure profile. Compose gives the route containers one shared name, so attempting to start a second route in the same project fails with a name conflict. All routes send traffic to `http://whistle:8080`; CollieSocket readiness and port 18021 are never exposed.
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile cloudflare up -d
+podman compose --env-file .env --profile cloudflare up -d
 ```
 
 That command is the Cloudflare profile. Complete its three setup steps in Cloudflare:
@@ -176,15 +182,15 @@ For Tailscale Funnel, create an auth key with only the access needed for this no
 To switch routes, stop and remove the previous route container to free its shared name, then start the new profile. For example, replace `cloudflare` with the route you are leaving:
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile cloudflare stop cloudflare
-podman compose -f compose.yml --env-file .env --profile cloudflare rm -f cloudflare
-podman compose -f compose.yml --env-file .env --profile caddy up -d caddy
+podman compose --env-file .env --profile cloudflare stop cloudflare
+podman compose --env-file .env --profile cloudflare rm -f cloudflare
+podman compose --env-file .env --profile caddy up -d caddy
 ```
 
 Stop the chosen exposure and Whistle with:
 
 ```sh
-podman compose -f compose.yml --env-file .env --profile provider --profile cloudflare stop cloudflare whistle
+podman compose --env-file .env --profile provider --profile cloudflare stop cloudflare whistle
 ```
 
 Replace `cloudflare` with the profile you selected. Keep only one exposure profile active in each Compose command. A route name collision is a failure; keep the same URL and resolve the route at its provider.

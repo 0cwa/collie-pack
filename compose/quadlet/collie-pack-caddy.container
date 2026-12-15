@@ -3,6 +3,7 @@ Description=Collie Pack Caddy HTTPS exposure
 Wants=network-online.target collie-pack-whistle.service
 After=network-online.target collie-pack-whistle.service
 Conflicts=collie-pack-cloudflare.service collie-pack-tuns.service collie-pack-tailscale.service
+Before=collie-pack-cloudflare.service collie-pack-tailscale.service collie-pack-tuns.service
 
 [Container]
 ContainerName=collie-pack-exposure

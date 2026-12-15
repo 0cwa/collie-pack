@@ -3,6 +3,7 @@ Description=Collie Pack tuns.sh SSH tunnel exposure
 Wants=network-online.target collie-pack-whistle.service
 After=network-online.target collie-pack-whistle.service
 Conflicts=collie-pack-cloudflare.service collie-pack-caddy.service collie-pack-tailscale.service
+After=collie-pack-caddy.service collie-pack-cloudflare.service collie-pack-tailscale.service
 
 [Container]
 ContainerName=collie-pack-exposure

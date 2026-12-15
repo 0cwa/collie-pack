@@ -170,7 +170,10 @@ def check_quadlet_units():
         "tuns": "localhost/collie-pack-tuns:1",
         "tailscale": "docker.io/tailscale/tailscale:v1.92.3",
     }
+    exposure_services = {f"collie-pack-{name}.service" for name in expected_exposures}
+    ordering_edges = set()
     for name, expected_image in expected_exposures.items():
+        service_name = f"collie-pack-{name}.service"
         unit = parse_quadlet(quadlet_dir / f"collie-pack-{name}.container")
         check_common(name, unit, f"%h/.config/collie-pack/{name}.env")
         assert section_values(unit, "Container", "ContainerName") == ["collie-pack-exposure"], name
@@ -179,8 +182,28 @@ def check_quadlet_units():
         conflicts = set()
         for entry in section_values(unit, "Unit", "Conflicts"):
             conflicts.update(entry.split())
-        expected_conflicts = {f"collie-pack-{other}.service" for other in expected_exposures if other != name}
+        expected_conflicts = exposure_services - {service_name}
         assert conflicts == expected_conflicts, (name, conflicts)
+        for entry in section_values(unit, "Unit", "After"):
+            for target in entry.split():
+                if target in exposure_services:
+                    ordering_edges.add((target, service_name))
+        for entry in section_values(unit, "Unit", "Before"):
+            for target in entry.split():
+                if target in exposure_services:
+                    ordering_edges.add((service_name, target))
+
+    for first in exposure_services:
+        for second in exposure_services:
+            if first != second:
+                assert (first, second) in ordering_edges or (second, first) in ordering_edges, (first, second)
+                assert not ((first, second) in ordering_edges and (second, first) in ordering_edges), (first, second)
+
+    remaining = set(exposure_services)
+    while remaining:
+        roots = [svc for svc in remaining if not any((pred, svc) in ordering_edges for pred in remaining)]
+        assert roots, ("ordering cycle in exposure units", remaining, ordering_edges)
+        remaining.difference_update(roots)
 
 
 def main():

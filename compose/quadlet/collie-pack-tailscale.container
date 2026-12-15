@@ -3,6 +3,8 @@ Description=Collie Pack Tailscale Funnel exposure
 Wants=network-online.target collie-pack-whistle.service
 After=network-online.target collie-pack-whistle.service
 Conflicts=collie-pack-cloudflare.service collie-pack-caddy.service collie-pack-tuns.service
+After=collie-pack-caddy.service collie-pack-cloudflare.service
+Before=collie-pack-tuns.service
 
 [Container]
 ContainerName=collie-pack-exposure

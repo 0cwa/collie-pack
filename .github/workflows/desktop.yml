@@ -28,13 +28,29 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
       - name: Lint Rust workspace and tests
-        run: cargo clippy --locked --workspace --all-targets
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --workspace
       - name: Test
-        run: cargo test --locked --workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp)
+          trap 'rm -f "$out"' EXIT
+          cargo test --locked --workspace | tee "$out"
+          passed=$(grep -oE '[0-9]+ passed' "$out" | awk '{s+=$1} END {print s+0}')
+          echo "Total passed workspace tests: $passed"
+          test "$passed" -gt 0
       - name: Test the desktop-free CLI and authenticated web API
-        run: cargo test --locked -p pack-core --no-default-features --features headless
+        shell: bash
+        run: |
+          set -euo pipefail
+          out=$(mktemp)
+          trap 'rm -f "$out"' EXIT
+          cargo test --locked -p pack-core --no-default-features --features headless | tee "$out"
+          passed=$(grep -oE '[0-9]+ passed' "$out" | awk '{s+=$1} END {print s+0}')
+          echo "Total passed headless tests: $passed"
+          test "$passed" -gt 0
 
   screenshot:
     runs-on: ubuntu-24.04

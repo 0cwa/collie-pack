@@ -1,0 +1,20 @@
+[Unit]
+Description=Collie Whistle internal push provider
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+ContainerName=collie-pack-whistle
+Image=localhost/collie-pack-whistle:04eef194746a
+Pull=never
+Network=collie-pack.network
+NetworkAlias=whistle
+Environment=WHISTLE_LISTEN=0.0.0.0:8080
+EnvironmentFile=%h/.config/collie-pack/whistle.env
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

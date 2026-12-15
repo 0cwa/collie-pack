@@ -1,0 +1,201 @@
+name: compose
+
+on:
+  push:
+    branches: [main]
+    paths: ['compose/**', '.github/workflows/compose.yml']
+  pull_request:
+    paths: ['compose/**', '.github/workflows/compose.yml']
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      push_images:
+        description: Build and push multi-arch images to GHCR
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check Compose shell entrypoints
+        run: sh -n compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh
+      - name: Validate Compose profiles, overrides, and Quadlet units
+        run: python3 compose/test-config.py docker compose
+
+  smoke-build:
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: colliesocket
+            file: Containerfile.colliesocket
+            tag: f8db2525d9ea
+          - name: whistle
+            file: Containerfile.whistle
+            tag: 04eef194746a
+          - name: barkup
+            file: Containerfile.barkup
+            tag: c962bb08f352
+          - name: caddy
+            file: Containerfile.caddy
+            tag: "2.10"
+          - name: tuns
+            file: Containerfile.tuns
+            tag: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: compose
+          file: compose/${{ matrix.file }}
+          load: true
+          push: false
+          tags: localhost/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+          cache-from: type=gha,scope=compose-amd64-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=compose-amd64-${{ matrix.name }}
+      - name: Runtime smoke test (${{ matrix.name }})
+        env:
+          IMAGE: localhost/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+          SERVICE: ${{ matrix.name }}
+        run: |
+          set -eu
+          case "$SERVICE" in
+            colliesocket)
+              cid=$(docker run -d --rm -e PUSH_ORIGIN=https://push.example.org "$IMAGE")
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              for _ in $(seq 1 30); do
+                if docker exec "$cid" curl --fail --silent http://127.0.0.1:18021/readyz >/dev/null 2>&1; then
+                  docker exec "$cid" test -s /var/lib/collie-pack/colliesocket/vapid.key
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid"
+              exit 1
+              ;;
+            whistle)
+              neg="collie-pack-neg-$SERVICE-$$"
+              cid=""
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              set +e
+              out=$(timeout 10 docker run --name "$neg" -e WHISTLE_TOKEN= "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 2 ] || ! printf '%s\n' "$out" | grep -Fq "WHISTLE_TOKEN is required"; then
+                printf 'whistle empty-token check failed (exit %s): %s\n' "$rc" "$out" >&2
+                exit 1
+              fi
+              cid=$(docker run -d --rm -e WHISTLE_TOKEN=smoke-test-token-1234567890 "$IMAGE")
+              sleep 2
+              test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
+              ;;
+            barkup)
+              neg="collie-pack-neg-$SERVICE-$$"
+              cid=""
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              set +e
+              out=$(timeout 10 docker run --name "$neg" -e BARKUP_TOKEN= "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 1 ] || ! printf '%s\n' "$out" | grep -Fq "BARKUP_TOKEN must be non-empty"; then
+                printf 'barkup empty-token check failed (exit %s): %s\n' "$rc" "$out" >&2
+                exit 1
+              fi
+              cid=$(docker run -d --rm -e BARKUP_TOKEN=smoke-test-token-1234567890 "$IMAGE")
+              for _ in $(seq 1 15); do
+                if docker exec "$cid" /collie-barkup healthcheck; then
+                  docker exec "$cid" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid"
+              exit 1
+              ;;
+            caddy)
+              docker run --rm "$IMAGE" caddy version
+              test "$(docker run --rm --entrypoint id "$IMAGE" -u)" = "10001"
+              ;;
+            tuns)
+              docker run --rm --entrypoint sh "$IMAGE" -c 'sh -n /usr/local/bin/tuns-entrypoint && ssh -V'
+              ;;
+          esac
+
+  publish-images:
+    needs: [validate, smoke-build]
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.push_images == true)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: colliesocket
+            file: Containerfile.colliesocket
+            tag: f8db2525d9ea
+          - name: whistle
+            file: Containerfile.whistle
+            tag: 04eef194746a
+          - name: barkup
+            file: Containerfile.barkup
+            tag: c962bb08f352
+          - name: caddy
+            file: Containerfile.caddy
+            tag: "2.10"
+          - name: tuns
+            file: Containerfile.tuns
+            tag: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Lowercase GHCR owner
+        id: meta
+        env:
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          owner=$(printf '%s' "$REPO_OWNER" | tr '[:upper:]' '[:lower:]')
+          printf 'owner=%s\n' "$owner" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: compose
+          file: compose/${{ matrix.file }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.meta.outputs.owner }}/collie-pack-${{ matrix.name }}:${{ matrix.tag }}
+            ghcr.io/${{ steps.meta.outputs.owner }}/collie-pack-${{ matrix.name }}:latest
+          cache-from: type=gha,scope=compose-${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=compose-${{ matrix.name }}

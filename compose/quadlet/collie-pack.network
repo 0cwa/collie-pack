@@ -1,0 +1,5 @@
+[Unit]
+Description=Collie Pack internal network for Whistle and public exposure
+
+[Network]
+NetworkName=collie-pack

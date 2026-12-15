@@ -17,6 +17,7 @@ Android distributor; older records used that name for Pack.
 | Route | Guide |
 | --- | --- |
 | Desktop application, Flatpak and Reach from anywhere | [desktop/README.md](desktop/README.md) |
+| Rootless Docker/Podman Compose and Quadlet | [compose/README.md](compose/README.md) |
 | Hosted Linux installation | [hosted/README.md](hosted/README.md) |
 | Repository ownership and sidecar pins | [REPOSITORY_BOUNDARIES.md](docs/REPOSITORY_BOUNDARIES.md) |
 

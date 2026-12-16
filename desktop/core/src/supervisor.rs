@@ -959,6 +959,7 @@ impl Supervisor {
                 wanted,
             );
             services.relay_env = env;
+            self.invalidate_devices();
         }
     }
 
@@ -988,14 +989,17 @@ impl Supervisor {
                     Err(error) => Reply::err(error),
                 }
             }
-            Request::SshPublicKey => match self.dirs.remote().ensure_ssh_key() {
-                Ok(public_key) => Reply {
-                    ok: true,
-                    detail: Some(serde_json::json!({ "public_key": public_key })),
-                    ..Default::default()
-                },
-                Err(error) => Reply::err(error),
-            },
+            Request::SshPublicKey => {
+                let _changes = self.changes.lock().unwrap();
+                match self.dirs.remote().ensure_ssh_key() {
+                    Ok(public_key) => Reply {
+                        ok: true,
+                        detail: Some(serde_json::json!({ "public_key": public_key })),
+                        ..Default::default()
+                    },
+                    Err(error) => Reply::err(error),
+                }
+            }
             Request::ProviderCredentials => {
                 let services = self.services.lock().unwrap();
                 let Some(saved) = services.saved_route.as_ref() else {
@@ -1106,21 +1110,20 @@ impl Supervisor {
                         }
                     }
                 };
-                match enrollment::revoke(
+                let result = enrollment::revoke(
                     &self.bins.colliesocket,
                     &self.dirs.colliesocket_config(),
                     &services.relay_env,
                     &account,
                     &receiver_id,
-                ) {
-                    Ok(value) => {
-                        self.invalidate_devices();
-                        Reply {
-                            ok: true,
-                            detail: Some(value),
-                            ..Default::default()
-                        }
-                    }
+                );
+                self.invalidate_devices();
+                match result {
+                    Ok(value) => Reply {
+                        ok: true,
+                        detail: Some(value),
+                        ..Default::default()
+                    },
                     Err(error) => Reply::err(error),
                 }
             }

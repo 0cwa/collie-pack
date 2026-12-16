@@ -429,19 +429,17 @@ impl Files {
             write_private(&pubkey, format!("{public_line}\n").as_bytes())?;
             return Ok(public_line);
         }
-        if !pubkey.is_file() {
-            let private = ssh_key::PrivateKey::read_openssh_file(&key)
-                .map_err(|e| format!("cannot read {}: {e}", key.display()))?;
-            let public_line = private
-                .public_key()
-                .to_openssh()
-                .map_err(|e| format!("cannot encode SSH public key: {e}"))?;
+        let private = ssh_key::PrivateKey::read_openssh_file(&key)
+            .map_err(|e| format!("cannot read {}: {e}", key.display()))?;
+        let public_line = private
+            .public_key()
+            .to_openssh()
+            .map_err(|e| format!("cannot encode SSH public key: {e}"))?;
+        let existing_pub = fs::read_to_string(&pubkey).ok();
+        if existing_pub.as_deref().map(str::trim) != Some(public_line.as_str()) {
             write_private(&pubkey, format!("{public_line}\n").as_bytes())?;
-            return Ok(public_line);
         }
-        fs::read_to_string(&pubkey)
-            .map(|s| s.trim().to_string())
-            .map_err(|e| format!("cannot read {}: {e}", pubkey.display()))
+        Ok(public_line)
     }
 }
 

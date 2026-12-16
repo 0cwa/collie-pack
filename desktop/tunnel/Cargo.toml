@@ -1,0 +1,18 @@
+[package]
+name = "pack-tunnel"
+description = "Pure-Rust SSH reverse-tunnel sidecar for Collie Pack (outbound tcpip-forward only)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "pack-tunnel"
+path = "src/main.rs"
+
+[dependencies]
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "key-ecdsa", "key-rsa"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "signal", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"

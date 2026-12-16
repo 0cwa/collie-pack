@@ -20,7 +20,10 @@ use std::{
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
-    sync::{mpsc, Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex,
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -33,7 +36,7 @@ extern "C" fn pairing_interrupt(_: libc::c_int) {
 
 const HELP: &str = "Collie Pack headless\n\
 Usage:\n\
-  collie-pack-headless daemon\n\
+  collie-pack-headless daemon [--exit-on-stdin-eof]\n\
   collie-pack-headless status [--json]\n\
   collie-pack-headless logs-path [--json]\n\
   collie-pack-headless link-qr\n\
@@ -81,15 +84,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
         return Ok(());
     }
     match command {
-        "daemon" => {
-            match supervisor::run_headless(dirs.clone(), Bins::locate(), Settings::default()) {
-                Ok(()) => Ok(()),
-                Err(supervisor::Error::AlreadyRunning) => {
-                    Err("the supervisor is already running".into())
-                }
-                Err(error) => Err(error.to_string()),
-            }
-        }
+        "daemon" => daemon_command(dirs, &args[1..]),
         "status" => {
             let status = status(dirs)?;
             if args.iter().any(|a| a == "--json") {
@@ -131,6 +126,46 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
         "check-route" => route_check(dirs),
         "web" => web_command(dirs, &args[1..]),
         other => Err(format!("unknown command {other:?}\n{HELP}")),
+    }
+}
+
+fn daemon_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    let mut exit_on_stdin_eof = false;
+    for arg in args {
+        match arg.as_str() {
+            "--exit-on-stdin-eof" => exit_on_stdin_eof = true,
+            other => return Err(format!("unknown daemon option {other:?}")),
+        }
+    }
+    let shutdown = Arc::new(AtomicBool::new(false));
+    if exit_on_stdin_eof {
+        let shutdown = Arc::clone(&shutdown);
+        thread::Builder::new()
+            .name("stdin-eof".into())
+            .spawn(move || {
+                let mut stdin = std::io::stdin().lock();
+                let mut buf = [0u8; 64];
+                loop {
+                    match stdin.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+                shutdown.store(true, Ordering::SeqCst);
+            })
+            .map_err(|e| format!("cannot start stdin monitor: {e}"))?;
+    }
+    match supervisor::run_headless_with_shutdown(
+        dirs.clone(),
+        Bins::locate(),
+        Settings::default(),
+        shutdown,
+    ) {
+        Ok(()) => Ok(()),
+        Err(supervisor::Error::AlreadyRunning) => Err("the supervisor is already running".into()),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -755,9 +790,8 @@ fn route_set(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     } else {
         None
     };
-    if matches!(&route, Route::Tuns { .. }) {
-        dirs.remote()
-            .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+    if route.uses_ssh() {
+        dirs.remote().ensure_ssh_key()?;
     }
     ensure_supervisor(dirs)?;
     route_request(
@@ -1068,9 +1102,8 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                 .transpose()
                 .map_err(|e| e.to_string())?
                 .unwrap_or_default();
-            if matches!(&route, Route::Tuns { .. }) {
-                dirs.remote()
-                    .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+            if route.uses_ssh() {
+                dirs.remote().ensure_ssh_key()?;
             }
             serde_json::to_value(route_request(
                 dirs,
@@ -1091,11 +1124,9 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
             let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
             serde_json::to_value(reply_detail::<PhoneLink>(reply)?).map_err(|e| e.to_string())
         }
-        ("POST", "/api/tuns_ssh_key") => serde_json::to_value(
-            dirs.remote()
-                .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?,
-        )
-        .map_err(|e| e.to_string()),
+        ("POST", "/api/tuns_ssh_key") => {
+            serde_json::to_value(dirs.remote().ensure_ssh_key()?).map_err(|e| e.to_string())
+        }
         ("POST", "/api/phone_login") => {
             let files = dirs.remote();
             let result = files

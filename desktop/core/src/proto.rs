@@ -51,12 +51,20 @@ pub enum Request {
         #[serde(default)]
         endpoint_policy: crate::remote::EndpointPolicy,
     },
+    /// Update the endpoint policy (`self_hosted_only` / `allow_external`) on the currently saved route.
+    SetEndpointPolicy {
+        endpoint_policy: crate::remote::EndpointPolicy,
+    },
     /// Stop the public provider and its tunnel (legacy, unconditional management command).
     ClearRoute,
     /// Stop only when the supervisor still owns the route that the client confirmed.
     ClearRouteIf {
         expected_identity: RouteIdentity,
     },
+    /// Ensure Pack's Ed25519 SSH tunnel key exists and return its OpenSSH public key string in `detail`.
+    SshPublicKey,
+    /// Return the configured public Whistle subscriber URL and credentials (`ProviderCredentials`) in `detail`.
+    ProviderCredentials,
     SetRelay {
         enabled: bool,
     },
@@ -71,6 +79,12 @@ pub enum Request {
     CheckRoute,
     /// Return the Pack host's fixed log locations only when explicitly requested.
     LogsInfo,
+    /// Read the most recent lines from a named Pack service log (private control socket only).
+    ReadLogs {
+        service: String,
+        #[serde(default)]
+        max_lines: Option<usize>,
+    },
     /// Stop the sidecars and exit.
     Stop,
 }
@@ -196,6 +210,24 @@ pub struct LogsInfo {
     pub runtime_kind: RuntimeKind,
     pub source: LogPathSource,
     pub files: Vec<LogFileInfo>,
+}
+
+/// Public Whistle subscriber URL and token returned for [`Request::ProviderCredentials`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ProviderCredentials {
+    pub public_url: String,
+    pub user: String,
+    pub password: String,
+    pub tls_ends: String,
+}
+
+/// Bounded tail of a Pack-owned service log returned for [`Request::ReadLogs`].
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct LogTail {
+    pub service: String,
+    pub file_name: String,
+    pub lines: Vec<String>,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]

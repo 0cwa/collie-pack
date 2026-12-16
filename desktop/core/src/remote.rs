@@ -13,13 +13,17 @@
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    io::{Read, Write},
+    io::{ErrorKind, Read, Write},
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
     time::Duration,
 };
+
+const MAX_OBSERVATION_BYTES: usize = 16 * 1024;
+
+fn default_ssh_port() -> u16 {
+    22
+}
 
 /// tuns.sh's host key, as pico.sh publishes it (https://pico.sh/host-keys).
 pub const TUNS_HOST_KEY: &str =
@@ -30,6 +34,15 @@ pub const TUNS_HOST_KEY: &str =
 pub enum Route {
     /// `https://{user}-{name}.tuns.sh`
     Tuns { user: String, name: String },
+    /// Self-hosted sish SSH reverse tunnel with a strictly pinned host key.
+    Sish {
+        relay_host: String,
+        #[serde(default = "default_ssh_port")]
+        relay_port: u16,
+        user: String,
+        hostname: String,
+        host_key: String,
+    },
     /// A public hostname the user pointed at `http://127.0.0.1:18081` in their Cloudflare tunnel.
     Cloudflare { hostname: String },
     /// The node's `*.ts.net` name; the user runs `tailscale funnel` themselves.
@@ -97,7 +110,20 @@ pub fn https_origin(url: &str) -> Result<String, String> {
     })
 }
 
+fn ssh_user_ok(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 impl Route {
+    /// True for routes that authenticate to an SSH reverse-tunnel relay using Pack's Ed25519 key.
+    pub fn uses_ssh(&self) -> bool {
+        matches!(self, Route::Tuns { .. } | Route::Sish { .. })
+    }
+
     /// Lower-case what may be lower-cased and refuse anything that could not be a stable public name.
     pub fn validated(self) -> Result<Route, String> {
         let lc = |s: String| s.trim().to_ascii_lowercase();
@@ -105,6 +131,19 @@ impl Route {
             Route::Tuns { user, name } => Route::Tuns {
                 user: lc(user),
                 name: lc(name),
+            },
+            Route::Sish {
+                relay_host,
+                relay_port,
+                user,
+                hostname,
+                host_key,
+            } => Route::Sish {
+                relay_host: lc(relay_host),
+                relay_port,
+                user: user.trim().to_string(),
+                hostname: lc(hostname),
+                host_key: host_key.trim().to_string(),
             },
             Route::Cloudflare { hostname } => Route::Cloudflare {
                 hostname: lc(hostname),
@@ -136,6 +175,41 @@ impl Route {
                     );
                 }
             }
+            Route::Sish {
+                relay_host,
+                relay_port,
+                user,
+                hostname,
+                host_key,
+            } => {
+                if !hostname_ok(relay_host) {
+                    return Err("Enter the SSH relay hostname, such as relay.example.org.".into());
+                }
+                if *relay_port == 0 {
+                    return Err("Enter a valid SSH port between 1 and 65535.".into());
+                }
+                if !ssh_user_ok(user) {
+                    return Err(
+                        "Enter a valid SSH username using letters, numbers, dots, underscores, or hyphens."
+                            .into(),
+                    );
+                }
+                if !hostname_ok(hostname) {
+                    return Err(
+                        "Enter the stable public HTTPS hostname for this sish tunnel, such as push.example.org."
+                            .into(),
+                    );
+                }
+                if host_key.contains('\n')
+                    || host_key.contains('\r')
+                    || ssh_key::PublicKey::from_openssh(host_key).is_err()
+                {
+                    return Err(
+                        "Enter the relay’s pinned OpenSSH host public key (for example: ssh-ed25519 AAAA...)."
+                            .into(),
+                    );
+                }
+            }
             Route::Cloudflare { hostname } => {
                 if !hostname_ok(hostname)
                     || hostname.ends_with(".trycloudflare.com")
@@ -163,7 +237,9 @@ impl Route {
     pub fn public_url(&self) -> String {
         match self {
             Route::Tuns { user, name } => format!("https://{user}-{name}.tuns.sh"),
-            Route::Cloudflare { hostname } | Route::Funnel { hostname } => {
+            Route::Sish { hostname, .. }
+            | Route::Cloudflare { hostname }
+            | Route::Funnel { hostname } => {
                 format!("https://{hostname}")
             }
             Route::Url { url } => url.clone(),
@@ -174,6 +250,7 @@ impl Route {
     pub fn tls_ends(&self) -> &'static str {
         match self {
             Route::Tuns { .. } => "tuns.sh",
+            Route::Sish { .. } => "Your SSH relay",
             Route::Cloudflare { .. } => "Cloudflare",
             Route::Funnel { .. } => "This computer",
             Route::Url { .. } => "Your proxy or relay",
@@ -267,8 +344,31 @@ impl Files {
                 None => return Err("Paste the tunnel token from Cloudflare Zero Trust.".into()),
             }
         }
-        if let Route::Tuns { .. } = route {
-            write_private(&self.known_hosts(), format!("{TUNS_HOST_KEY}\n").as_bytes())?;
+        match route {
+            Route::Tuns { .. } => {
+                write_private(&self.known_hosts(), format!("{TUNS_HOST_KEY}\n").as_bytes())?;
+            }
+            Route::Sish {
+                relay_host,
+                relay_port,
+                host_key,
+                ..
+            } => {
+                let canonical = ssh_key::PublicKey::from_openssh(host_key)
+                    .map_err(|_| "Invalid SSH host key.".to_string())?
+                    .to_openssh()
+                    .map_err(|e| format!("cannot encode SSH host key: {e}"))?;
+                let host_pattern = if *relay_port == 22 {
+                    relay_host.clone()
+                } else {
+                    format!("[{relay_host}]:{relay_port}")
+                };
+                write_private(
+                    &self.known_hosts(),
+                    format!("{host_pattern} {canonical}\n").as_bytes(),
+                )?;
+            }
+            _ => {}
         }
         if self.provider_token_value().is_none() {
             write_private(&self.provider_token(), random_hex(32)?.as_bytes())?;
@@ -304,37 +404,42 @@ impl Files {
             .filter(|t| !t.is_empty())
     }
 
-    /// Pack's own SSH key for tuns.sh, created on first use. Returns the public key line to add to pico.sh.
-    pub fn ensure_ssh_key(&self, ssh_keygen: &Path) -> Result<String, String> {
+    /// Pack's own Ed25519 SSH key for tuns.sh / sish, generated in pure Rust on first use.
+    /// Returns the OpenSSH public key line to add to pico.sh or a self-hosted sish relay.
+    pub fn ensure_ssh_key(&self) -> Result<String, String> {
         private_dir(&self.dir)?;
         let key = self.ssh_key();
         let pubkey = key.with_extension("pub");
         if !key.is_file() {
             let _ = fs::remove_file(&pubkey);
-            let out = Command::new(ssh_keygen)
-                .args([
-                    "-q",
-                    "-t",
-                    "ed25519",
-                    "-N",
-                    "",
-                    "-C",
-                    "collie-pack-tunnel",
-                    "-f",
-                ])
-                .arg(&key)
-                .output()
-                .map_err(|e| format!("cannot run {}: {e}", ssh_keygen.display()))?;
-            if !out.status.success() {
-                return Err(format!(
-                    "ssh-keygen failed: {}",
-                    String::from_utf8_lossy(&out.stderr).trim()
-                ));
-            }
+            let mut private = ssh_key::PrivateKey::random(
+                &mut ssh_key::rand_core::OsRng,
+                ssh_key::Algorithm::Ed25519,
+            )
+            .map_err(|e| format!("cannot generate SSH key: {e}"))?;
+            private.set_comment("collie-pack-tunnel");
+            let pem = private
+                .to_openssh(ssh_key::LineEnding::LF)
+                .map_err(|e| format!("cannot encode SSH private key: {e}"))?;
+            let public_line = private
+                .public_key()
+                .to_openssh()
+                .map_err(|e| format!("cannot encode SSH public key: {e}"))?;
+            write_private(&key, pem.as_bytes())?;
+            write_private(&pubkey, format!("{public_line}\n").as_bytes())?;
+            return Ok(public_line);
         }
-        fs::read_to_string(&pubkey)
-            .map(|s| s.trim().to_string())
-            .map_err(|e| format!("cannot read {}: {e}", pubkey.display()))
+        let private = ssh_key::PrivateKey::read_openssh_file(&key)
+            .map_err(|e| format!("cannot read {}: {e}", key.display()))?;
+        let public_line = private
+            .public_key()
+            .to_openssh()
+            .map_err(|e| format!("cannot encode SSH public key: {e}"))?;
+        let existing_pub = fs::read_to_string(&pubkey).ok();
+        if existing_pub.as_deref().map(str::trim) != Some(public_line.as_str()) {
+            write_private(&pubkey, format!("{public_line}\n").as_bytes())?;
+        }
+        Ok(public_line)
     }
 }
 
@@ -352,41 +457,57 @@ pub fn tunnel_command(
     cloudflared: &Path,
     local_port: u16,
 ) -> Result<Option<TunnelCommand>, String> {
+    tunnel_command_with_tunnel(route, files, None, ssh, cloudflared, local_port)
+}
+
+/// Build the tunnel sidecar command, preferring `pack-tunnel` when `tunnel` is provided
+/// (always required on Android; optional on desktop with fallback to system `ssh`).
+pub fn tunnel_command_with_tunnel(
+    route: &Route,
+    files: &Files,
+    tunnel: Option<&Path>,
+    ssh: &Path,
+    cloudflared: &Path,
+    local_port: u16,
+) -> Result<Option<TunnelCommand>, String> {
     Ok(match route {
-        Route::Tuns { name, .. } => {
-            let o = |s: &str| ["-o".to_string(), s.to_string()];
-            // `-F /dev/null`: no user or system ssh_config can change where this connects or which key it offers.
-            let mut args = vec![
-                "-F".to_string(),
-                "/dev/null".to_string(),
-                "-N".to_string(),
-                "-T".to_string(),
-                "-i".to_string(),
-            ];
-            args.push(files.ssh_key().display().to_string());
-            for opt in [
-                "IdentitiesOnly=yes".to_string(),
-                "BatchMode=yes".to_string(),
-                "StrictHostKeyChecking=yes".to_string(),
-                format!("UserKnownHostsFile={}", files.known_hosts().display()),
-                "GlobalKnownHostsFile=/dev/null".to_string(),
-                // A taken name must fail, never fall back to another URL.
-                "ExitOnForwardFailure=yes".to_string(),
-                "ServerAliveInterval=30".to_string(),
-                "ServerAliveCountMax=3".to_string(),
-                "ConnectTimeout=20".to_string(),
-                "LogLevel=ERROR".to_string(),
-            ] {
-                args.extend(o(&opt));
-            }
-            args.push("-R".into());
-            args.push(format!("{name}:80:127.0.0.1:{local_port}"));
-            args.push("tuns.sh".into());
-            Some(TunnelCommand {
-                program: ssh.to_path_buf(),
-                args,
-                envs: vec![],
-            })
+        Route::Tuns { user, name } => Some(ssh_tunnel_command(
+            "tuns.sh",
+            22,
+            Some(user.as_str()),
+            name,
+            files,
+            tunnel,
+            ssh,
+            local_port,
+            false,
+        )?),
+        Route::Sish {
+            relay_host,
+            relay_port,
+            user,
+            hostname,
+            ..
+        } => {
+            // Standard `sish --domain <relay_host>` appends `.<relay_host>` to the requested
+            // remote bind name, so send just the subdomain label when `hostname` is a direct
+            // child of `relay_host`; keep the full FQDN for custom `--bind-hosts` domains.
+            let suffix = format!(".{relay_host}");
+            let remote_bind = hostname
+                .strip_suffix(&suffix)
+                .filter(|sub| !sub.is_empty() && !sub.contains('.'))
+                .unwrap_or(hostname.as_str());
+            Some(ssh_tunnel_command(
+                relay_host,
+                *relay_port,
+                Some(user.as_str()),
+                remote_bind,
+                files,
+                tunnel,
+                ssh,
+                local_port,
+                true,
+            )?)
         }
         Route::Cloudflare { .. } => {
             let token = fs::read_to_string(files.cloudflare_token())
@@ -399,6 +520,95 @@ pub fn tunnel_command(
             })
         }
         Route::Funnel { .. } | Route::Url { .. } => None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ssh_tunnel_command(
+    host: &str,
+    port: u16,
+    user: Option<&str>,
+    remote_host: &str,
+    files: &Files,
+    tunnel: Option<&Path>,
+    ssh: &Path,
+    local_port: u16,
+    explicit_ssh_user_port: bool,
+) -> Result<TunnelCommand, String> {
+    if let Some(tunnel_bin) = tunnel {
+        let user = user.filter(|u| !u.is_empty()).unwrap_or("collie");
+        return Ok(TunnelCommand {
+            program: tunnel_bin.to_path_buf(),
+            args: vec![
+                "--host".into(),
+                host.into(),
+                "--port".into(),
+                port.to_string(),
+                "--user".into(),
+                user.into(),
+                "--identity".into(),
+                files.ssh_key().display().to_string(),
+                "--known-hosts".into(),
+                files.known_hosts().display().to_string(),
+                "--remote-bind".into(),
+                format!("{remote_host}:80"),
+                "--local-addr".into(),
+                format!("127.0.0.1:{local_port}"),
+                "--keepalive-interval".into(),
+                "30".into(),
+                "--keepalive-max".into(),
+                "3".into(),
+                "--connect-timeout".into(),
+                "20".into(),
+            ],
+            envs: vec![],
+        });
+    }
+    if cfg!(target_os = "android") {
+        return Err(
+            "Pack’s SSH tunnel binary (pack-tunnel) is not configured for this route.".into(),
+        );
+    }
+    let o = |s: &str| ["-o".to_string(), s.to_string()];
+    // `-F /dev/null`: no user or system ssh_config can change where this connects or which key it offers.
+    let mut args = vec![
+        "-F".to_string(),
+        "/dev/null".to_string(),
+        "-N".to_string(),
+        "-T".to_string(),
+        "-i".to_string(),
+    ];
+    args.push(files.ssh_key().display().to_string());
+    if explicit_ssh_user_port {
+        args.push("-p".into());
+        args.push(port.to_string());
+        if let Some(user) = user.filter(|u| !u.is_empty()) {
+            args.push("-l".into());
+            args.push(user.into());
+        }
+    }
+    for opt in [
+        "IdentitiesOnly=yes".to_string(),
+        "BatchMode=yes".to_string(),
+        "StrictHostKeyChecking=yes".to_string(),
+        format!("UserKnownHostsFile={}", files.known_hosts().display()),
+        "GlobalKnownHostsFile=/dev/null".to_string(),
+        // A taken name must fail, never fall back to another URL.
+        "ExitOnForwardFailure=yes".to_string(),
+        "ServerAliveInterval=30".to_string(),
+        "ServerAliveCountMax=3".to_string(),
+        "ConnectTimeout=20".to_string(),
+        "LogLevel=ERROR".to_string(),
+    ] {
+        args.extend(o(&opt));
+    }
+    args.push("-R".into());
+    args.push(format!("{remote_host}:80:127.0.0.1:{local_port}"));
+    args.push(host.into());
+    Ok(TunnelCommand {
+        program: ssh.to_path_buf(),
+        args,
+        envs: vec![],
     })
 }
 
@@ -422,7 +632,7 @@ pub struct Check {
     pub superseded: bool,
 }
 
-/// Bounded HTTP observation through the bundled curl executable.
+/// Bounded HTTP/HTTPS observation using pure-Rust `ureq` + `rustls` (respecting `SSL_CERT_FILE` if set).
 struct Observation {
     status: Option<u16>,
     body: Vec<u8>,
@@ -430,140 +640,142 @@ struct Observation {
     failure: Option<String>,
 }
 
-fn observe(curl: &Path, url: &str, timeout: Duration) -> Result<Observation, String> {
-    let seconds = timeout.as_secs().clamp(1, 30).to_string();
-    let mut child = Command::new(curl)
-        .args([
-            "--disable",
-            "--silent",
-            "--show-error",
-            "--proto",
-            "=https,http",
-            "--max-redirs",
-            "0",
-            "--proto-redir",
-            "=https",
-            "--max-filesize",
-            "16384",
-            "--connect-timeout",
-            &seconds,
-            "--max-time",
-            &seconds,
-            "--output",
-            "-",
-            "--write-out",
-            "\n__PACK_META__:%{http_code}\t%{redirect_url}\n",
-        ])
-        .arg(url)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|_| {
-            format!(
-                "Could not start the configured route check using {}.",
-                curl.display()
-            )
-        })?;
-    let stdout = child.stdout.take().expect("piped stdout");
-    let stderr = child.stderr.take().expect("piped stderr");
-    let stdout_reader = thread::spawn(move || drain_bounded(stdout, 20 * 1024));
-    let stderr_reader = thread::spawn(move || drain_bounded(stderr, 2048));
-    // curl's --max-time is not enough when a child is blocked writing to a full pipe. Drain both
-    // pipes continuously and independently enforce the same wall-time limit on the child.
-    let deadline = std::time::Instant::now() + Duration::from_secs(seconds.parse().unwrap_or(1));
-    let mut timed_out = false;
-    let exit = loop {
-        match child.try_wait() {
-            Ok(Some(exit)) => break exit,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                thread::sleep(Duration::from_millis(10));
+fn tls_config_for(ssl_cert_file: Option<&Path>) -> Result<ureq::tls::TlsConfig, &'static str> {
+    let root_certs = match ssl_cert_file {
+        Some(path) => {
+            let pem = fs::read(path).map_err(|_| "tls_failure")?;
+            let mut certs = Vec::new();
+            for item in ureq::tls::parse_pem(&pem) {
+                let item = item.map_err(|_| "tls_failure")?;
+                if let ureq::tls::PemItem::Certificate(cert) = item {
+                    certs.push(cert.to_owned());
+                }
             }
-            Ok(None) => {
-                timed_out = true;
-                let _ = child.kill();
-                break child.wait().map_err(|_| {
-                    "The configured route check could not be completed.".to_owned()
-                })?;
+            if certs.is_empty() {
+                return Err("tls_failure");
             }
-            Err(_) => {
-                let _ = child.kill();
-                break child.wait().map_err(|_| {
-                    "The configured route check could not be completed.".to_owned()
-                })?;
-            }
+            ureq::tls::RootCerts::new_with_certs(&certs)
+        }
+        None => ureq::tls::RootCerts::WebPki,
+    };
+    // Use `ring` rather than `aws-lc-rs` so pack-core cross-compiles cleanly to Android without CMake.
+    #[allow(deprecated)]
+    let provider = rustls::crypto::ring::default_provider();
+    Ok(ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::Rustls)
+        .unversioned_rustls_crypto_provider(std::sync::Arc::new(provider))
+        .root_certs(root_certs)
+        .build())
+}
+
+fn classify_ureq_error(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::Rustls(_) | ureq::Error::Tls(_) | ureq::Error::Pem(_) => "tls_failure",
+        ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => "redirect",
+        ureq::Error::BodyExceedsLimit(_) => "response_too_large",
+        ureq::Error::Io(io) if matches!(io.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+            "timeout"
+        }
+        _ => "transport_failure",
+    }
+}
+
+fn observe(url: &str, timeout: Duration, ssl_cert_file: Option<&Path>) -> Observation {
+    let clamped = Duration::from_secs(timeout.as_secs().clamp(1, 30));
+    let tls_config = match tls_config_for(ssl_cert_file) {
+        Ok(cfg) => cfg,
+        Err(failure) => {
+            return Observation {
+                status: None,
+                body: vec![],
+                redirect: None,
+                failure: Some(failure.into()),
+            };
         }
     };
-    let (stdout, stdout_too_large) = stdout_reader.join().unwrap_or_default();
-    let (stderr, _) = stderr_reader.join().unwrap_or_default();
-    if timed_out {
-        return Ok(Observation {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .proxy(None)
+        .timeout_global(Some(clamped))
+        .timeout_connect(Some(clamped))
+        .tls_config(tls_config)
+        .build()
+        .into();
+    let mut response = match agent.get(url).call() {
+        Ok(resp) => resp,
+        Err(error) => {
+            return Observation {
+                status: None,
+                body: vec![],
+                redirect: None,
+                failure: Some(classify_ureq_error(&error).into()),
+            };
+        }
+    };
+    let status = response.status().as_u16();
+    let redirect = response
+        .headers()
+        .get("location")
+        .and_then(|v| v.to_str().ok())
+        .filter(|s| !s.is_empty())
+        .map(|loc| {
+            let resolved = url::Url::parse(url)
+                .ok()
+                .and_then(|base| base.join(loc).ok())
+                .map(|u| u.to_string());
+            sanitize_redirect(resolved.as_deref().unwrap_or(loc))
+        });
+    if let Some(len) = response
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<usize>().ok())
+    {
+        if len > MAX_OBSERVATION_BYTES {
+            return Observation {
+                status: None,
+                body: vec![],
+                redirect: None,
+                failure: Some("response_too_large".into()),
+            };
+        }
+    }
+    let mut body = Vec::with_capacity(MAX_OBSERVATION_BYTES.min(4096));
+    let read_result = response
+        .body_mut()
+        .as_reader()
+        .take((MAX_OBSERVATION_BYTES + 1) as u64)
+        .read_to_end(&mut body);
+    if let Err(io) = read_result {
+        let failure = if matches!(io.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) {
+            "timeout"
+        } else {
+            "transport_failure"
+        };
+        return Observation {
             status: None,
             body: vec![],
             redirect: None,
-            failure: Some("timeout".into()),
-        });
+            failure: Some(failure.into()),
+        };
     }
-    if stdout_too_large {
-        return Ok(Observation {
+    if body.len() > MAX_OBSERVATION_BYTES {
+        return Observation {
             status: None,
             body: vec![],
             redirect: None,
             failure: Some("response_too_large".into()),
-        });
+        };
     }
-    let text = String::from_utf8_lossy(&stdout);
-    let (body, meta) = text.rsplit_once("\n__PACK_META__:").unwrap_or((&text, ""));
-    let mut fields = meta.trim().splitn(2, '\t');
-    let status = fields
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .filter(|s| *s != 0);
-    let redirect = fields
-        .next()
-        .filter(|s| !s.is_empty())
-        .map(sanitize_redirect);
-    let failure = if exit.success() {
-        None
-    } else {
-        let err = String::from_utf8_lossy(&stderr[..stderr.len().min(2048)]).to_ascii_lowercase();
-        Some(
-            if err.contains("timed out") {
-                "timeout"
-            } else if err.contains("ssl") || err.contains("certificate") || err.contains("tls") {
-                "tls_failure"
-            } else if err.contains("file size") || err.contains("too large") {
-                "response_too_large"
-            } else if err.contains("redirect") {
-                "redirect"
-            } else {
-                "transport_failure"
-            }
-            .to_owned(),
-        )
-    };
-    Ok(Observation {
-        status,
-        body: body.as_bytes().to_vec(),
+    Observation {
+        status: Some(status),
+        body,
         redirect,
-        failure,
-    })
-}
-
-/// Retain at most `limit + 1` bytes while draining the complete pipe so the child cannot block
-/// forever after the diagnostics size limit has been reached.
-fn drain_bounded(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
-    let mut retained = Vec::with_capacity(limit.min(4096));
-    let mut chunk = [0u8; 8192];
-    let mut too_large = false;
-    while let Ok(count) = reader.read(&mut chunk) {
-        if count == 0 {
-            break;
-        }
-        let keep = (limit + 1).saturating_sub(retained.len()).min(count);
-        retained.extend_from_slice(&chunk[..keep]);
-        too_large |= retained.len() > limit || keep < count;
+        failure: None,
     }
-    (retained, too_large)
 }
 
 fn sanitize_redirect(value: &str) -> String {
@@ -597,7 +809,18 @@ fn whistle_forbidden(body: &[u8]) -> bool {
 }
 
 /// Check the route from the outside, as the phone would reach it.
-pub fn check(curl: &Path, public_url: &str, timeout: Duration) -> Result<Check, String> {
+pub fn check(public_url: &str, timeout: Duration) -> Result<Check, String> {
+    let ssl_cert_file = std::env::var_os("SSL_CERT_FILE")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    check_with_ca(public_url, timeout, ssl_cert_file.as_deref())
+}
+
+fn check_with_ca(
+    public_url: &str,
+    timeout: Duration,
+    ssl_cert_file: Option<&Path>,
+) -> Result<Check, String> {
     let parsed =
         url::Url::parse(public_url).map_err(|_| "The saved route URL is invalid.".to_owned())?;
     let local_fixture = parsed.scheme() == "http"
@@ -615,13 +838,13 @@ pub fn check(curl: &Path, public_url: &str, timeout: Duration) -> Result<Check, 
     if !local_fixture && https_origin(public_url).is_err() {
         return Err("Route checks require a validated HTTPS origin. HTTP is allowed only for a loopback test fixture.".into());
     }
-    let health = observe(curl, &format!("{public_url}/v1/health"), timeout)?;
+    let health = observe(&format!("{public_url}/v1/health"), timeout, ssl_cert_file);
     // A throwaway topic: nobody subscribes to it, and the answer only depends on the token.
     let anon = observe(
-        curl,
         &format!("{public_url}/pack-auth-check/json?poll=1"),
         timeout,
-    )?;
+        ssl_cert_file,
+    );
     let health_ok = health.status == Some(200) && json_bool(&health.body, "healthy", true);
     let reachable = health_ok;
     let subscribers_need_token = anon.status == Some(403) && whistle_forbidden(&anon.body);
@@ -842,6 +1065,57 @@ mod tests {
         assert!(args.contains("ExitOnForwardFailure=yes"));
         assert!(args.contains(&format!("UserKnownHostsFile={}", f.known_hosts().display())));
 
+        // When pack-tunnel is available, use it for tuns.sh and self-hosted sish.
+        let pt = tunnel_command_with_tunnel(
+            &tuns,
+            &f,
+            Some(Path::new("/jni/libpack_tunnel.so")),
+            Path::new("ssh"),
+            Path::new("cf"),
+            18081,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(pt.program, PathBuf::from("/jni/libpack_tunnel.so"));
+        let pt_args = pt.args.join(" ");
+        assert!(pt_args.contains("--host tuns.sh"));
+        assert!(pt_args.contains("--port 22"));
+        assert!(pt_args.contains("--user alice"));
+        assert!(pt_args.contains("--remote-bind collie:80"));
+        assert!(pt_args.contains("--local-addr 127.0.0.1:18081"));
+        assert!(pt_args.contains(&format!("--known-hosts {}", f.known_hosts().display())));
+
+        let sish_key = TUNS_HOST_KEY.strip_prefix("tuns.sh ").unwrap();
+        let sish = Route::Sish {
+            relay_host: "Relay.Example.org".into(),
+            relay_port: 2222,
+            user: "alice".into(),
+            hostname: "Push.Example.org".into(),
+            host_key: sish_key.into(),
+        }
+        .validated()
+        .unwrap();
+        assert_eq!(sish.public_url(), "https://push.example.org");
+        assert_eq!(sish.tls_ends(), "Your SSH relay");
+        f.save(&sish, None, EndpointPolicy::SelfHostedOnly).unwrap();
+        assert!(fs::read_to_string(f.known_hosts())
+            .unwrap()
+            .starts_with("[relay.example.org]:2222 ssh-ed25519 "));
+        let sish_cmd = tunnel_command_with_tunnel(
+            &sish,
+            &f,
+            Some(Path::new("/jni/libpack_tunnel.so")),
+            Path::new("ssh"),
+            Path::new("cf"),
+            18081,
+        )
+        .unwrap()
+        .unwrap();
+        let sish_args = sish_cmd.args.join(" ");
+        assert!(sish_args.contains("--host relay.example.org"));
+        assert!(sish_args.contains("--port 2222"));
+        assert!(sish_args.contains("--remote-bind push.example.org:80"));
+
         let cf = Route::Cloudflare {
             hostname: "push.example.org".into(),
         };
@@ -865,147 +1139,189 @@ mod tests {
     }
 
     #[test]
-    fn ssh_key_is_made_once() {
+    fn ssh_key_is_made_once_in_pure_rust() {
         let (_d, f) = files();
-        let keygen = Path::new("ssh-keygen");
-        if Command::new(keygen).arg("-?").output().is_err() {
-            eprintln!("no ssh-keygen; skipped");
-            return;
-        }
-        let first = f.ensure_ssh_key(keygen).unwrap();
-        assert!(first.starts_with("ssh-ed25519 ") && first.ends_with(" collie-pack-tunnel"));
-        assert_eq!(f.ensure_ssh_key(keygen).unwrap(), first);
+        let first = f.ensure_ssh_key().unwrap();
+        assert!(
+            first.starts_with("ssh-ed25519 ") && first.ends_with(" collie-pack-tunnel"),
+            "{first}"
+        );
+        assert_eq!(f.ensure_ssh_key().unwrap(), first);
         assert_eq!(
             fs::metadata(f.ssh_key()).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        // Verify the generated private key parses cleanly as an OpenSSH Ed25519 key matching the public key.
+        let parsed = ssh_key::PrivateKey::read_openssh_file(&f.ssh_key()).unwrap();
+        assert_eq!(parsed.public_key().to_openssh().unwrap(), first);
+    }
+
+    fn spawn_http_fixture(
+        responses: Vec<(&'static str, Vec<u8>)>,
+        delay: Duration,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            for (head, body) in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut req = [0u8; 1024];
+                let _ = stream.read(&mut req);
+                if !delay.is_zero() {
+                    std::thread::sleep(delay);
+                }
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}"), handle)
     }
 
     #[test]
     fn check_reads_health_and_the_token_guard() {
-        let d = tempfile::tempdir().unwrap();
-        // Fake curl returns bounded bodies and its explicit write-out metadata.
-        let curl = |name: &str, anon: &str| {
-            let p = d.path().join(name);
-            crate::test_script(
-                &p,
-                &format!("for a; do u=$a; done\ncase $u in *health) printf '{{\"healthy\":true}}\\n__PACK_META__:200\\t\\n';; *auth-check*) if [ '{anon}' = 403 ]; then printf '{{\"code\":40301,\"http\":403,\"error\":\"forbidden\"}}'; else printf '{{}}'; fi; printf '\\n__PACK_META__:{anon}\\t\\n';; esac"),
-            );
-            p
-        };
-        let c = check(
-            &curl("guarded", "403"),
-            "https://x.example",
-            Duration::from_secs(1),
-        )
-        .unwrap();
+        let (base, server) = spawn_http_fixture(
+            vec![
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n",
+                    br#"{"healthy":true}"#.to_vec(),
+                ),
+                (
+                    "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: 45\r\nConnection: close\r\n\r\n",
+                    br#"{"code":40301,"http":403,"error":"forbidden"}"#.to_vec(),
+                ),
+            ],
+            Duration::ZERO,
+        );
+        let c = check(&base, Duration::from_secs(2)).unwrap();
+        server.join().unwrap();
         assert!(c.reachable && c.subscribers_need_token, "{c:?}");
-        let loopback = check(
-            &curl("loopback", "403"),
-            "http://127.0.0.1:18081",
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        assert!(loopback.reachable && loopback.subscribers_need_token);
-        let c = check(
-            &curl("open", "200"),
-            "https://x.example",
-            Duration::from_secs(1),
-        )
-        .unwrap();
+
+        let (base, server) = spawn_http_fixture(
+            vec![
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 16\r\nConnection: close\r\n\r\n",
+                    br#"{"healthy":true}"#.to_vec(),
+                ),
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n",
+                    b"{}".to_vec(),
+                ),
+            ],
+            Duration::ZERO,
+        );
+        let c = check(&base, Duration::from_secs(2)).unwrap();
+        server.join().unwrap();
         assert!(c.reachable && !c.subscribers_need_token);
         assert!(c.detail.contains("accepted an anonymous"), "{c:?}");
-        let none = d.path().join("none");
-        crate::test_script(&none, "exit 7");
-        let c = check(&none, "https://x.example", Duration::from_secs(1)).unwrap();
-        assert!(!c.reachable && c.health_result == "transport_failure");
-        assert!(check(&none, "http://example.com", Duration::from_secs(1))
+
+        // Closed loopback port -> transport_failure.
+        let unused_port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let c = check(
+            &format!("http://127.0.0.1:{unused_port}"),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(
+            !c.reachable && c.health_result == "transport_failure",
+            "{c:?}"
+        );
+
+        assert!(check("http://example.com", Duration::from_secs(1))
             .unwrap_err()
             .contains("loopback test fixture"));
     }
 
     #[test]
     fn check_classifies_proxy_tls_timeout_redirect_and_bounded_body() {
-        let d = tempfile::tempdir().unwrap();
-        let script = |name: &str, body: &str| {
-            let p = d.path().join(name);
-            crate::test_script(&p, body);
-            p
-        };
-        let url = "https://x.example";
-        let html403 = script("html403", "for a; do u=$a; done\ncase $u in *health) printf '<html>proxy</html>\\n__PACK_META__:200\\t\\n';; *) printf '<html>blocked</html>\\n__PACK_META__:403\\t\\n';; esac");
-        let c = check(&html403, url, Duration::from_secs(1)).unwrap();
+        let (base, server) = spawn_http_fixture(
+            vec![
+                (
+                    "HTTP/1.1 200 OK\r\nContent-Length: 18\r\nConnection: close\r\n\r\n",
+                    b"<html>proxy</html>".to_vec(),
+                ),
+                (
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 20\r\nConnection: close\r\n\r\n",
+                    b"<html>blocked</html>".to_vec(),
+                ),
+            ],
+            Duration::ZERO,
+        );
+        let c = check(&base, Duration::from_secs(2)).unwrap();
+        server.join().unwrap();
         assert_eq!(c.health_result, "unexpected_health_response");
         assert_eq!(c.anonymous_result, "ambiguous_forbidden");
 
-        let redirect = script(
-            "redirect",
-            "printf '\\n__PACK_META__:302\\thttps://other.example/path?token=dummy#frag\\n'",
+        let (base, server) = spawn_http_fixture(
+            vec![
+                (
+                    "HTTP/1.1 302 Found\r\nLocation: https://other.example/path?token=dummy#frag\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    vec![],
+                ),
+                (
+                    "HTTP/1.1 302 Found\r\nLocation: https://other.example/path?token=dummy#frag\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    vec![],
+                ),
+            ],
+            Duration::ZERO,
         );
-        let c = check(&redirect, url, Duration::from_secs(1)).unwrap();
+        let c = check(&base, Duration::from_secs(2)).unwrap();
+        server.join().unwrap();
         assert_eq!(c.health_result, "redirect");
         assert_eq!(c.anonymous_result, "redirect");
         assert!(c.detail.contains("https://other.example/path"));
         assert!(!c.detail.contains("dummy") && !c.detail.contains("frag"));
 
-        let tls = script(
-            "tls",
-            "echo 'curl: (60) SSL certificate problem' >&2; exit 60",
-        );
-        assert_eq!(
-            check(&tls, url, Duration::from_secs(1))
-                .unwrap()
-                .health_result,
-            "tls_failure"
-        );
-        let timeout = script(
-            "timeout",
-            "echo 'curl: (28) Operation timed out' >&2; exit 28",
-        );
-        assert_eq!(
-            check(&timeout, url, Duration::from_secs(1))
-                .unwrap()
-                .health_result,
-            "timeout"
-        );
-        let large = script("large", "yes x | head -c 30000");
-        assert_eq!(
-            check(&large, url, Duration::from_secs(1))
-                .unwrap()
-                .health_result,
-            "response_too_large"
-        );
-    }
-
-    #[test]
-    fn observe_drains_large_unknown_size_body_and_enforces_wall_time() {
+        // Invalid SSL_CERT_FILE fails closed with tls_failure.
         let d = tempfile::tempdir().unwrap();
-        let chunked = d.path().join("chunked");
-        crate::test_script(
-            &chunked,
-            "head -c 2000000 /dev/zero; printf '\\n__PACK_META__:200\\t\\n'",
-        );
-        let started = std::time::Instant::now();
-        let result = observe(&chunked, "http://127.0.0.1/health", Duration::from_secs(2)).unwrap();
-        assert_eq!(result.failure.as_deref(), Some("response_too_large"));
-        assert!(
-            started.elapsed() < Duration::from_secs(3),
-            "oversized output must not block wait"
-        );
-
-        let ignores_timeout = d.path().join("ignores-timeout");
-        crate::test_script(&ignores_timeout, "exec sleep 20");
-        let started = std::time::Instant::now();
-        let result = observe(
-            &ignores_timeout,
-            "http://127.0.0.1/health",
+        let bad_ca = d.path().join("bad-ca.pem");
+        fs::write(&bad_ca, b"not a pem certificate").unwrap();
+        let c = check_with_ca(
+            "https://example.invalid",
             Duration::from_secs(1),
+            Some(&bad_ca),
         )
         .unwrap();
-        assert_eq!(result.failure.as_deref(), Some("timeout"));
+        assert_eq!(c.health_result, "tls_failure");
+
+        // Oversized body without Content-Length (Connection: close streaming) triggers response_too_large.
+        let (base, server) = spawn_http_fixture(
+            vec![
+                (
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                    vec![b'x'; 30_000],
+                ),
+                (
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n",
+                    vec![b'x'; 30_000],
+                ),
+            ],
+            Duration::ZERO,
+        );
+        let c = check(&base, Duration::from_secs(2)).unwrap();
+        server.join().unwrap();
+        assert_eq!(c.health_result, "response_too_large");
+
+        // Slow server triggers timeout within wall-time limit.
+        let (base, _server) = spawn_http_fixture(
+            vec![(
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n",
+                b"{}".to_vec(),
+            )],
+            Duration::from_secs(4),
+        );
+        let started = std::time::Instant::now();
+        let obs = observe(&format!("{base}/v1/health"), Duration::from_secs(1), None);
+        assert_eq!(obs.failure.as_deref(), Some("timeout"));
         assert!(
             started.elapsed() < Duration::from_secs(3),
-            "the wall-time limit must kill the child"
+            "timeout must bound wall time"
         );
     }
 

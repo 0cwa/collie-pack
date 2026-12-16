@@ -1,0 +1,407 @@
+package dev.collie.pack.host
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import android.util.Log
+import androidx.core.app.NotificationCompat
+import dev.collie.pack.MainActivity
+import dev.collie.pack.R
+import dev.collie.pack.proto.LocalSocketSupervisorClient
+import dev.collie.pack.proto.PackRequest
+import dev.collie.pack.proto.PackStatus
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Dedicated `:host` foreground service that owns the `pack-headless` daemon process,
+ * exports the Android CA bundle, manages the optional `PARTIAL_WAKE_LOCK`, tracks
+ * default network changes, and maintains the persistent hosting notification.
+ */
+class PackHostService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+    private lateinit var paths: HostPaths
+    private lateinit var prefsStore: HostPrefsStore
+    private lateinit var daemon: PackDaemonProcess
+    private lateinit var supervisorClient: LocalSocketSupervisorClient
+
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var statusLoopJob: Job? = null
+
+    @Volatile
+    private var daemonState: PackDaemonProcess.DaemonState = PackDaemonProcess.DaemonState.STOPPED
+
+    @Volatile
+    private var lastStatus: PackStatus? = null
+
+    @Volatile
+    private var stopping = false
+
+    @Volatile
+    private var lastNotificationContent: Pair<String, String>? = null
+
+    private val statusRefreshInFlight = AtomicBoolean(false)
+
+    override fun onCreate() {
+        super.onCreate()
+        paths = HostPaths.fromContext(this)
+        prefsStore = HostPrefsStore(paths.prefsFile)
+        supervisorClient = LocalSocketSupervisorClient(paths.socketFile.absolutePath)
+        daemon = PackDaemonProcess(
+            nativeLibraryDir = applicationInfo.nativeLibraryDir,
+            paths = paths,
+            scope = serviceScope,
+            shouldKeepRunning = { !stopping && prefsStore.load().hostingRequested },
+            onStateChanged = { state ->
+                daemonState = state
+                updateNotificationSafe()
+            },
+        )
+        ensureNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                handleStopHosting(startId)
+                return START_NOT_STICKY
+            }
+            ACTION_REFRESH_PREFS -> {
+                val prefs = prefsStore.load()
+                if (prefs.hostingRequested && !stopping) {
+                    if (!promoteForegroundSafe()) {
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
+                    syncWakeLock(prefs.keepAwake)
+                    exportCaBundleSafe(prefs.trustUserCAs)
+                    updateNotificationSafe()
+                } else {
+                    handleStopHosting(startId)
+                }
+                return START_STICKY
+            }
+            else -> {
+                val prefs = if (intent?.action == ACTION_START) {
+                    prefsStore.update { it.copy(hostingRequested = true) }
+                } else {
+                    // System START_STICKY restart with null intent: honor persisted intent.
+                    prefsStore.load()
+                }
+                if (!prefs.hostingRequested) {
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                stopping = false
+                if (!promoteForegroundSafe()) {
+                    // Do not run the daemon in an unpromoted background service; keep
+                    // hostingRequested=true so BootReceiver or next app launch can resume.
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
+                syncWakeLock(prefs.keepAwake)
+                exportCaBundleSafe(prefs.trustUserCAs)
+                registerNetworkCallbackIfNeeded()
+                daemon.start()
+                startStatusPollingIfNeeded()
+                return START_STICKY
+            }
+        }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Intentionally leave hosting running when the user swipes the UI task away.
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        unregisterNetworkCallback()
+        statusLoopJob?.cancel()
+        if (::daemon.isInitialized) {
+            daemon.shutdownNow()
+        }
+        releaseWakeLock()
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun handleStopHosting(stopStartId: Int) {
+        if (stopping) return
+        stopping = true
+        prefsStore.update { it.copy(hostingRequested = false) }
+        statusLoopJob?.cancel()
+        unregisterNetworkCallback()
+        serviceScope.launch {
+            daemon.stop()
+            // Re-check after stop completes: if the user tapped Start again while stopping,
+            // resume cleanly instead of calling stopSelf() on top of the new session.
+            if (!stopping || prefsStore.load().hostingRequested) {
+                daemon.start()
+                startStatusPollingIfNeeded()
+                return@launch
+            }
+            releaseWakeLock()
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Throwable) {
+            }
+            stopSelf(stopStartId)
+        }
+    }
+
+    private fun exportCaBundleSafe(includeUserCAs: Boolean) {
+        try {
+            paths.ensurePrivateDirs()
+            val count = CaBundleExporter.exportAndroidCaBundle(
+                targetFile = paths.caBundleFile,
+                includeUserCAs = includeUserCAs,
+            )
+            Log.i(TAG, "Exported $count CA certificates (includeUserCAs=$includeUserCAs)")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to export Android CA bundle: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun syncWakeLock(keepAwake: Boolean) {
+        if (keepAwake) {
+            val current = wakeLock
+            if (current != null && current.isHeld) return
+            try {
+                val pm = getSystemService(POWER_SERVICE) as? PowerManager ?: return
+                val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+                wakeLock = lock
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not acquire wake lock: ${e.javaClass.simpleName}")
+            }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        val lock = wakeLock
+        wakeLock = null
+        if (lock != null && lock.isHeld) {
+            try {
+                lock.release()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun registerNetworkCallbackIfNeeded() {
+        if (networkCallback != null) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                triggerImmediateStatusRefresh()
+            }
+
+            override fun onLost(network: Network) {
+                triggerImmediateStatusRefresh()
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                triggerImmediateStatusRefresh()
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register network callback: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val callback = networkCallback ?: return
+        networkCallback = null
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        try {
+            cm.unregisterNetworkCallback(callback)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun startStatusPollingIfNeeded() {
+        if (statusLoopJob?.isActive == true) return
+        statusLoopJob = serviceScope.launch {
+            while (isActive && !stopping) {
+                refreshStatusOnce()
+                delay(NOTIFICATION_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    private fun triggerImmediateStatusRefresh() {
+        if (stopping) return
+        if (!statusRefreshInFlight.compareAndSet(false, true)) return
+        serviceScope.launch {
+            try {
+                refreshStatusOnce()
+            } finally {
+                statusRefreshInFlight.set(false)
+            }
+        }
+    }
+
+    private suspend fun refreshStatusOnce() {
+        val reply = supervisorClient.send(PackRequest.Status, timeoutMs = 2_500).getOrNull()
+        if (reply != null && reply.ok && reply.status != null) {
+            lastStatus = reply.status
+        }
+        updateNotificationSafe()
+    }
+
+    private fun ensureNotificationChannel() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.notification_channel_host_name),
+            NotificationManager.IMPORTANCE_LOW,
+        ).apply {
+            description = getString(R.string.notification_channel_host_description)
+            setShowBadge(false)
+        }
+        nm.createNotificationChannel(channel)
+    }
+
+    private fun promoteForegroundSafe(): Boolean {
+        val notification = buildNotification()
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            true
+        } catch (e: Exception) {
+            Log.e(TAG, "startForeground failed: ${e.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private fun updateNotificationSafe() {
+        if (stopping) return
+        val content = notificationContent()
+        if (lastNotificationContent == content) return
+        lastNotificationContent = content
+        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        try {
+            nm.notify(NOTIFICATION_ID, buildNotification(content))
+        } catch (_: SecurityException) {
+            // POST_NOTIFICATIONS denied; hosting still continues safely.
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun notificationContent(): Pair<String, String> {
+        val status = lastStatus
+        val title = when (daemonState) {
+            PackDaemonProcess.DaemonState.RUNNING -> "Collie Pack hosting active"
+            PackDaemonProcess.DaemonState.STARTING -> "Collie Pack starting…"
+            PackDaemonProcess.DaemonState.BACKOFF -> "Collie Pack restarting…"
+            PackDaemonProcess.DaemonState.FAILED -> "Collie Pack host error"
+            PackDaemonProcess.DaemonState.STOPPED -> "Collie Pack stopped"
+        }
+
+        val text = if (status != null) {
+            val relayPart = "Relay: ${status.colliesocket.state}"
+            val routePart = status.remote?.let { remote ->
+                val tunnelState = remote.tunnel?.state?.let { " ($it)" } ?: ""
+                "Route: ${remote.publicUrl}$tunnelState"
+            } ?: "Route: Public ntfy"
+            "$relayPart • $routePart"
+        } else {
+            when (daemonState) {
+                PackDaemonProcess.DaemonState.RUNNING -> "Supervisor running • waiting for status"
+                PackDaemonProcess.DaemonState.BACKOFF -> "Supervisor exited; backing off before restart"
+                PackDaemonProcess.DaemonState.FAILED -> "Unable to start pack-headless sidecar"
+                else -> "Preparing encrypted push relay host"
+            }
+        }
+        return title to text
+    }
+
+    private fun buildNotification(content: Pair<String, String> = notificationContent()): Notification {
+        lastNotificationContent = content
+        val (title, text) = content
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_pack)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setContentIntent(openIntent)
+            .addAction(0, "Stop", stopPendingIntent)
+            .build()
+    }
+
+    companion object {
+        private const val TAG = "PackHostService"
+        const val CHANNEL_ID = "collie_pack_hosting"
+        const val NOTIFICATION_ID = 1001
+
+        const val ACTION_START = "dev.collie.pack.action.START_HOSTING"
+        const val ACTION_STOP = "dev.collie.pack.action.STOP_HOSTING"
+        const val ACTION_REFRESH_PREFS = "dev.collie.pack.action.REFRESH_PREFS"
+
+        private const val NOTIFICATION_POLL_INTERVAL_MS = 5_000L
+        private const val WAKE_LOCK_TAG = "dev.collie.pack:host"
+
+        fun startIntent(context: Context): Intent =
+            Intent(context, PackHostService::class.java).setAction(ACTION_START)
+
+        fun stopIntent(context: Context): Intent =
+            Intent(context, PackHostService::class.java).setAction(ACTION_STOP)
+
+        fun refreshPrefsIntent(context: Context): Intent =
+            Intent(context, PackHostService::class.java).setAction(ACTION_REFRESH_PREFS)
+    }
+}

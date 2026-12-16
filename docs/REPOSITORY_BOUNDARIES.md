@@ -6,7 +6,7 @@ cross-repository execution rules.
 
 | Repository | Owns |
 | --- | --- |
-| `collie-pack` | Tauri app, sidecar lifecycle, UnifiedPush setup, packaging and combined integration work |
+| `collie-pack` | Tauri desktop app, Android spare-phone host app (`android/`), sidecar lifecycle, UnifiedPush setup, packaging and combined integration work |
 | `colliesocket` | Signal-facing sender, enrollment, server, encrypted-push contract and canonical fixtures |
 | `collie-whistle` | Push provider and its conformance tests |
 | `collieim-android` | Android app source, upstream merges and app-owned build/release workflows |
@@ -35,6 +35,7 @@ cross-repository execution rules.
 The executable pins are owned by each build route:
 
 - [Desktop sidecars](../desktop/test/build-sidecars.sh).
+- [Android sidecars](../android/build-sidecars.sh).
 - [Hosted sidecars](../hosted/build-sidecars.sh).
 - [Compose sidecars](../compose/compose.yml).
 

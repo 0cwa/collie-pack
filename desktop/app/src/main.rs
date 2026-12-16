@@ -318,10 +318,8 @@ fn set_route(
     cloudflare_token: Option<String>,
     endpoint_policy: EndpointPolicy,
 ) -> Result<Status, String> {
-    if let Route::Tuns { .. } = route {
-        app.dirs
-            .remote()
-            .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
+    if route.uses_ssh() {
+        app.dirs.remote().ensure_ssh_key()?;
     }
     route_request(
         &app,
@@ -445,9 +443,7 @@ fn app_log_runtime() -> pack_core::proto::RuntimeKind {
 /// Pack's public SSH key, for the user to add to their pico.sh account (made on first request).
 #[tauri::command]
 fn tuns_ssh_key(app: tauri::State<App>) -> Result<String, String> {
-    app.dirs
-        .remote()
-        .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)
+    app.dirs.remote().ensure_ssh_key()
 }
 
 /// What the phone's ntfy app needs for the public provider: any user name, and the token as its password.

@@ -122,7 +122,7 @@ fn public_provider_passes_the_route_check() {
     let base = format!("http://127.0.0.1:{port}");
     let t = Instant::now();
     let check = loop {
-        let c = remote::check(Path::new("curl"), &base, Duration::from_secs(2)).unwrap();
+        let c = remote::check(&base, Duration::from_secs(2)).unwrap();
         if c.reachable || t.elapsed() > Duration::from_secs(10) {
             break c;
         }

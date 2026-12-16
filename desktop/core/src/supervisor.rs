@@ -7,13 +7,16 @@ use crate::{
     enrollment, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
-    proto::{PairingIntent, PhoneProvider, RemoteStatus, Reply, Request, Status},
+    proto::{
+        LogTail, PairingIntent, PhoneProvider, ProviderCredentials, RemoteStatus, Reply, Request,
+        Status,
+    },
     remote::{self, EndpointPolicy, PublicConfig, Route},
-    sidecar::{Sidecar, Spec},
+    sidecar::{InheritedFd, Sidecar, Spec},
 };
 use std::{
     fs::{self, OpenOptions, TryLockError},
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
@@ -26,6 +29,11 @@ use std::{
 };
 
 const MAX_PAIRING_CONNECTIONS: usize = 4;
+const DEVICE_CACHE_TTL: Duration = Duration::from_secs(30);
+const DEVICE_UNVERIFIED_TTL: Duration = Duration::from_secs(5);
+const MAX_LOG_TAIL_BYTES: u64 = 64 * 1024;
+const DEFAULT_LOG_LINES: usize = 200;
+const MAX_LOG_LINES: usize = 1000;
 static TERM: AtomicBool = AtomicBool::new(false);
 extern "C" fn on_term(_: libc::c_int) {
     TERM.store(true, Ordering::SeqCst);
@@ -106,14 +114,42 @@ fn listening(port: u16) -> bool {
 
 /// Check that the configured port belongs to this supervised child, not another process sharing
 /// the host network namespace. Probe between ownership checks to guard against a restart race.
+///
+/// When `pack-core` bound the listener socket itself and passed it to the child as an inherited FD,
+/// ownership is verified by construction without reading `/proc/<pid>/net/tcp` (blocked by SELinux on Android).
 fn sidecar_responding(sidecar: &Sidecar, port: u16, probe: impl FnOnce(u16) -> bool) -> bool {
     let Some(pid) = sidecar.snapshot().0 else {
         return false;
     };
+    if sidecar.has_inherited_fd() {
+        return probe(port) && sidecar.snapshot().0 == Some(pid);
+    }
     owns_listener(pid, port)
         && probe(port)
         && owns_listener(pid, port)
         && sidecar.snapshot().0 == Some(pid)
+}
+
+/// Whistle loopback health probe used when `pack-core` owns the inherited listener FD
+/// (a bare TCP connect would succeed against the kernel backlog before the child accepts).
+fn whistle_ready(port: u16) -> bool {
+    let Ok(mut s) = TcpStream::connect_timeout(
+        &SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+        Duration::from_millis(300),
+    ) else {
+        return false;
+    };
+    let _ = s.set_read_timeout(Some(Duration::from_secs(1)));
+    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+    if s.write_all(b"GET /v1/health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 16];
+    s.read(&mut buf)
+        .map(|n| buf[..n].starts_with(b"HTTP/1.1 200") || buf[..n].starts_with(b"HTTP/1.0 200"))
+        .unwrap_or(false)
 }
 
 fn owns_listener(pid: u32, port: u16) -> bool {
@@ -184,6 +220,14 @@ struct PairingRun {
     enrollment: Option<enrollment::Device>,
 }
 
+fn is_lan_ipv4(ip: Ipv4Addr, allow_cgnat: bool) -> bool {
+    let o = ip.octets();
+    let rfc1918 =
+        o[0] == 10 || (o[0] == 172 && (16..=31).contains(&o[1])) || (o[0] == 192 && o[1] == 168);
+    let cgnat = allow_cgnat && o[0] == 100 && (64..=127).contains(&o[1]);
+    (rfc1918 || cgnat) && !ip.is_loopback() && !ip.is_unspecified()
+}
+
 fn local_lan_ip() -> Option<Ipv4Addr> {
     let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
     socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
@@ -191,12 +235,8 @@ fn local_lan_ip() -> Option<Ipv4Addr> {
         std::net::IpAddr::V4(ip) => ip,
         _ => return None,
     };
-    let o = ip.octets();
-    let private = o[0] == 10
-        || (o[0] == 172 && (16..=31).contains(&o[1]))
-        || (o[0] == 192 && o[1] == 168)
-        || (o[0] == 100 && (64..=127).contains(&o[1]));
-    (private && !ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+    // On Android, carrier cellular networks use 100.64.0.0/10 (CGNAT) which is unreachable from a peer phone.
+    is_lan_ipv4(ip, !cfg!(target_os = "android")).then_some(ip)
 }
 
 fn valid_submit_url(value: &str) -> bool {
@@ -304,6 +344,7 @@ struct DeviceSnapshot {
 
 struct Services {
     colliesocket: Sidecar,
+    ready_listener: Option<Arc<TcpListener>>,
     relay_env: Vec<(String, String)>,
     remote: Option<RemoteRun>,
     saved_route: Option<PublicConfig>,
@@ -340,21 +381,35 @@ fn start_remote(
     let token = files
         .provider_token_value()
         .ok_or("The public push server has no subscriber password yet. Save the route again.")?;
-    if let Route::Tuns { .. } = route {
-        if !files.ssh_key().is_file() {
-            return Err(
-                "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again."
-                    .into(),
-            );
-        }
+    if route.uses_ssh() && !files.ssh_key().is_file() {
+        return Err(
+            "Pack’s SSH key for this tunnel is missing. Generate or copy the SSH key and try again."
+                .into(),
+        );
     }
-    let tunnel = remote::tunnel_command(
+    let tunnel = remote::tunnel_command_with_tunnel(
         &route,
         &files,
+        bins.tunnel_bin(),
         &bins.ssh,
         &bins.cloudflared,
         settings.public_whistle_port,
     )?;
+    let inherited_fds = if settings.inherit_listener_fds {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, settings.public_whistle_port))
+            .map_err(|e| {
+                format!(
+                    "Could not bind public Whistle listener on 127.0.0.1:{}: {e}",
+                    settings.public_whistle_port
+                )
+            })?;
+        vec![InheritedFd {
+            env_var: "WHISTLE_LISTEN_FD".into(),
+            listener: Arc::new(listener),
+        }]
+    } else {
+        vec![]
+    };
     let provider = Sidecar::new(
         Spec {
             program: bins.whistle.clone(),
@@ -367,6 +422,7 @@ fn start_remote(
                 ),
                 ("WHISTLE_TOKEN".into(), token),
             ],
+            inherited_fds,
             log: dirs.logs().join("whistle-public.log"),
             backoff: BACKOFF,
             max_backoff: MAX_BACKOFF,
@@ -380,6 +436,7 @@ fn start_remote(
                 clear_env: false,
                 args: t.args,
                 envs: t.envs,
+                inherited_fds: vec![],
                 log: dirs.logs().join("tunnel.log"),
                 // A refused name or key will not fix itself quickly: retry, but not in a tight loop.
                 backoff: Duration::from_secs(5),
@@ -414,7 +471,21 @@ fn relay_env(public: Option<&PublicConfig>) -> Vec<(String, String)> {
     env
 }
 
-fn relay(dirs: &Dirs, bins: &Bins, env: &[(String, String)], wanted: bool) -> Sidecar {
+fn relay(
+    dirs: &Dirs,
+    bins: &Bins,
+    env: &[(String, String)],
+    ready_listener: Option<Arc<TcpListener>>,
+    wanted: bool,
+) -> Sidecar {
+    let inherited_fds = ready_listener
+        .map(|listener| {
+            vec![InheritedFd {
+                env_var: "READY_LISTEN_FD".into(),
+                listener,
+            }]
+        })
+        .unwrap_or_default();
     Sidecar::new(
         Spec {
             program: bins.colliesocket.clone(),
@@ -425,6 +496,7 @@ fn relay(dirs: &Dirs, bins: &Bins, env: &[(String, String)], wanted: bool) -> Si
                 "server".into(),
             ],
             envs: env.to_vec(),
+            inherited_fds,
             log: dirs.logs().join("colliesocket.log"),
             backoff: BACKOFF,
             max_backoff: MAX_BACKOFF,
@@ -708,6 +780,10 @@ impl Supervisor {
         )
     }
 
+    fn invalidate_devices(&self) {
+        *self.devices.lock().unwrap() = None;
+    }
+
     fn read_devices(&self, env: &[(String, String)]) -> Option<Vec<enrollment::Device>> {
         enrollment::status(
             &self.bins.colliesocket,
@@ -718,9 +794,13 @@ impl Supervisor {
 
     fn devices(&self, env: &[(String, String)]) -> (Vec<enrollment::Device>, bool) {
         let mut cache = self.devices.lock().unwrap();
+        let ttl = match cache.as_ref().and_then(|s| s.reported.as_ref()) {
+            Some(_) => DEVICE_CACHE_TTL,
+            None => DEVICE_UNVERIFIED_TTL,
+        };
         if cache
             .as_ref()
-            .is_none_or(|snapshot| snapshot.checked_at.elapsed() >= Duration::from_secs(5))
+            .is_none_or(|snapshot| snapshot.checked_at.elapsed() >= ttl)
         {
             let result = self.read_devices(env);
             *cache = Some(DeviceSnapshot {
@@ -770,18 +850,30 @@ impl Supervisor {
                 endpoint_policy: saved.endpoint_policy,
                 provider: active
                     .map(|r| {
-                        r.provider.status(sidecar_responding(
-                            &r.provider,
-                            self.settings.public_whistle_port,
-                            listening,
-                        ))
+                        let responding = if r.provider.has_inherited_fd() {
+                            sidecar_responding(
+                                &r.provider,
+                                self.settings.public_whistle_port,
+                                whistle_ready,
+                            )
+                        } else {
+                            sidecar_responding(
+                                &r.provider,
+                                self.settings.public_whistle_port,
+                                listening,
+                            )
+                        };
+                        r.provider.status(responding)
                     })
                     .unwrap_or_else(stopped),
                 tunnel: active
                     .and_then(|r| r.tunnel.as_ref().map(|t| t.status(true)))
                     .or_else(|| {
-                        matches!(saved.route, Route::Tuns { .. } | Route::Cloudflare { .. })
-                            .then(stopped)
+                        matches!(
+                            saved.route,
+                            Route::Tuns { .. } | Route::Sish { .. } | Route::Cloudflare { .. }
+                        )
+                        .then(stopped)
                     }),
                 route_revision: services.route_revision,
                 supervisor_instance: services.supervisor_instance.clone(),
@@ -849,6 +941,7 @@ impl Supervisor {
         services.route_error = None;
         services.remote = None;
         self.update_relay_policy(&mut services, None);
+        self.invalidate_devices();
         drop(services);
         self.status_reply()
     }
@@ -858,7 +951,13 @@ impl Supervisor {
         if services.relay_env != env {
             let wanted = services.colliesocket.wanted();
             services.colliesocket.stop();
-            services.colliesocket = relay(&self.dirs, &self.bins, &env, wanted);
+            services.colliesocket = relay(
+                &self.dirs,
+                &self.bins,
+                &env,
+                services.ready_listener.clone(),
+                wanted,
+            );
             services.relay_env = env;
         }
     }
@@ -876,6 +975,46 @@ impl Supervisor {
                 Reply {
                     ok: true,
                     detail: serde_json::to_value(info).ok(),
+                    ..Default::default()
+                }
+            }
+            Request::ReadLogs { service, max_lines } => {
+                match read_service_logs(&self.dirs, &service, max_lines) {
+                    Ok(tail) => Reply {
+                        ok: true,
+                        detail: serde_json::to_value(tail).ok(),
+                        ..Default::default()
+                    },
+                    Err(error) => Reply::err(error),
+                }
+            }
+            Request::SshPublicKey => match self.dirs.remote().ensure_ssh_key() {
+                Ok(public_key) => Reply {
+                    ok: true,
+                    detail: Some(serde_json::json!({ "public_key": public_key })),
+                    ..Default::default()
+                },
+                Err(error) => Reply::err(error),
+            },
+            Request::ProviderCredentials => {
+                let services = self.services.lock().unwrap();
+                let Some(saved) = services.saved_route.as_ref() else {
+                    return Reply::err("No public push server route is configured.");
+                };
+                let Some(password) = self.dirs.remote().provider_token_value() else {
+                    return Reply::err(
+                        "The public push server has no subscriber password yet. Save the route again.",
+                    );
+                };
+                let creds = ProviderCredentials {
+                    public_url: saved.route.public_url(),
+                    user: "collie".into(),
+                    password,
+                    tls_ends: saved.route.tls_ends().into(),
+                };
+                Reply {
+                    ok: true,
+                    detail: serde_json::to_value(creds).ok(),
                     ..Default::default()
                 }
             }
@@ -975,7 +1114,7 @@ impl Supervisor {
                     &receiver_id,
                 ) {
                     Ok(value) => {
-                        *self.devices.lock().unwrap() = None;
+                        self.invalidate_devices();
                         Reply {
                             ok: true,
                             detail: Some(value),
@@ -1061,7 +1200,7 @@ impl Supervisor {
                                 .map(|error| {
                                     format!("Could not save Pack's enrollment marker: {error}")
                                 });
-                        *self.devices.lock().unwrap() = None;
+                        self.invalidate_devices();
                         if !self.dirs.relay_paused().exists() {
                             self.services.lock().unwrap().colliesocket.start();
                         }
@@ -1111,9 +1250,9 @@ impl Supervisor {
                 let _change = self.changes.lock().unwrap();
                 let mut services = self.services.lock().unwrap();
                 let files = self.dirs.remote();
-                if matches!(route, Route::Tuns { .. }) && !files.ssh_key().is_file() {
+                if route.uses_ssh() && !files.ssh_key().is_file() {
                     return Reply::err(
-                        "Pack’s SSH key for tuns.sh is missing. Open Push Server & Public Access and try again.",
+                        "Pack’s SSH key for this tunnel is missing. Open Push Server & Public Access and try again.",
                     );
                 }
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
@@ -1132,6 +1271,7 @@ impl Supervisor {
                     endpoint_policy,
                 };
                 self.update_relay_policy(&mut services, Some(&config));
+                self.invalidate_devices();
                 match start_remote(&self.dirs, &self.bins, &self.settings, config) {
                     Ok(r) => services.remote = Some(r),
                     Err(e) => {
@@ -1140,6 +1280,28 @@ impl Supervisor {
                         return Reply::err(e);
                     }
                 }
+                drop(services);
+                self.status_reply()
+            }
+            Request::SetEndpointPolicy { endpoint_policy } => {
+                let _change = self.changes.lock().unwrap();
+                let mut services = self.services.lock().unwrap();
+                let Some(saved) = services.saved_route.clone() else {
+                    return Reply::err(
+                        "No public push server route is configured. External push providers are already allowed.",
+                    );
+                };
+                if let Err(e) = self.dirs.remote().save(&saved.route, None, endpoint_policy) {
+                    return Reply::err(e);
+                }
+                let updated = PublicConfig {
+                    route: saved.route,
+                    endpoint_policy,
+                };
+                services.route_revision = services.route_revision.wrapping_add(1);
+                services.saved_route = Some(updated.clone());
+                self.update_relay_policy(&mut services, Some(&updated));
+                self.invalidate_devices();
                 drop(services);
                 self.status_reply()
             }
@@ -1161,6 +1323,7 @@ impl Supervisor {
                 if let Err(e) = saved {
                     return Reply::err(format!("Could not save the relay pause setting: {e}"));
                 }
+                self.invalidate_devices();
                 let services = self.services.lock().unwrap();
                 let (devices, verified) = self.devices(&services.relay_env);
                 let enrolled = has_enrollment(&self.dirs, verified.then_some(&devices));
@@ -1169,6 +1332,12 @@ impl Supervisor {
                 self.status_reply()
             }
             Request::SetLocalProvider { enabled } => {
+                if cfg!(target_os = "android") {
+                    let _ = enabled;
+                    return Reply::err(
+                        "The local unauthenticated KDE push server is not available on Android.",
+                    );
+                }
                 let _change = self.changes.lock().unwrap();
                 if let Err(e) = remote::write_private(
                     &self.dirs.local_provider_preference(),
@@ -1221,7 +1390,7 @@ impl Supervisor {
                     Some((url, identity)) => (url, identity),
                     None => return Reply::err("No public push server route is configured."),
                 };
-                match remote::check(&self.bins.curl, &url, Duration::from_secs(15)) {
+                match remote::check(&url, Duration::from_secs(15)) {
                     Ok(mut c) => {
                         let s = self.services.lock().unwrap();
                         let now_current = s.route_revision == identity.route_revision
@@ -1265,7 +1434,7 @@ impl Supervisor {
                                 ..Reply::err(format!("imported, but cannot record it: {e}"))
                             };
                         }
-                        *self.devices.lock().unwrap() = None;
+                        self.invalidate_devices();
                         if !self.dirs.relay_paused().exists() {
                             self.services.lock().unwrap().colliesocket.start();
                         }
@@ -1385,12 +1554,29 @@ pub fn run_with_ready_callback(
     settings: Settings,
     ready: impl FnOnce(),
 ) -> Result<(), Error> {
-    run_impl(dirs, bins, settings, cfg!(feature = "desktop"), ready)
+    run_impl(
+        dirs,
+        bins,
+        settings,
+        cfg!(feature = "desktop"),
+        Arc::new(AtomicBool::new(false)),
+        ready,
+    )
 }
 
 /// Run the same sidecar supervisor without probing KDE's D-Bus provider.
 pub fn run_headless(dirs: Dirs, bins: Bins, settings: Settings) -> Result<(), Error> {
-    run_impl(dirs, bins, settings, false, || {})
+    run_headless_with_shutdown(dirs, bins, settings, Arc::new(AtomicBool::new(false)))
+}
+
+/// Run the headless supervisor until asked to stop via `Stop`, `SIGTERM`, `SIGINT`, or `shutdown`.
+pub fn run_headless_with_shutdown(
+    dirs: Dirs,
+    bins: Bins,
+    settings: Settings,
+    shutdown: Arc<AtomicBool>,
+) -> Result<(), Error> {
+    run_impl(dirs, bins, settings, false, shutdown, || {})
 }
 
 fn run_impl(
@@ -1398,6 +1584,7 @@ fn run_impl(
     bins: Bins,
     settings: Settings,
     desktop_integration: bool,
+    shutdown: Arc<AtomicBool>,
     ready: impl FnOnce(),
 ) -> Result<(), Error> {
     private_dir(&dirs.runtime)?;
@@ -1442,6 +1629,11 @@ fn run_impl(
         libc::signal(libc::SIGINT, on_term as extern "C" fn(libc::c_int) as usize);
     }
     let (base, max) = (BACKOFF, MAX_BACKOFF);
+    let local_whistle_wanted = if cfg!(target_os = "android") {
+        false
+    } else {
+        fs::read_to_string(dirs.local_provider_preference()).is_ok_and(|s| s.trim() == "on")
+    };
     let whistle = Sidecar::new(
         Spec {
             program: bins.whistle.clone(),
@@ -1451,20 +1643,34 @@ fn run_impl(
                 "WHISTLE_LISTEN".into(),
                 format!("127.0.0.1:{}", settings.whistle_port),
             )],
+            inherited_fds: vec![],
             log: dirs.logs().join("whistle.log"),
             backoff: base,
             max_backoff: max,
         },
-        fs::read_to_string(dirs.local_provider_preference()).is_ok_and(|s| s.trim() == "on"),
+        local_whistle_wanted,
     );
     let public = dirs.remote().load();
     let saved_route = public.clone();
     let env = relay_env(public.as_ref());
     let devices = enrollment::status(&bins.colliesocket, &cfg, &env);
+    let ready_listener = if settings.inherit_listener_fds {
+        Some(Arc::new(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, settings.ready_port)).map_err(|e| {
+                Error::Io(format!(
+                    "cannot bind CollieSocket readiness listener on 127.0.0.1:{}: {e}",
+                    settings.ready_port
+                ))
+            })?,
+        ))
+    } else {
+        None
+    };
     let colliesocket = relay(
         &dirs,
         &bins,
         &env,
+        ready_listener.clone(),
         !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
     );
     let mut route_error = None;
@@ -1496,6 +1702,7 @@ fn run_impl(
         barkup,
         services: Mutex::new(Services {
             colliesocket,
+            ready_listener,
             relay_env: env,
             remote,
             saved_route,
@@ -1548,7 +1755,10 @@ fn run_impl(
         &format!("supervisor started, pid {}", std::process::id()),
     );
     ready();
-    while !TERM.load(Ordering::SeqCst) && !sup.stop.load(Ordering::SeqCst) {
+    while !TERM.load(Ordering::SeqCst)
+        && !shutdown.load(Ordering::SeqCst)
+        && !sup.stop.load(Ordering::SeqCst)
+    {
         match listener.accept() {
             Ok((conn, _)) => {
                 let s = sup.clone();
@@ -1581,6 +1791,68 @@ fn run_impl(
     let _ = fs::remove_file(&sock);
     drop(lock);
     Ok(())
+}
+
+fn read_service_logs(
+    dirs: &Dirs,
+    service: &str,
+    max_lines: Option<usize>,
+) -> Result<LogTail, String> {
+    let file_name = match service {
+        "supervisor" => "supervisor.log",
+        "colliesocket" => "colliesocket.log",
+        "whistle_local" => "whistle.log",
+        "whistle_public" => "whistle-public.log",
+        "connector" => "tunnel.log",
+        "backup" => "barkup.log",
+        _ => return Err(format!("unknown log service {service:?}")),
+    };
+    let limit = max_lines
+        .unwrap_or(DEFAULT_LOG_LINES)
+        .clamp(1, MAX_LOG_LINES);
+    let path = dirs.logs().join(file_name);
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LogTail {
+                service: service.into(),
+                file_name: file_name.into(),
+                lines: vec![],
+                truncated: false,
+            });
+        }
+        Err(e) => return Err(format!("cannot read {file_name}: {e}")),
+    };
+    let len = file
+        .metadata()
+        .map_err(|e| format!("cannot stat {file_name}: {e}"))?
+        .len();
+    let mut truncated = len > MAX_LOG_TAIL_BYTES;
+    if truncated {
+        file.seek(SeekFrom::End(-(MAX_LOG_TAIL_BYTES as i64)))
+            .map_err(|e| format!("cannot seek {file_name}: {e}"))?;
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_LOG_TAIL_BYTES)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("cannot read {file_name}: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
+    if truncated && !lines.is_empty() {
+        // Drop the potentially partial first line after seeking into the middle of the file.
+        lines.remove(0);
+    }
+    if lines.len() > limit {
+        truncated = true;
+        let skip = lines.len() - limit;
+        lines.drain(..skip);
+    }
+    Ok(LogTail {
+        service: service.into(),
+        file_name: file_name.into(),
+        lines,
+        truncated,
+    })
 }
 
 fn log(dirs: &Dirs, msg: &str) {
@@ -1634,6 +1906,7 @@ mod tests {
                 args: vec!["30".into()],
                 envs: vec![],
                 clear_env: false,
+                inherited_fds: vec![],
                 log: dir.path().join("sleep.log"),
                 backoff: Duration::from_millis(50),
                 max_backoff: Duration::from_millis(100),
@@ -1727,5 +2000,38 @@ mod tests {
         let (listener, advertised) = pairing_http_endpoint(Some(bind), Some(url), || None).unwrap();
         assert_eq!(listener.local_addr().unwrap().ip(), bind.ip());
         assert_eq!(advertised, url);
+    }
+
+    #[test]
+    fn android_lan_ip_rejects_carrier_cgnat_and_keeps_rfc1918() {
+        assert!(is_lan_ipv4(Ipv4Addr::new(192, 168, 1, 50), false));
+        assert!(is_lan_ipv4(Ipv4Addr::new(10, 0, 0, 12), false));
+        assert!(is_lan_ipv4(Ipv4Addr::new(172, 16, 4, 2), false));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(100, 64, 0, 1), false));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(100, 127, 255, 254), false));
+        // Desktop keeps allowing 100.64.0.0/10 (e.g. Tailscale).
+        assert!(is_lan_ipv4(Ipv4Addr::new(100, 64, 0, 1), true));
+        assert!(!is_lan_ipv4(Ipv4Addr::LOCALHOST, true));
+        assert!(!is_lan_ipv4(Ipv4Addr::new(8, 8, 8, 8), true));
+    }
+
+    #[test]
+    fn read_service_logs_rejects_unknown_and_tails_lines() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("run"));
+        fs::create_dir_all(dirs.logs()).unwrap();
+        assert!(read_service_logs(&dirs, "../etc/passwd", None).is_err());
+        let missing = read_service_logs(&dirs, "connector", Some(10)).unwrap();
+        assert!(missing.lines.is_empty() && !missing.truncated);
+        let content: String = (1..=25).map(|i| format!("line-{i}\n")).collect();
+        fs::write(dirs.logs().join("supervisor.log"), content).unwrap();
+        let tail = read_service_logs(&dirs, "supervisor", Some(5)).unwrap();
+        assert_eq!(tail.service, "supervisor");
+        assert_eq!(tail.file_name, "supervisor.log");
+        assert!(tail.truncated);
+        assert_eq!(
+            tail.lines,
+            vec!["line-21", "line-22", "line-23", "line-24", "line-25"]
+        );
     }
 }

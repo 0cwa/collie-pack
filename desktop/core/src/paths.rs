@@ -49,27 +49,39 @@ impl Dirs {
 
     /// Native user-service paths for the standalone headless binary. It shares the desktop data directory but
     /// does not require a desktop session's `XDG_RUNTIME_DIR`.
+    ///
+    /// Explicit `COLLIE_PACK_DATA_DIR` and `COLLIE_PACK_RUNTIME_DIR` overrides take precedence so Android
+    /// and embedded hosts do not need `HOME` or XDG variables.
     pub fn from_env_headless() -> Result<Self, String> {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or("HOME is not set")?;
-        let data_home = std::env::var_os("XDG_DATA_HOME")
-            .filter(|d| !d.is_empty())
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/share"));
-        let data = data_home.join("collie-pack");
-        let runtime =
-            if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
-                PathBuf::from(runtime).join("app").join(APP_ID)
+        Self::from_env_headless_with(|key| std::env::var_os(key))
+    }
+
+    fn from_env_headless_with(
+        mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self, String> {
+        let data = if let Some(dir) = env("COLLIE_PACK_DATA_DIR").filter(|d| !d.is_empty()) {
+            PathBuf::from(dir)
+        } else {
+            let home = env("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+            let data_home = env("XDG_DATA_HOME")
+                .filter(|d| !d.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| home.join(".local/share"));
+            data_home.join("collie-pack")
+        };
+        let runtime = if let Some(dir) = env("COLLIE_PACK_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+            PathBuf::from(dir)
+        } else if let Some(runtime) = env("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
+            PathBuf::from(runtime).join("app").join(APP_ID)
+        } else {
+            let uid = unsafe { libc::geteuid() };
+            let user_runtime = PathBuf::from(format!("/run/user/{uid}"));
+            if user_runtime.is_dir() {
+                user_runtime.join("app").join(APP_ID)
             } else {
-                let uid = unsafe { libc::geteuid() };
-                let user_runtime = PathBuf::from(format!("/run/user/{uid}"));
-                if user_runtime.is_dir() {
-                    user_runtime.join("app").join(APP_ID)
-                } else {
-                    data.join("runtime")
-                }
-            };
+                data.join("runtime")
+            }
+        };
         Ok(Dirs::new(data, runtime))
     }
 
@@ -164,31 +176,61 @@ pub struct Bins {
     pub whistle: PathBuf,
     pub colliesocket: PathBuf,
     pub barkup: PathBuf,
+    /// Pure-Rust SSH reverse-tunnel sidecar (`pack-tunnel` / `libpack_tunnel.so`).
+    pub tunnel: PathBuf,
     /// Bundled with Pack, for Cloudflare Tunnel.
     pub cloudflared: PathBuf,
-    /// From the runtime (found on `PATH`).
+    /// Desktop fallback SSH client (found on `PATH`; never used on Android).
     pub ssh: PathBuf,
-    pub ssh_keygen: PathBuf,
-    pub curl: PathBuf,
 }
 
 impl Bins {
-    /// `COLLIE_PACK_BIN_DIR`, else the directory of this executable (`/app/bin` in the Flatpak).
+    /// Locate sidecar binaries using explicit per-binary overrides (`COLLIE_PACK_BIN_MOLLYSOCKET`,
+    /// `COLLIE_PACK_BIN_WHISTLE`, `COLLIE_PACK_BIN_TUNNEL`, `COLLIE_PACK_BIN_CLOUDFLARED`),
+    /// falling back to `COLLIE_PACK_BIN_DIR` or the directory of this executable (`/app/bin` in the Flatpak).
     pub fn locate() -> Self {
-        let dir = std::env::var_os("COLLIE_PACK_BIN_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(Path::to_path_buf))
-                    .unwrap_or_else(|| "/app/bin".into())
-            });
+        let fallback_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| "/app/bin".into());
+        Self::locate_with(|key| std::env::var_os(key), fallback_dir)
+    }
+
+    fn locate_with(
+        mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+        fallback_dir: PathBuf,
+    ) -> Self {
+        let mut env_path = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
+        let dir = env_path("COLLIE_PACK_BIN_DIR").unwrap_or(fallback_dir);
+        let whistle =
+            env_path("COLLIE_PACK_BIN_WHISTLE").unwrap_or_else(|| dir.join("collie-whistle"));
+        let colliesocket =
+            env_path("COLLIE_PACK_BIN_MOLLYSOCKET").unwrap_or_else(|| dir.join("colliesocket"));
+        let barkup =
+            env_path("COLLIE_PACK_BIN_BARKUP").unwrap_or_else(|| dir.join("collie-barkup"));
+        let tunnel = env_path("COLLIE_PACK_BIN_TUNNEL").unwrap_or_else(|| dir.join("pack-tunnel"));
+        let cloudflared =
+            env_path("COLLIE_PACK_BIN_CLOUDFLARED").unwrap_or_else(|| dir.join("cloudflared"));
         Bins {
-            whistle: dir.join("collie-whistle"),
-            colliesocket: dir.join("colliesocket"),
-            barkup: dir.join("collie-barkup"),
-            cloudflared: dir.join("cloudflared"),
+            whistle,
+            colliesocket,
+            barkup,
+            tunnel,
+            cloudflared,
             ..Bins::runtime_tools()
+        }
+    }
+
+    /// Return the `pack-tunnel` binary when it should be used for SSH reverse-tunnel routes.
+    ///
+    /// On Android, `pack-tunnel` is always required (never falls back to system `ssh`).
+    /// On desktop, `pack-tunnel` is preferred when present on disk; otherwise system `ssh` is used.
+    pub fn tunnel_bin(&self) -> Option<&Path> {
+        if cfg!(target_os = "android") {
+            (!self.tunnel.as_os_str().is_empty()).then_some(self.tunnel.as_path())
+        } else {
+            (!self.tunnel.as_os_str().is_empty() && self.tunnel.is_file())
+                .then_some(self.tunnel.as_path())
         }
     }
 
@@ -198,21 +240,24 @@ impl Bins {
             whistle: PathBuf::new(),
             colliesocket: PathBuf::new(),
             barkup: PathBuf::new(),
+            tunnel: PathBuf::new(),
             cloudflared: PathBuf::new(),
             ssh: "ssh".into(),
-            ssh_keygen: "ssh-keygen".into(),
-            curl: "curl".into(),
         }
     }
 }
 
-/// Ports the supervisor uses. Tests pick free ones.
+/// Ports and supervision mode the supervisor uses. Tests pick free ones.
 #[derive(Clone, Debug)]
 pub struct Settings {
     pub whistle_port: u16,
     pub public_whistle_port: u16,
     pub colliesocket_port: u16,
     pub ready_port: u16,
+    /// Bind loopback listener sockets in `pack-core` and pass them to sidecars as inherited FDs
+    /// (`WHISTLE_LISTEN_FD`, `READY_LISTEN_FD`) instead of inspecting `/proc/<pid>/net/tcp`.
+    /// Enabled by default on Android where `/proc/*/net/tcp` is blocked by SELinux.
+    pub inherit_listener_fds: bool,
 }
 
 impl Default for Settings {
@@ -222,6 +267,63 @@ impl Default for Settings {
             public_whistle_port: PUBLIC_WHISTLE_PORT,
             colliesocket_port: COLLIESOCKET_PORT,
             ready_port: COLLIESOCKET_READY_PORT,
+            inherit_listener_fds: cfg!(target_os = "android"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::ffi::OsString;
+
+    #[test]
+    fn from_env_headless_honors_explicit_android_overrides_without_home() {
+        let vars: HashMap<&str, OsString> = HashMap::from([
+            (
+                "COLLIE_PACK_DATA_DIR",
+                "/data/user/0/dev.collie.pack/files".into(),
+            ),
+            (
+                "COLLIE_PACK_RUNTIME_DIR",
+                "/data/user/0/dev.collie.pack/cache/run".into(),
+            ),
+        ]);
+        let dirs = Dirs::from_env_headless_with(|k| vars.get(k).cloned()).unwrap();
+        assert_eq!(
+            dirs.data,
+            PathBuf::from("/data/user/0/dev.collie.pack/files")
+        );
+        assert_eq!(
+            dirs.runtime,
+            PathBuf::from("/data/user/0/dev.collie.pack/cache/run")
+        );
+    }
+
+    #[test]
+    fn bins_locate_honors_per_binary_overrides() {
+        let vars: HashMap<&str, OsString> = HashMap::from([
+            ("COLLIE_PACK_BIN_DIR", "/fallback/bin".into()),
+            (
+                "COLLIE_PACK_BIN_MOLLYSOCKET",
+                "/jni/libmollysocket.so".into(),
+            ),
+            (
+                "COLLIE_PACK_BIN_WHISTLE",
+                "/jni/libcollie_whistle.so".into(),
+            ),
+            ("COLLIE_PACK_BIN_TUNNEL", "/jni/libpack_tunnel.so".into()),
+            (
+                "COLLIE_PACK_BIN_CLOUDFLARED",
+                "/jni/libcloudflared.so".into(),
+            ),
+        ]);
+        let bins = Bins::locate_with(|k| vars.get(k).cloned(), PathBuf::from("/app/bin"));
+        assert_eq!(bins.colliesocket, PathBuf::from("/jni/libmollysocket.so"));
+        assert_eq!(bins.whistle, PathBuf::from("/jni/libcollie_whistle.so"));
+        assert_eq!(bins.tunnel, PathBuf::from("/jni/libpack_tunnel.so"));
+        assert_eq!(bins.cloudflared, PathBuf::from("/jni/libcloudflared.so"));
+        assert_eq!(bins.barkup, PathBuf::from("/fallback/bin/collie-barkup"));
     }
 }

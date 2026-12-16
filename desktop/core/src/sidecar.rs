@@ -2,6 +2,8 @@
 use crate::proto::SidecarStatus;
 use std::{
     fs::OpenOptions,
+    net::TcpListener,
+    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
     os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
@@ -10,12 +12,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// A loopback listener socket bound by `pack-core` and passed to the child process across restarts.
+#[derive(Clone, Debug)]
+pub struct InheritedFd {
+    pub env_var: String,
+    pub listener: Arc<TcpListener>,
+}
+
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub envs: Vec<(String, String)>,
     pub clear_env: bool,
+    /// Pre-bound listener sockets duplicated into each spawned child with `FD_CLOEXEC` cleared.
+    pub inherited_fds: Vec<InheritedFd>,
     /// stdout and stderr are appended here.
     pub log: PathBuf,
     /// Wait before the first restart; doubles while the child keeps dying quickly, up to `max_backoff`.
@@ -40,11 +51,13 @@ struct Shared {
 
 pub struct Sidecar {
     shared: Arc<Shared>,
+    has_inherited_fd: bool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Sidecar {
     pub fn new(spec: Spec, wanted: bool) -> Self {
+        let has_inherited_fd = !spec.inherited_fds.is_empty();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 wanted,
@@ -59,8 +72,14 @@ impl Sidecar {
             .expect("thread");
         Sidecar {
             shared,
+            has_inherited_fd,
             thread: Mutex::new(Some(handle)),
         }
+    }
+
+    /// True when `pack-core` holds and passes the child's listening socket FD by construction.
+    pub fn has_inherited_fd(&self) -> bool {
+        self.has_inherited_fd
     }
 
     /// Start it (if stopped) and keep it running.
@@ -136,14 +155,39 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    // Duplicate any inherited listener FDs with FD_CLOEXEC set in the parent so sibling spawns
+    // cannot inherit them, then clear FD_CLOEXEC exclusively in the child's pre_exec hook.
+    let mut dup_holders: Vec<OwnedFd> = Vec::with_capacity(spec.inherited_fds.len());
+    let mut child_fds: Vec<RawFd> = Vec::with_capacity(spec.inherited_fds.len());
+    for item in &spec.inherited_fds {
+        let raw = unsafe { libc::fcntl(item.listener.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 3) };
+        if raw < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owned = unsafe { OwnedFd::from_raw_fd(raw) };
+        cmd.env(&item.env_var, raw.to_string());
+        child_fds.push(raw);
+        dup_holders.push(owned);
+    }
     // Die with the supervisor if it is killed, but never with the window: the window is not our parent.
     unsafe {
-        cmd.pre_exec(|| {
+        cmd.pre_exec(move || {
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            for &fd in &child_fds {
+                let flags = libc::fcntl(fd, libc::F_GETFD);
+                if flags < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
             Ok(())
         });
     }
-    cmd.spawn()
+    let result = cmd.spawn();
+    drop(dup_holders);
+    result
 }
 
 fn describe(status: std::process::ExitStatus) -> String {
@@ -269,6 +313,7 @@ mod tests {
             args: vec!["-c".into(), script.into()],
             envs: vec![("SIDECAR_TEST".into(), "yes".into())],
             clear_env: false,
+            inherited_fds: vec![],
             log: dir.join("log"),
             backoff: Duration::from_millis(100),
             max_backoff: Duration::from_millis(400),
@@ -334,5 +379,44 @@ mod tests {
         assert!(wait_for(|| sc.snapshot().2.is_some()));
         assert!(sc.snapshot().2.unwrap().starts_with("could not start"));
         assert_eq!(sc.status(false).state, "restarting");
+    }
+
+    #[test]
+    fn inherited_listener_fd_survives_exec_and_child_restarts() {
+        let d = tempfile::tempdir().unwrap();
+        let listener = Arc::new(TcpListener::bind("127.0.0.1:0").unwrap());
+        let port = listener.local_addr().unwrap().port();
+        // Verify the child sees WHISTLE_LISTEN_FD as an open socket FD, even after SIGKILL restart.
+        let mut s = spec(
+            d.path(),
+            "echo \"fd=$WHISTLE_LISTEN_FD open=$(test -e /proc/$$/fd/$WHISTLE_LISTEN_FD && echo yes || echo no)\"; exec sleep 60",
+        );
+        s.inherited_fds.push(InheritedFd {
+            env_var: "WHISTLE_LISTEN_FD".into(),
+            listener: listener.clone(),
+        });
+        let sc = Sidecar::new(s, true);
+        assert!(sc.has_inherited_fd());
+        assert!(wait_for(|| sc.snapshot().0.is_some()));
+        let first = sc.snapshot().0.unwrap();
+        assert!(wait_for(|| {
+            std::fs::read_to_string(d.path().join("log")).is_ok_and(|log| log.contains("open=yes"))
+        }));
+        // Kill the child and verify the port remains bound by pack-core (cannot be squatted)
+        // and the restarted child receives an open FD again.
+        unsafe { libc::kill(first as i32, libc::SIGKILL) };
+        assert!(
+            TcpListener::bind(("127.0.0.1", port)).is_err(),
+            "listener port must stay reserved across child restarts"
+        );
+        assert!(wait_for(
+            || matches!(sc.snapshot().0, Some(p) if p != first)
+        ));
+        assert!(wait_for(|| {
+            std::fs::read_to_string(d.path().join("log"))
+                .is_ok_and(|log| log.matches("open=yes").count() >= 2)
+        }));
+        sc.stop();
+        drop(listener);
     }
 }

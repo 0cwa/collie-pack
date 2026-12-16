@@ -117,6 +117,7 @@ impl Barkup {
                 // Pack uses device credentials only. Ignore any static token or bind address
                 // belonging to a separately configured Barkup instance.
                 clear_env: true,
+                inherited_fds: vec![],
                 log: self.log.clone(),
                 backoff: BACKOFF,
                 max_backoff: MAX_BACKOFF,

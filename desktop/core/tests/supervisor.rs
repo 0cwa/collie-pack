@@ -409,3 +409,250 @@ fn supervises_restarts_imports_and_stops() {
     client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
     sup2.join().unwrap().unwrap();
 }
+
+#[test]
+fn compose_socket_actions_and_enrollment_cache_invalidation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let status_calls = tmp.path().join("status.calls");
+    script(&bin.join("collie-whistle"), "exec sleep 600");
+    script(
+        &bin.join("colliesocket"),
+        &format!(
+            "if [ \"$3:$4\" = enrollment:status ]; then echo x >> {}; echo '{{\"enrollments\":[]}}'; exit 0; fi\nexec sleep 600",
+            status_calls.display()
+        ),
+    );
+    let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    let bins = Bins {
+        whistle: bin.join("collie-whistle"),
+        colliesocket: bin.join("colliesocket"),
+        ..Bins::runtime_tools()
+    };
+    let d = dirs.clone();
+    let b = bins.clone();
+    let sup = thread::spawn(move || supervisor::run_headless(d, b, Settings::default()));
+    wait_for("supervisor socket", || client::status(&dirs).is_ok());
+
+    // Multiple status calls within 30s must not fork colliesocket repeatedly.
+    let initial_calls = fs::read_to_string(&status_calls).unwrap().lines().count();
+    for _ in 0..5 {
+        let st = client::status(&dirs).unwrap();
+        assert!(st.devices_verified);
+    }
+    let cached_calls = fs::read_to_string(&status_calls).unwrap().lines().count();
+    assert_eq!(
+        cached_calls, initial_calls,
+        "verified enrollment status must be cached for 30s"
+    );
+
+    // SshPublicKey creates and returns Pack's pure-Rust Ed25519 key over supervisor.sock.
+    let key_reply = client::request(&dirs, &Request::SshPublicKey, Duration::from_secs(5)).unwrap();
+    assert!(key_reply.ok, "{:?}", key_reply.error);
+    let pubkey = key_reply.detail.unwrap()["public_key"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(pubkey.starts_with("ssh-ed25519 "));
+
+    // ProviderCredentials fails cleanly before a route is saved.
+    let no_creds =
+        client::request(&dirs, &Request::ProviderCredentials, Duration::from_secs(5)).unwrap();
+    assert!(!no_creds.ok);
+
+    // Saving a route immediately invalidates the enrollment cache and enables ProviderCredentials + SetEndpointPolicy.
+    let set = client::request(
+        &dirs,
+        &Request::SetRoute {
+            route: Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            cloudflare_token: None,
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(set.ok, "{:?}", set.error);
+    let after_route_calls = fs::read_to_string(&status_calls).unwrap().lines().count();
+    assert!(
+        after_route_calls > cached_calls,
+        "route mutation must invalidate cached enrollment status"
+    );
+
+    let creds_reply =
+        client::request(&dirs, &Request::ProviderCredentials, Duration::from_secs(5)).unwrap();
+    assert!(creds_reply.ok, "{:?}", creds_reply.error);
+    let creds: pack_core::proto::ProviderCredentials =
+        serde_json::from_value(creds_reply.detail.unwrap()).unwrap();
+    assert_eq!(creds.public_url, "https://push.example.org");
+    assert_eq!(creds.user, "collie");
+    assert_eq!(creds.password.len(), 64);
+
+    // Toggle AllowExternal via SetEndpointPolicy without re-sending the full route.
+    let policy_reply = client::request(
+        &dirs,
+        &Request::SetEndpointPolicy {
+            endpoint_policy: EndpointPolicy::AllowExternal,
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(policy_reply.ok, "{:?}", policy_reply.error);
+    assert_eq!(
+        policy_reply.status.unwrap().remote.unwrap().endpoint_policy,
+        EndpointPolicy::AllowExternal
+    );
+
+    // ReadLogs returns recent lines for known services and rejects unknown names.
+    let logs_reply = client::request(
+        &dirs,
+        &Request::ReadLogs {
+            service: "supervisor".into(),
+            max_lines: Some(20),
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(logs_reply.ok, "{:?}", logs_reply.error);
+    let tail: pack_core::proto::LogTail =
+        serde_json::from_value(logs_reply.detail.unwrap()).unwrap();
+    assert_eq!(tail.service, "supervisor");
+    assert!(tail.lines.iter().any(|l| l.contains("supervisor started")));
+    let bad_logs = client::request(
+        &dirs,
+        &Request::ReadLogs {
+            service: "../secret".into(),
+            max_lines: None,
+        },
+        Duration::from_secs(5),
+    )
+    .unwrap();
+    assert!(!bad_logs.ok);
+
+    client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
+    sup.join().unwrap().unwrap();
+}
+
+#[test]
+fn inherited_listener_fds_verify_sidecars_without_proc_net_tcp() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let ready_seen = tmp.path().join("ready.fd");
+    let whistle_seen = tmp.path().join("whistle.fd");
+    // Tiny python3/sh helper: if python3 is available, accept on the inherited FD and serve /v1/health or /readyz.
+    // Even without python3, we still check that READY_LISTEN_FD and WHISTLE_LISTEN_FD were passed open.
+    script(
+        &bin.join("collie-whistle"),
+        &format!(
+            "echo \"fd=$WHISTLE_LISTEN_FD\" > {}\nexec python3 -c 'import os, socket; s = socket.fromfd(int(os.environ[\"WHISTLE_LISTEN_FD\"]), socket.AF_INET, socket.SOCK_STREAM)\nwhile True:\n c, _ = s.accept(); c.recv(512); c.sendall(b\"HTTP/1.1 200 OK\\r\\nContent-Length: 16\\r\\nConnection: close\\r\\n\\r\\n{{\\\"healthy\\\":true}}\"); c.close()'",
+            whistle_seen.display()
+        ),
+    );
+    script(
+        &bin.join("colliesocket"),
+        &format!(
+            "if [ \"$3:$4\" = enrollment:status ]; then echo '{{\"enrollments\":[{{\"device_id\":2,\"mode\":\"encrypted_v3\",\"active\":true}}]}}'; exit 0; fi\necho \"fd=$READY_LISTEN_FD\" > {}\nexec python3 -c 'import os, socket; s = socket.fromfd(int(os.environ[\"READY_LISTEN_FD\"]), socket.AF_INET, socket.SOCK_STREAM)\nwhile True:\n c, _ = s.accept(); c.recv(512); c.sendall(b\"HTTP/1.1 200 OK\\r\\nContent-Length: 2\\r\\nConnection: close\\r\\n\\r\\nok\"); c.close()'",
+            ready_seen.display()
+        ),
+    );
+    let free_port = || {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let settings = Settings {
+        whistle_port: free_port(),
+        public_whistle_port: free_port(),
+        colliesocket_port: free_port(),
+        ready_port: free_port(),
+        inherit_listener_fds: true,
+    };
+    let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    let bins = Bins {
+        whistle: bin.join("collie-whistle"),
+        colliesocket: bin.join("colliesocket"),
+        ..Bins::runtime_tools()
+    };
+    let d = dirs.clone();
+    let b = bins.clone();
+    let sup = thread::spawn(move || supervisor::run_headless(d, b, settings));
+    wait_for("supervisor socket", || client::status(&dirs).is_ok());
+
+    wait_for("colliesocket ready via READY_LISTEN_FD", || {
+        client::status(&dirs)
+            .map(|s| s.colliesocket.responding)
+            .unwrap_or(false)
+    });
+    assert!(fs::read_to_string(&ready_seen).unwrap().starts_with("fd="));
+
+    let set = client::request(
+        &dirs,
+        &Request::SetRoute {
+            route: Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            cloudflare_token: None,
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+        },
+        Duration::from_secs(10),
+    )
+    .unwrap();
+    assert!(set.ok, "{:?}", set.error);
+    wait_for("public whistle ready via WHISTLE_LISTEN_FD", || {
+        client::status(&dirs)
+            .ok()
+            .and_then(|s| s.remote)
+            .is_some_and(|r| r.provider.responding)
+    });
+    assert!(fs::read_to_string(&whistle_seen)
+        .unwrap()
+        .starts_with("fd="));
+
+    client::request(&dirs, &Request::Stop, Duration::from_secs(5)).unwrap();
+    sup.join().unwrap().unwrap();
+}
+
+#[cfg(feature = "headless")]
+#[test]
+fn headless_daemon_exits_cleanly_on_stdin_eof() {
+    use std::process::{Command, Stdio};
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    script(&bin.join("collie-whistle"), "exec sleep 600");
+    script(
+        &bin.join("colliesocket"),
+        "if [ \"$3:$4\" = enrollment:status ]; then echo '{\"enrollments\":[]}'; exit 0; fi\nexec sleep 600",
+    );
+    let data = tmp.path().join("data");
+    let runtime = tmp.path().join("run");
+    let dirs = Dirs::new(&data, &runtime);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_collie-pack-headless"))
+        .args(["daemon", "--exit-on-stdin-eof"])
+        .env_remove("HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_RUNTIME_DIR")
+        .env("COLLIE_PACK_DATA_DIR", &data)
+        .env("COLLIE_PACK_RUNTIME_DIR", &runtime)
+        .env("COLLIE_PACK_BIN_WHISTLE", bin.join("collie-whistle"))
+        .env("COLLIE_PACK_BIN_MOLLYSOCKET", bin.join("colliesocket"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_for("headless daemon socket", || client::status(&dirs).is_ok());
+    // Closing stdin simulates Android :host PackHostService being SIGKILL'd.
+    drop(child.stdin.take());
+    wait_for("headless daemon exit after stdin EOF", || {
+        child.try_wait().unwrap().is_some()
+    });
+    let exit = child.wait().unwrap();
+    assert!(exit.success(), "expected clean exit on stdin EOF: {exit:?}");
+    assert!(
+        !dirs.socket().exists(),
+        "supervisor socket must be cleaned up on stdin EOF shutdown"
+    );
+}

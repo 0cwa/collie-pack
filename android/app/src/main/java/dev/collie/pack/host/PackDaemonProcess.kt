@@ -240,7 +240,10 @@ class PackDaemonProcess(
         builder.directory(paths.dataDir)
         val devNull = File("/dev/null")
         builder.redirectOutput(ProcessBuilder.Redirect.to(devNull))
-        builder.redirectError(ProcessBuilder.Redirect.to(devNull))
+        val logsDir = File(paths.dataDir, "logs")
+        logsDir.mkdirs()
+        val stderrLog = File(logsDir, "pack-headless.stderr.log")
+        builder.redirectError(ProcessBuilder.Redirect.to(stderrLog))
 
         val env = builder.environment()
         env["COLLIE_PACK_DATA_DIR"] = paths.dataDir.absolutePath

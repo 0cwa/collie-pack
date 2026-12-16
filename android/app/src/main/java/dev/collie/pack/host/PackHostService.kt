@@ -58,6 +58,9 @@ class PackHostService : Service() {
     @Volatile
     private var stopping = false
 
+    @Volatile
+    private var lastNotificationContent: Pair<String, String>? = null
+
     private val statusRefreshInFlight = AtomicBoolean(false)
 
     override fun onCreate() {
@@ -309,31 +312,19 @@ class PackHostService : Service() {
 
     private fun updateNotificationSafe() {
         if (stopping) return
+        val content = notificationContent()
+        if (lastNotificationContent == content) return
+        lastNotificationContent = content
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
         try {
-            nm.notify(NOTIFICATION_ID, buildNotification())
+            nm.notify(NOTIFICATION_ID, buildNotification(content))
         } catch (_: SecurityException) {
             // POST_NOTIFICATIONS denied; hosting still continues safely.
         } catch (_: Throwable) {
         }
     }
 
-    private fun buildNotification(): Notification {
-        val openIntent = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            },
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        val stopPendingIntent = PendingIntent.getService(
-            this,
-            1,
-            stopIntent(this),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-
+    private fun notificationContent(): Pair<String, String> {
         val status = lastStatus
         val title = when (daemonState) {
             PackDaemonProcess.DaemonState.RUNNING -> "Collie Pack hosting active"
@@ -358,6 +349,26 @@ class PackHostService : Service() {
                 else -> "Preparing encrypted push relay host"
             }
         }
+        return title to text
+    }
+
+    private fun buildNotification(content: Pair<String, String> = notificationContent()): Notification {
+        lastNotificationContent = content
+        val (title, text) = content
+        val openIntent = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_pack)

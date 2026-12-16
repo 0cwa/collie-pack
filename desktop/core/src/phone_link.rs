@@ -51,26 +51,54 @@ pub fn ensure_key(path: &Path) -> Result<String, String> {
             break URL_SAFE_NO_PAD.encode(bytes);
         }
     };
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
-    f.write_all(private.as_bytes())
-        .and_then(|_| f.sync_all())
-        .map_err(|e| e.to_string())?;
-    // A hard link fails if another process created the key in the meantime; then that one is the key.
-    let linked = fs::hard_link(&tmp, path);
-    let _ = fs::remove_file(&tmp);
-    match linked {
-        Ok(()) => public_key(&private),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            public_key(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+    #[cfg(target_os = "android")]
+    {
+        // Android SELinux denies `link(2)` (`avc: denied { link }`) for `untrusted_app`.
+        // `O_CREAT | O_EXCL` (`create_new(true)`) atomically creates the file with mode 0600
+        // and returns `AlreadyExists` if another process created the key first.
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(private.as_bytes()).and_then(|_| f.sync_all()) {
+                    let _ = fs::remove_file(path);
+                    return Err(format!("cannot write {}: {e}", path.display()));
+                }
+                return public_key(&private);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return public_key(&fs::read_to_string(path).map_err(|e| e.to_string())?);
+            }
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
         }
-        Err(e) => Err(format!("cannot create {}: {e}", path.display())),
+    }
+
+    #[cfg(not(target_os = "android"))]
+    {
+        let tmp = path.with_extension("tmp");
+        let _ = fs::remove_file(&tmp);
+        let mut f = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        f.write_all(private.as_bytes())
+            .and_then(|_| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        // A hard link fails if another process created the key in the meantime; then that one is the key.
+        let linked = fs::hard_link(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        match linked {
+            Ok(()) => public_key(&private),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                public_key(&fs::read_to_string(path).map_err(|e| e.to_string())?)
+            }
+            Err(e) => Err(format!("cannot create {}: {e}", path.display())),
+        }
     }
 }
 

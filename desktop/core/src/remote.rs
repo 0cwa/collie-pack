@@ -488,17 +488,27 @@ pub fn tunnel_command_with_tunnel(
             user,
             hostname,
             ..
-        } => Some(ssh_tunnel_command(
-            relay_host,
-            *relay_port,
-            Some(user.as_str()),
-            hostname,
-            files,
-            tunnel,
-            ssh,
-            local_port,
-            true,
-        )?),
+        } => {
+            // Standard `sish --domain <relay_host>` appends `.<relay_host>` to the requested
+            // remote bind name, so send just the subdomain label when `hostname` is a direct
+            // child of `relay_host`; keep the full FQDN for custom `--bind-hosts` domains.
+            let suffix = format!(".{relay_host}");
+            let remote_bind = hostname
+                .strip_suffix(&suffix)
+                .filter(|sub| !sub.is_empty() && !sub.contains('.'))
+                .unwrap_or(hostname.as_str());
+            Some(ssh_tunnel_command(
+                relay_host,
+                *relay_port,
+                Some(user.as_str()),
+                remote_bind,
+                files,
+                tunnel,
+                ssh,
+                local_port,
+                true,
+            )?)
+        }
         Route::Cloudflare { .. } => {
             let token = fs::read_to_string(files.cloudflare_token())
                 .map_err(|_| "The saved Cloudflare tunnel token is missing. Edit settings and paste the token again.")?;

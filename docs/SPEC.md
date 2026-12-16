@@ -198,6 +198,16 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
    switching (JVM-tested). Pack QR setup, real-phone Doze/battery/process-death
    acceptance and public/F-Droid release remain; use ntfy for daily use until
    then.
+8. Pack for Android (`android/`, `dev.collie.pack`): spare-phone hosting with no
+   root and no Docker. A `:host` `specialUse` foreground service supervises
+   `libcollie_pack_headless.so`, which supervises independent 16 KB-aligned PIE
+   sidecars (`libcolliesocket.so`, token-gated `libcollie_whistle.so`,
+   pure-Rust `libpack_tunnel.so`, and `libcloudflared.so`) via inherited
+   loopback listener FDs (`WHISTLE_LISTEN_FD`, `READY_LISTEN_FD`). A pure
+   Jetpack Compose UI talks `proto.rs` over `LocalSocket` (`supervisor.sock`,
+   mode `0600`) with zero loopback HTTP admin server. Two-emulator API 35 proof
+   verified Recents-swipe survival, unplugged forced-Doze delivery over HTTPS,
+   and clean Stop teardown; multi-hour physical spare-phone soak remains.
 
 ## Testing
 
@@ -216,7 +226,6 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the
   [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).
-- Pack for Android: spare-phone hosting.
 - Windows and macOS.
 
 ## Not doing

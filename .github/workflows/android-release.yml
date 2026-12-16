@@ -1,0 +1,141 @@
+name: android-release
+on:
+  push:
+    tags:
+      - 'android-v*'
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: Version name (e.g. 0.2.0)
+        required: true
+        default: '0.2.0'
+      version_code:
+        description: Android versionCode integer
+        required: true
+        default: '1'
+      publish_release:
+        description: Create/update a GitHub Release with the signed APK
+        type: boolean
+        default: false
+permissions:
+  contents: write
+jobs:
+  build-and-sign:
+    runs-on: ubuntu-24.04
+    env:
+      EXPECTED_CERT_SHA256: '2ead2a36fede62f8cef61d16bb8e59edafb479aa7a3cd7d8163be5e370a3751f'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+      - name: Install Android SDK 35 & NDK r28
+        run: |
+          set -euo pipefail
+          SDKMANAGER=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -n1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "ndk;28.0.13004108" "platforms;android-35" "build-tools;35.0.0"
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+      - name: Install Rust 1.90.0 Android targets for CollieSocket
+        run: |
+          rustup toolchain install 1.90.0 --profile minimal
+          rustup target add --toolchain 1.90.0 aarch64-linux-android x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop
+      - name: Build and stage all 5 pinned 16 KB-aligned sidecars
+        run: |
+          chmod +x android/build-sidecars.sh
+          ./android/build-sidecars.sh
+      - name: Run Android JVM unit tests and build signed release APK
+        working-directory: android
+        env:
+          ANDROID_RELEASE_KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_B64 }}
+          COLLIE_PACK_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+          COLLIE_PACK_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          COLLIE_PACK_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+          TAG_NAME: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          INPUT_VERSION_NAME: ${{ inputs.version_name }}
+          INPUT_VERSION_CODE: ${{ inputs.version_code }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+          if [ -z "$ANDROID_RELEASE_KEYSTORE_B64" ] || [ -z "$COLLIE_PACK_KEYSTORE_PASSWORD" ] || [ -z "$COLLIE_PACK_KEY_ALIAS" ] || [ -z "$COLLIE_PACK_KEY_PASSWORD" ]; then
+            echo "ERROR: Missing ANDROID_RELEASE_KEYSTORE_* repository secrets." >&2
+            exit 1
+          fi
+
+          KS_PATH="$RUNNER_TEMP/collie-pack.p12"
+          trap 'rm -f "$KS_PATH"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_B64" | base64 -d > "$KS_PATH"
+          chmod 600 "$KS_PATH"
+          export COLLIE_PACK_KEYSTORE_PATH="$KS_PATH"
+
+          if [ -n "$TAG_NAME" ]; then
+            VERSION_NAME="${TAG_NAME#android-v}"
+            VERSION_CODE="${GITHUB_RUN_NUMBER}"
+          else
+            VERSION_NAME="${INPUT_VERSION_NAME}"
+            VERSION_CODE="${INPUT_VERSION_CODE}"
+          fi
+          export COLLIE_PACK_VERSION_NAME="$VERSION_NAME"
+          export COLLIE_PACK_VERSION_CODE="$VERSION_CODE"
+
+          ./gradlew :app:assembleRelease --no-daemon -Dorg.gradle.jvmargs="-Xmx4g"
+
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n1)
+          VERIFY_OUT=$("$APKSIGNER" verify --print-certs "$APK_SRC")
+          echo "$VERIFY_OUT"
+          ACTUAL_SHA256=$(echo "$VERIFY_OUT" | awk '/certificate SHA-256 digest:/ {print tolower($NF); exit}')
+          test "$ACTUAL_SHA256" = "$EXPECTED_CERT_SHA256"
+
+          # Verify all 10 sidecar binaries are packaged in the signed APK
+          for abi in arm64-v8a x86_64; do
+            for lib in libcollie_pack_headless.so libpack_tunnel.so libcolliesocket.so libcollie_whistle.so libcloudflared.so; do
+              unzip -l "$APK_SRC" | grep -q "lib/${abi}/${lib}$"
+            done
+          done
+
+          DIST="$RUNNER_TEMP/android-release"
+          mkdir -p "$DIST"
+          APK_NAME="collie-pack-android-${VERSION_NAME}.apk"
+          cp "$APK_SRC" "$DIST/$APK_NAME"
+          (cd "$DIST" && sha256sum "$APK_NAME" > SHA256SUMS)
+          cat "$DIST/SHA256SUMS"
+          echo "VERSION_NAME=$VERSION_NAME" >> "$GITHUB_ENV"
+          echo "APK_NAME=$APK_NAME" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: collie-pack-android-${{ env.VERSION_NAME }}
+          path: ${{ runner.temp }}/android-release/
+          if-no-files-found: error
+          retention-days: 30
+      - name: Publish GitHub Release
+        if: github.ref_type == 'tag' || inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [ "$GITHUB_REF_TYPE" != "tag" ]; then
+            TAG="android-v${VERSION_NAME}"
+          fi
+          gh release create "$TAG" \
+            "$RUNNER_TEMP/android-release/$APK_NAME" \
+            "$RUNNER_TEMP/android-release/SHA256SUMS" \
+            --title "Collie Pack Android ${VERSION_NAME}" \
+            --notes "Signed Collie Pack Android spare-phone host APK (${VERSION_NAME}, arm64-v8a + x86_64, 16 KB aligned). Signing certificate SHA-256: \`${EXPECTED_CERT_SHA256}\`." \
+            --prerelease || \
+          gh release upload "$TAG" \
+            "$RUNNER_TEMP/android-release/$APK_NAME" \
+            "$RUNNER_TEMP/android-release/SHA256SUMS" \
+            --clobber

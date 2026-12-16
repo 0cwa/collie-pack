@@ -12,17 +12,59 @@ android {
         applicationId = "dev.collie.pack"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.2.0"
+        versionCode = System.getenv("COLLIE_PACK_VERSION_CODE")?.toIntOrNull() ?: 1
+        versionName = System.getenv("COLLIE_PACK_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
         }
     }
 
+    val releaseKeystorePath = System.getenv("COLLIE_PACK_KEYSTORE_PATH")
+    val releaseKeystorePassword = System.getenv("COLLIE_PACK_KEYSTORE_PASSWORD")
+    val releaseKeyAlias = System.getenv("COLLIE_PACK_KEY_ALIAS")
+    val releaseKeyPassword = System.getenv("COLLIE_PACK_KEY_PASSWORD")
+    val anyReleaseSigningEnv = listOf(
+        releaseKeystorePath,
+        releaseKeystorePassword,
+        releaseKeyAlias,
+        releaseKeyPassword,
+    ).any { !it.isNullOrBlank() }
+    val allReleaseSigningEnv = listOf(
+        releaseKeystorePath,
+        releaseKeystorePassword,
+        releaseKeyAlias,
+        releaseKeyPassword,
+    ).all { !it.isNullOrBlank() }
+
+    if (anyReleaseSigningEnv && !allReleaseSigningEnv) {
+        throw GradleException(
+            "Incomplete release signing environment: set all of " +
+                "COLLIE_PACK_KEYSTORE_PATH, COLLIE_PACK_KEYSTORE_PASSWORD, " +
+                "COLLIE_PACK_KEY_ALIAS, and COLLIE_PACK_KEY_PASSWORD."
+        )
+    }
+
+    signingConfigs {
+        if (allReleaseSigningEnv) {
+            create("release") {
+                storeFile = file(releaseKeystorePath!!)
+                storePassword = releaseKeystorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = false
+                enableV2Signing = true
+                enableV3Signing = true
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (allReleaseSigningEnv) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
         debug {
             isMinifyEnabled = false

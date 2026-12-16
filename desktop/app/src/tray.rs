@@ -73,10 +73,10 @@ pub fn start() {
 fn serve() -> zbus::Result<()> {
     let connection = Builder::session()?.serve_at(ITEM_PATH, PackTray)?.build()?;
     let watcher = Proxy::new(&connection, WATCHER, "/StatusNotifierWatcher", WATCHER)?;
-    let mut owners = watcher.receive_owner_changed()?;
+    let owners = watcher.receive_owner_changed()?;
     // Subscribe first so a watcher that starts during the initial registration cannot be missed.
     let _ = watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,));
-    while let Some(owner) = owners.next() {
+    for owner in owners {
         if owner.is_some() {
             let _ = watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,));
         }

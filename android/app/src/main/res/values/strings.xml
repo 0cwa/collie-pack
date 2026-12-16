@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Collie Pack</string>
+    <string name="notification_channel_host_name">Collie Pack Hosting</string>
+    <string name="notification_channel_host_description">Shows live status while this phone hosts encrypted push relays.</string>
+</resources>

@@ -431,7 +431,7 @@ struct Observation {
 }
 
 fn observe(curl: &Path, url: &str, timeout: Duration) -> Result<Observation, String> {
-    let seconds = timeout.as_secs().max(1).min(30).to_string();
+    let seconds = timeout.as_secs().clamp(1, 30).to_string();
     let mut child = Command::new(curl)
         .args([
             "--disable",
@@ -555,10 +555,7 @@ fn drain_bounded(mut reader: impl Read, limit: usize) -> (Vec<u8>, bool) {
     let mut retained = Vec::with_capacity(limit.min(4096));
     let mut chunk = [0u8; 8192];
     let mut too_large = false;
-    loop {
-        let Ok(count) = reader.read(&mut chunk) else {
-            break;
-        };
+    while let Ok(count) = reader.read(&mut chunk) {
         if count == 0 {
             break;
         }

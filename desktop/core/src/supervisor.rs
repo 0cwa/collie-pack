@@ -1204,7 +1204,7 @@ impl Supervisor {
                 None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
             },
             Request::CheckRoute => {
-                let (url, identity) = match {
+                let saved = {
                     let s = self.services.lock().unwrap();
                     s.saved_route.as_ref().map(|r| {
                         (
@@ -1216,7 +1216,8 @@ impl Supervisor {
                             },
                         )
                     })
-                } {
+                };
+                let (url, identity) = match saved {
                     Some((url, identity)) => (url, identity),
                     None => return Reply::err("No public push server route is configured."),
                 };

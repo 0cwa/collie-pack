@@ -113,7 +113,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             Ok(())
         }
         "link-qr" => {
-            let _ = ensure_supervisor(dirs)?;
+            ensure_supervisor(dirs)?;
             let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
             let link: PhoneLink = reply_detail(reply)?;
             println!("{}", link.link);
@@ -381,7 +381,7 @@ fn pair_submit_input(args: &[String], stdin: &mut impl Read) -> Result<Vec<u8>, 
 }
 
 fn enroll(dirs: &Dirs, path: &Path) -> Result<(), String> {
-    let _ = ensure_supervisor(dirs)?;
+    ensure_supervisor(dirs)?;
     let copy = enrollment::stage_copy(path, &dirs.incoming())?;
     let reply = client::request(
         dirs,
@@ -759,7 +759,7 @@ fn route_set(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         dirs.remote()
             .ensure_ssh_key(&Bins::runtime_tools().ssh_keygen)?;
     }
-    let _ = ensure_supervisor(dirs)?;
+    ensure_supervisor(dirs)?;
     route_request(
         dirs,
         Request::SetRoute {
@@ -932,7 +932,7 @@ fn read_http(stream: &mut TcpStream, deadline: Instant) -> Result<HttpRequest, S
             headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
         }
     }
-    if headers.get("transfer-encoding").is_some() {
+    if headers.contains_key("transfer-encoding") {
         return Err("transfer encoding is unsupported".into());
     }
     let len = headers

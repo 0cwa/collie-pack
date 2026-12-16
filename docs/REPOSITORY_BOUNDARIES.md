@@ -10,7 +10,7 @@ cross-repository execution rules.
 | `colliesocket` | Signal-facing sender, enrollment, server, encrypted-push contract and canonical fixtures |
 | `collie-whistle` | Push provider and its conformance tests |
 | `collieim-android` | Android app source, upstream merges and app-owned build/release workflows |
-| `collie-fetch` | Separate Android distributor; implementation has not started |
+| `collie-fetch` | Separate Android distributor; six modules (`:core`, `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`) implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path switching (JVM-tested); Pack QR setup, real-phone Doze/battery/process-death acceptance and public/F-Droid release remain (use ntfy for daily use until then) |
 | `collie-release-engineering` | Native inputs, distribution feeds and shared release tooling |
 
 ## Cross-repository execution

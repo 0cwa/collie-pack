@@ -15,7 +15,7 @@ Repository ownership and cross-repository rules live in
 | --- | --- | --- |
 | CollieSocket | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push v1–v4, ordered imports and per-receiver revocation |
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
-| Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy first; Collie Fetch has not started |
+| Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy for daily use; Collie Fetch's six modules (`:core`, `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`) are implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path switching (JVM-tested); Pack QR setup, real-phone Doze/battery/process-death acceptance and public/F-Droid release remain |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
 | Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
 
@@ -126,7 +126,12 @@ locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint c
 are sealed outside the passphrase store and resumed on unlock. Restoring "may have
 messages" only for pushes that really decrypted remains an unfinished requirement.
 Making the push key readable while locked needs a separate reviewed key-storage and
-contract change; endpoint-update v2 does not implement it.
+contract change; endpoint-update v2 does not implement it. Audited
+`unifiedpush-connector` 3.3.6 stores default WebPush P-256 keys in
+credential-encrypted SQLite (`databases/unifiedpush-connector`, `privkey` AES-GCM
+wrapped with AndroidKeyStore alias `"UnifiedPush"`, `auth` plaintext Base64),
+unreadable Before First Unlock and readable After First Unlock including while
+screen- or passphrase-locked.
 
 **CollieSocket failure:** Collie IM #96 implements the two-minute urgent-message miss
 rule and a 60-second path check, switching to automatic WebSocket mode after two
@@ -187,7 +192,12 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
    bridge device ID in the transport wrapper. A v3 primary can keep its enrollment.
 6. Real-phone acceptance — linked-device QR pairing, live Signal wakes,
    per-receiver revocation, tunnel reconnect and Doze/idle.
-7. Phase 5 — start the separate native Kotlin Collie Fetch distributor.
+7. Phase 5 — native Kotlin Collie Fetch distributor: six modules (`:core`,
+   `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`)
+   implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path
+   switching (JVM-tested). Pack QR setup, real-phone Doze/battery/process-death
+   acceptance and public/F-Droid release remain; use ntfy for daily use until
+   then.
 
 ## Testing
 
@@ -224,7 +234,6 @@ The initial Flatpak and SNI experiments are recorded in
 - Doze, battery use, locked-phone behavior and hour-scale background delivery/recovery.
 - Ordinary downstream account isolation and backup/SQLCipher process-kill recovery.
 - Starting and recovering WebSocket mode from the background on current Android.
-- Where the connector stores its keys by default.
 - tuns.sh compatibility with the required SNI passthrough behavior.
 
 Earlier design records are in [provenance/architecture](../provenance/architecture/README.md).

@@ -62,6 +62,38 @@ class PackDaemonProcess(
         }
     }
 
+    fun shutdownNow() {
+        stopRequested.set(true)
+        val jobToCancel: Job?
+        val proc: Process?
+        val stdin: OutputStream?
+        synchronized(lock) {
+            jobToCancel = supervisorJob
+            proc = currentProcess
+            stdin = currentStdin
+            supervisorJob = null
+            currentProcess = null
+            currentStdin = null
+        }
+        jobToCancel?.cancel()
+        try {
+            stdin?.close()
+        } catch (_: Throwable) {
+        }
+        try {
+            proc?.destroy()
+            if (proc != null && !proc.waitFor(1, TimeUnit.SECONDS)) {
+                proc.destroyForcibly()
+            }
+        } catch (_: Throwable) {
+            try {
+                proc?.destroyForcibly()
+            } catch (_: Throwable) {
+            }
+        }
+        onStateChanged(DaemonState.STOPPED)
+    }
+
     suspend fun stop() {
         stopRequested.set(true)
         val jobToJoin: Job?
@@ -108,9 +140,13 @@ class PackDaemonProcess(
 
         jobToJoin?.cancel()
         synchronized(lock) {
-            currentProcess = null
-            currentStdin = null
-            supervisorJob = null
+            if (currentProcess === proc) {
+                currentProcess = null
+                currentStdin = null
+            }
+            if (supervisorJob === jobToJoin) {
+                supervisorJob = null
+            }
         }
         onStateChanged(DaemonState.STOPPED)
     }
@@ -131,9 +167,25 @@ class PackDaemonProcess(
                 continue
             }
 
-            synchronized(lock) {
-                currentProcess = process
-                currentStdin = process.outputStream
+            val abortedBeforeRun = synchronized(lock) {
+                if (stopRequested.get() || !shouldKeepRunning()) {
+                    true
+                } else {
+                    currentProcess = process
+                    currentStdin = process.outputStream
+                    false
+                }
+            }
+            if (abortedBeforeRun) {
+                try {
+                    process.outputStream.close()
+                } catch (_: Throwable) {
+                }
+                try {
+                    process.destroyForcibly()
+                } catch (_: Throwable) {
+                }
+                break
             }
             onStateChanged(DaemonState.RUNNING)
 
@@ -146,11 +198,11 @@ class PackDaemonProcess(
             } catch (_: InterruptedException) {
                 break
             } finally {
+                try {
+                    process.outputStream.close()
+                } catch (_: Throwable) {
+                }
                 synchronized(lock) {
-                    try {
-                        currentStdin?.close()
-                    } catch (_: Throwable) {
-                    }
                     if (currentProcess === process) {
                         currentProcess = null
                         currentStdin = null

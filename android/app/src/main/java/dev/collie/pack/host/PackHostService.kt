@@ -29,6 +29,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Dedicated `:host` foreground service that owns the `pack-headless` daemon process,
@@ -57,6 +58,8 @@ class PackHostService : Service() {
     @Volatile
     private var stopping = false
 
+    private val statusRefreshInFlight = AtomicBoolean(false)
+
     override fun onCreate() {
         super.onCreate()
         paths = HostPaths.fromContext(this)
@@ -78,18 +81,21 @@ class PackHostService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                handleStopHosting()
+                handleStopHosting(startId)
                 return START_NOT_STICKY
             }
             ACTION_REFRESH_PREFS -> {
                 val prefs = prefsStore.load()
                 if (prefs.hostingRequested && !stopping) {
-                    promoteForegroundSafe()
+                    if (!promoteForegroundSafe()) {
+                        stopSelf(startId)
+                        return START_NOT_STICKY
+                    }
                     syncWakeLock(prefs.keepAwake)
                     exportCaBundleSafe(prefs.trustUserCAs)
                     updateNotificationSafe()
                 } else {
-                    handleStopHosting()
+                    handleStopHosting(startId)
                 }
                 return START_STICKY
             }
@@ -101,11 +107,16 @@ class PackHostService : Service() {
                     prefsStore.load()
                 }
                 if (!prefs.hostingRequested) {
-                    stopSelf()
+                    stopSelf(startId)
                     return START_NOT_STICKY
                 }
                 stopping = false
-                promoteForegroundSafe()
+                if (!promoteForegroundSafe()) {
+                    // Do not run the daemon in an unpromoted background service; keep
+                    // hostingRequested=true so BootReceiver or next app launch can resume.
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 syncWakeLock(prefs.keepAwake)
                 exportCaBundleSafe(prefs.trustUserCAs)
                 registerNetworkCallbackIfNeeded()
@@ -124,29 +135,36 @@ class PackHostService : Service() {
 
     override fun onDestroy() {
         unregisterNetworkCallback()
-        releaseWakeLock()
         statusLoopJob?.cancel()
+        if (::daemon.isInitialized) {
+            daemon.shutdownNow()
+        }
+        releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
 
-    private fun handleStopHosting() {
+    private fun handleStopHosting(stopStartId: Int) {
         if (stopping) return
         stopping = true
         prefsStore.update { it.copy(hostingRequested = false) }
         statusLoopJob?.cancel()
         unregisterNetworkCallback()
         serviceScope.launch {
-            try {
-                daemon.stop()
-            } finally {
-                releaseWakeLock()
-                try {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                } catch (_: Throwable) {
-                }
-                stopSelf()
+            daemon.stop()
+            // Re-check after stop completes: if the user tapped Start again while stopping,
+            // resume cleanly instead of calling stopSelf() on top of the new session.
+            if (!stopping || prefsStore.load().hostingRequested) {
+                daemon.start()
+                startStatusPollingIfNeeded()
+                return@launch
             }
+            releaseWakeLock()
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Throwable) {
+            }
+            stopSelf(stopStartId)
         }
     }
 
@@ -239,8 +257,13 @@ class PackHostService : Service() {
 
     private fun triggerImmediateStatusRefresh() {
         if (stopping) return
+        if (!statusRefreshInFlight.compareAndSet(false, true)) return
         serviceScope.launch {
-            refreshStatusOnce()
+            try {
+                refreshStatusOnce()
+            } finally {
+                statusRefreshInFlight.set(false)
+            }
         }
     }
 
@@ -265,9 +288,9 @@ class PackHostService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun promoteForegroundSafe() {
+    private fun promoteForegroundSafe(): Boolean {
         val notification = buildNotification()
-        try {
+        return try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                 startForeground(
                     NOTIFICATION_ID,
@@ -277,8 +300,10 @@ class PackHostService : Service() {
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
+            true
         } catch (e: Exception) {
             Log.e(TAG, "startForeground failed: ${e.javaClass.simpleName}")
+            false
         }
     }
 

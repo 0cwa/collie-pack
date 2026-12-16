@@ -293,6 +293,10 @@ fun RouteScreen(
                                 placeholder = { Text("Leave blank to reuse saved token") },
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    autoCorrectEnabled = false,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                         }

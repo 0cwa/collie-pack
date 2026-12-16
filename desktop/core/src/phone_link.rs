@@ -23,6 +23,9 @@ pub fn public_key(private: &str) -> Result<String, String> {
     let bytes = URL_SAFE_NO_PAD
         .decode(private.trim_end())
         .map_err(|_| "the VAPID key file is not base64url")?;
+    if bytes.len() != 32 {
+        return Err("the VAPID key file is not a P-256 key".into());
+    }
     let secret =
         SecretKey::from_slice(&bytes).map_err(|_| "the VAPID key file is not a P-256 key")?;
     Ok(URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()))
@@ -292,6 +295,62 @@ mod tests {
         ] {
             let error = key_from_header(&invalid).unwrap_err();
             assert_eq!(error, "CollieSocket returned an invalid relay key");
+        }
+    }
+
+    fn splitmix64(state: &mut u64) -> u64 {
+        *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = *state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+
+    fn property_config() -> (u64, usize) {
+        let seed = std::env::var("COLLIE_PROPERTY_SEED")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(20261216);
+        let runs = std::env::var("COLLIE_PROPERTY_RUNS")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(300);
+        (seed, runs)
+    }
+
+    #[test]
+    fn property_public_key_accepts_valid_p256_and_rejects_malformed_inputs() {
+        let (seed, runs) = property_config();
+        let mut rng = seed;
+        for case in 0..runs {
+            let mut raw = [0u8; 32];
+            for i in 0..4 {
+                raw[i * 8..(i + 1) * 8].copy_from_slice(&splitmix64(&mut rng).to_le_bytes());
+            }
+            let encoded = URL_SAFE_NO_PAD.encode(raw);
+            if SecretKey::from_slice(&raw).is_ok() {
+                let pub_key = public_key(&encoded)
+                    .unwrap_or_else(|e| panic!("seed={seed} case={case}: valid key failed: {e}"));
+                assert_eq!(
+                    pub_key.len(),
+                    87,
+                    "seed={seed} case={case}: unexpected pubkey len"
+                );
+                assert!(
+                    !pub_key.contains('='),
+                    "seed={seed} case={case}: padded pubkey"
+                );
+            } else {
+                assert!(public_key(&encoded).is_err(), "seed={seed} case={case}");
+            }
+            // Wrong-length base64url strings must always fail without panicking.
+            let short_len = ((splitmix64(&mut rng) % 31) + 1) as usize;
+            let short = URL_SAFE_NO_PAD.encode(&raw[..short_len]);
+            let short_res = public_key(&short);
+            assert!(
+                short_res.is_err(),
+                "seed={seed} case={case} short_len={short_len} short={short} res={short_res:?}"
+            );
         }
     }
 }

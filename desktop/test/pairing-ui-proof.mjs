@@ -478,7 +478,7 @@ try {
   await waitFor(() => evaluate("!document.querySelector('#setup-panel-pair').hidden"), 'guided pairing step did not open');
   assert.equal(await evaluate("document.querySelector('#setup-pair-external-url-value').textContent"), 'https://ntfy.example.test');
   await showQr(1);
-  assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /could not open a local pairing address/);
+  assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /Automatic local delivery is unavailable/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').open"), false);
   await click('#pair-fallback summary');

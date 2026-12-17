@@ -217,6 +217,38 @@ impl SignalSeen {
     }
 }
 
+fn report_paired(device: &Value) {
+    if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) = device["mode"].as_str() {
+        let origin = device["endpoint_origin"]
+            .as_str()
+            .unwrap_or("origin unverified");
+        eprintln!("Phone paired! Verified {mode} enrollment · {origin}.");
+    } else {
+        eprintln!("Phone paired! Device status could not yet be verified.");
+    }
+}
+
+/// Cancel after Ctrl-C and report what happened: Signal may have delivered the request first.
+fn cancel_interrupted_pairing(dirs: &Dirs, session_id: &str) -> Result<(), String> {
+    let reply = client::request(
+        dirs,
+        &Request::PairingCancel {
+            session_id: session_id.to_owned(),
+        },
+        Duration::from_secs(20),
+    )
+    .and_then(reply_detail::<Value>)
+    .map_err(|e| {
+        format!("Pack could not confirm the pairing was cancelled ({e}). The QR may work until it expires.")
+    })?;
+    if reply["state"] == "consumed" {
+        report_paired(&reply["enrollment"]);
+    } else {
+        eprintln!("Pairing cancelled.");
+    }
+    Ok(())
+}
+
 fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     let action = args
         .first()
@@ -342,15 +374,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let mut unfinished_polls = 0;
             loop {
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client::request(
-                        dirs,
-                        &Request::PairingCancel {
-                            session_id: session_id.clone(),
-                        },
-                        Duration::from_secs(10),
-                    );
-                    eprintln!("Pairing cancelled.");
-                    return Ok(());
+                    return cancel_interrupted_pairing(dirs, &session_id);
                 }
                 let reply = client::request(
                     dirs,
@@ -360,15 +384,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                     Duration::from_secs(10),
                 );
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client::request(
-                        dirs,
-                        &Request::PairingCancel {
-                            session_id: session_id.clone(),
-                        },
-                        Duration::from_secs(10),
-                    );
-                    eprintln!("Pairing cancelled.");
-                    return Ok(());
+                    return cancel_interrupted_pairing(dirs, &session_id);
                 }
                 let reply = reply?;
                 let status: Value = reply_detail(reply)?;
@@ -377,6 +393,10 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 if let Some(qr) = signal_seen.update(signal) {
                     if as_json {
                         println!("{qr}");
+                    } else if signal["error"].is_string() {
+                        eprintln!("Signal delivery stopped. This QR works with pair submit and the request shared from Collie IM:");
+                        terminal_qr(&qr)?;
+                        println!("Offer JSON: {qr}");
                     } else {
                         eprintln!("Signal moved this QR to a new address. Scan the new code:");
                         terminal_qr(&qr)?;
@@ -386,7 +406,10 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 if let Some(code) = signal_seen.rejected(signal) {
                     eprintln!("CollieSocket rejected a pairing request from Signal ({code}). The QR stays active.");
                 }
-                if let Some(code) = signal_seen.error(signal) {
+                if let Some(code) = (state == "active")
+                    .then(|| signal_seen.error(signal))
+                    .flatten()
+                {
                     eprintln!("Signal delivery stopped ({code}). Use pair submit with the request shared from Collie IM.");
                 }
                 // Wait briefly for Pack to record a Signal-delivered enrollment before reporting it.
@@ -401,17 +424,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 }
                 match state.as_str() {
                     "consumed" => {
-                        let device = &status["enrollment"];
-                        if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) =
-                            device["mode"].as_str()
-                        {
-                            let origin = device["endpoint_origin"]
-                                .as_str()
-                                .unwrap_or("origin unverified");
-                            eprintln!("Phone paired! Verified {mode} enrollment · {origin}.");
-                        } else {
-                            eprintln!("Phone paired! Device status could not yet be verified.");
-                        }
+                        report_paired(&status["enrollment"]);
                         return Ok(());
                     }
                     "active" if pairing::unix_now() < expires_at => {

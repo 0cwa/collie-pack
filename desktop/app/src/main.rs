@@ -247,8 +247,8 @@ fn route_request(app: &App, req: Request) -> Result<Status, String> {
     }
 }
 
-fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
-    let reply = client::request(&app.dirs, &req, Duration::from_secs(60))?;
+fn pairing_reply(dirs: &Dirs, req: Request) -> Result<serde_json::Value, String> {
+    let reply = client::request(dirs, &req, Duration::from_secs(60))?;
     match (reply.ok, reply.detail) {
         (true, Some(value)) => Ok(value),
         _ => Err(reply
@@ -258,24 +258,30 @@ fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn pairing_create(
-    app: tauri::State<App>,
+async fn pairing_create(
+    app: tauri::State<'_, App>,
     host_label: String,
     ttl_seconds: Option<u16>,
     intent: Option<pack_core::proto::PairingIntent>,
     account_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    let detail = pairing_reply(
-        &app,
-        Request::PairingCreate {
-            host_label,
-            ttl_seconds: ttl_seconds.unwrap_or(300),
-            intent: intent.unwrap_or_default(),
-            account_id,
-            listen: None,
-            submit_url: None,
-        },
-    )?;
+    let dirs = app.dirs.clone();
+    // Waiting for Signal's first offer takes seconds: keep it off the main thread.
+    let detail = tauri::async_runtime::spawn_blocking(move || {
+        pairing_reply(
+            &dirs,
+            Request::PairingCreate {
+                host_label,
+                ttl_seconds: ttl_seconds.unwrap_or(300),
+                intent: intent.unwrap_or_default(),
+                account_id,
+                listen: None,
+                submit_url: None,
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
     *app.pairing_session.lock().unwrap() =
         detail["offer"]["session_id"].as_str().map(str::to_owned);
     Ok(detail)
@@ -287,7 +293,7 @@ fn enrollment_revoke(
     receiver_id: String,
 ) -> Result<serde_json::Value, String> {
     pairing_reply(
-        &app,
+        &app.dirs,
         Request::EnrollmentRevoke {
             account_id,
             receiver_id,
@@ -296,21 +302,26 @@ fn enrollment_revoke(
 }
 #[tauri::command]
 fn pairing_status(app: tauri::State<App>, session_id: String) -> Result<serde_json::Value, String> {
-    pairing_reply(&app, Request::PairingStatus { session_id })
+    pairing_reply(&app.dirs, Request::PairingStatus { session_id })
 }
 #[tauri::command]
-fn pairing_cancel(app: tauri::State<App>, session_id: String) -> Result<serde_json::Value, String> {
-    let reply = pairing_reply(
-        &app,
-        Request::PairingCancel {
-            session_id: session_id.clone(),
-        },
-    );
+async fn pairing_cancel(
+    app: tauri::State<'_, App>,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    let id = session_id.clone();
+    let detail = tauri::async_runtime::spawn_blocking(move || {
+        pairing_reply(&dirs, Request::PairingCancel { session_id: id })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    // Keep an unconfirmed session so the window still cancels it on exit.
     let mut shown = app.pairing_session.lock().unwrap();
-    if shown.as_deref() == Some(session_id.as_str()) {
+    if shown.as_deref() == Some(session_id.as_str()) && detail["state"] != "active" {
         *shown = None;
     }
-    reply
+    Ok(detail)
 }
 #[tauri::command]
 fn pairing_submit(
@@ -319,7 +330,7 @@ fn pairing_submit(
 ) -> Result<serde_json::Value, String> {
     let bytes = pack_core::pairing::decode_request_base64(&request_base64)?;
     pairing_reply(
-        &app,
+        &app.dirs,
         Request::PairingSubmit {
             request_base64: pack_core::pairing::encode_request(&bytes),
         },

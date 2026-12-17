@@ -353,7 +353,9 @@ try {
   await evaluate("document.querySelector('#setup-next').click()");
   await waitFor(() => evaluate("location.hash === '#setup/ntfy' && !document.querySelector('#setup-panel-ntfy').hidden"), 'ntfy step was not URL-addressable');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), false);
-  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external provider needs its exact HTTPS URL');
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false, 'external distributors like Sunup or Cheogram do not require a custom URL');
+  await evaluate("document.querySelector('#setup-external-url').value='http://not-https.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'non-empty external server URL must be HTTPS');
   await evaluate("document.querySelector('#setup-external-url').value='https://ntfy.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
   assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
   await evaluate("document.querySelector('#setup-next').click()");
@@ -401,7 +403,9 @@ try {
     'external provider selection must preserve the saved Pack route URL and endpoint policy');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-managed').hidden"), true, 'external selection must hide Pack credentials');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-external').hidden"), false, 'external selection must show its URL and credential instructions');
-  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'external selection must require its exact URL');
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false, 'external selection must allow continuing without a custom URL');
+  await evaluate("document.querySelector('#setup-external-url').value='http://not-https.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
+  assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), true, 'non-empty external selection URL must be HTTPS');
   await evaluate("document.querySelector('#setup-external-url').value='https://ntfy.example.test'; document.querySelector('#setup-external-url').dispatchEvent(new Event('input'))");
   assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
   await evaluate("location.hash='#setup/pushes'; document.querySelector('#setup-provider-managed').click()");

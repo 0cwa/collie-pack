@@ -88,9 +88,14 @@ class PackProtocolTest {
                 ttlSeconds = 300,
                 intent = PairingIntent.ADD_RECEIVER,
                 accountId = "acct-1",
+                requestId = "req-1",
             ).toJsonLine(),
         )
         assertEquals("pairing_create", pair.getString("cmd"))
+        assertEquals("req-1", pair.getString("request_id"))
+        val cancelCreate = JSONObject(PackRequest.PairingCancelCreate("req-1").toJsonLine())
+        assertEquals("pairing_cancel_create", cancelCreate.getString("cmd"))
+        assertEquals("req-1", cancelCreate.getString("request_id"))
         assertEquals("Spare Pixel", pair.getString("host_label"))
         assertEquals(300, pair.getInt("ttl_seconds"))
         assertEquals("add_receiver", pair.getString("intent"))

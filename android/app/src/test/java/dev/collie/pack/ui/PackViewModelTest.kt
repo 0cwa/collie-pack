@@ -12,6 +12,7 @@ import dev.collie.pack.proto.PhoneProvider
 import dev.collie.pack.proto.RemoteStatus
 import dev.collie.pack.proto.Route
 import dev.collie.pack.proto.SidecarStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -238,6 +239,42 @@ class PackViewModelTest {
         assertTrue(vm.uiState.value.infoMessage!!.startsWith("Phone paired."))
     }
 
+    @Test
+    fun closingWhileTheQrIsStillBeingCreatedCancelsThatCreate() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        fakeApi.createGate = CompletableDeferred()
+        val vm = PackViewModel(fakeApi, FakeHostController())
+        vm.startPairing(PairingIntent.PAIR_BRIDGE)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.activePairing)
+        val create = synchronized(fakeApi.sentRequests) {
+            fakeApi.sentRequests.filterIsInstance<PackRequest.PairingCreate>().single()
+        }
+        assertNotNull(create.requestId)
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        assertEquals(
+            listOf(PackRequest.PairingCancelCreate(create.requestId!!)),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
+    @Test
+    fun closingAfterTheQrArrivedCancelsOnlyItsSession() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.activePairing)
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        assertEquals(
+            listOf(PackRequest.PairingCancel("sess-1234")),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
     private suspend fun startSignalPairing(api: FakeSupervisorApi): PackViewModel {
         api.pairingStatus = signalStatus()
         api.createDetail = JSONObject()
@@ -304,6 +341,8 @@ class PackViewModelTest {
         var createDetail: JSONObject? = null
         var pairingStatus: JSONObject? = null
         var cancelDetail: JSONObject? = null
+        /** When set, pairing_create waits for it, like a create still waiting for Signal. */
+        var createGate: CompletableDeferred<Unit>? = null
         private var currentRemote: RemoteStatus? = null
 
         private fun currentStatus(): PackStatus = PackStatus(
@@ -339,7 +378,8 @@ class PackViewModelTest {
         )
 
         override suspend fun send(request: PackRequest, timeoutMs: Int): Result<PackReply> {
-            sentRequests.add(request)
+            synchronized(sentRequests) { sentRequests.add(request) }
+            if (request is PackRequest.PairingCreate) createGate?.await()
             return when (request) {
                 PackRequest.Status -> Result.success(PackReply(true, null, currentStatus(), null, null))
                 PackRequest.SshPublicKey -> Result.success(

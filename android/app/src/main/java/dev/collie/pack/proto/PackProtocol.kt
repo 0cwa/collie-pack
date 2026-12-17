@@ -143,9 +143,13 @@ sealed class PackRequest {
         val accountId: String? = null,
         val listen: String? = null,
         val submitUrl: String? = null,
+        /** A random ID that lets the client cancel this create before it knows the session. */
+        val requestId: String? = null,
     ) : PackRequest()
     data class PairingStatus(val sessionId: String) : PackRequest()
     data class PairingCancel(val sessionId: String) : PackRequest()
+    /** Cancel whatever the create with this request ID started, even before its QR arrived. */
+    data class PairingCancelCreate(val requestId: String) : PackRequest()
     data class PairingSubmit(val requestBase64: String) : PackRequest()
     data class EnrollmentRevoke(
         val accountId: String?,
@@ -185,6 +189,7 @@ sealed class PackRequest {
                 .apply {
                     if (listen != null) put("listen", listen)
                     if (submitUrl != null) put("submit_url", submitUrl)
+                    if (requestId != null) put("request_id", requestId)
                 }
             is PairingStatus -> JSONObject()
                 .put("cmd", "pairing_status")
@@ -192,6 +197,9 @@ sealed class PackRequest {
             is PairingCancel -> JSONObject()
                 .put("cmd", "pairing_cancel")
                 .put("session_id", sessionId)
+            is PairingCancelCreate -> JSONObject()
+                .put("cmd", "pairing_cancel_create")
+                .put("request_id", requestId)
             is PairingSubmit -> JSONObject()
                 .put("cmd", "pairing_submit")
                 .put("request_base64", requestBase64)

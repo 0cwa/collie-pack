@@ -20,11 +20,13 @@ import dev.collie.pack.proto.RouteCheckResult
 import dev.collie.pack.proto.RouteValidator
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class RouteOption(val label: String, val subtitle: String, val tlsNotice: String) {
     PUBLIC_NTFY(
@@ -144,6 +146,9 @@ class PackViewModel(
 
     /** Polls spent waiting for Pack to record a Signal-delivered enrollment. */
     private var pairingFinishWaits = 0
+
+    /** The request ID of a pairing create whose QR has not arrived yet. */
+    private var pairingCreating: String? = null
 
     private fun initialState(): PackUiState {
         val prefs = hostController.loadPrefs()
@@ -618,12 +623,16 @@ class PackViewModel(
             val hostLabel = _uiState.value.status?.pairingHostLabel
                 ?.takeIf { it.isNotBlank() }
                 ?: hostController.defaultHostLabel()
+            // If the screen goes away before the QR arrives, onCleared cancels the create by this ID.
+            val requestId = UUID.randomUUID().toString()
+            pairingCreating = requestId
             val result = api.send(
                 PackRequest.PairingCreate(
                     hostLabel = hostLabel,
                     ttlSeconds = 300,
                     intent = intent,
                     accountId = accountId,
+                    requestId = requestId,
                 ),
                 timeoutMs = PackSupervisorApi.PAIRING_CREATE_TIMEOUT_MS,
             )
@@ -639,6 +648,7 @@ class PackViewModel(
                             return@launch
                         }
                         pairingFinishWaits = 0
+                        if (pairingCreating == requestId) pairingCreating = null
                         _uiState.update {
                             it.copy(
                                 pairingBusy = false,
@@ -674,10 +684,23 @@ class PackViewModel(
 
     /** The QR is a bearer credential: cancel it and its Signal listener when the screen goes away. */
     override fun onCleared() {
-        val session = _uiState.value.activePairing ?: return
-        // viewModelScope is already cancelled; this one ends when the bounded request does.
-        CoroutineScope(Dispatchers.IO).launch {
-            api.send(PackRequest.PairingCancel(session.sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
+        cancelPairingOnClose()
+    }
+
+    /** Cancel the shown QR, and a create whose QR has not arrived yet, without viewModelScope. */
+    internal fun cancelPairingOnClose(): Job? {
+        val session = _uiState.value.activePairing
+        val creating = pairingCreating
+        if (session == null && creating == null) return null
+        // viewModelScope is already cancelled; this one ends when the bounded requests do.
+        return CoroutineScope(Dispatchers.IO).launch {
+            if (session != null) {
+                api.send(PackRequest.PairingCancel(session.sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
+            }
+            // Pack stops that create or cancels what it made; a newer QR from another client stays.
+            if (creating != null) {
+                api.send(PackRequest.PairingCancelCreate(creating), PackSupervisorApi.LONG_TIMEOUT_MS)
+            }
         }
     }
 

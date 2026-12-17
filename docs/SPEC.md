@@ -182,9 +182,10 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
    Equivalent upstream inputs ran natively on ARM64. Full ARM64 Compose and
    wrapper runs remain unverified.
 4. Phase 4a — single-use `pair_bridge` QR pairing is the primary desktop flow.
-   Desktop uses a temporary single-use private-LAN submit listener when it can
-   select a safe address. While the QR is active, the shared Devices view can
-   accept sealed text from the phone when direct submit fails. HTTPS is required
+   The phone sends the sealed request through Signal (CollieSocket's
+   `pairing listen-signal`), so Pack opens no inbound port; a local submit
+   listener needs an explicit `--listen`. While the QR is active, the shared
+   Devices view can accept sealed text from the phone when Signal delivery fails. HTTPS is required
    when exposed outside a trusted local network. Compose keeps its local
    container exec flow and file-based recovery stays in the CLI.
 5. Phase 4b — Pack exposes CollieSocket v4 receiver status and per-device

@@ -16,6 +16,8 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      # Cache downloads so runs don't refetch everything and hit Maven Central's 429 limit.
+      - uses: gradle/actions/setup-gradle@v5
       - name: Install Android SDK 35 & NDK r28
         run: |
           set -euo pipefail

@@ -48,7 +48,7 @@
     <ol class="route" aria-label="How notifications reach your phone">
       <li><strong>Signal</strong><span>Reports new activity</span></li>
       <li><strong>CollieSocket</strong><span>Sends a notification signal</span></li>
-      <li><strong>Push server</strong><span>Passes it to ntfy</span><span class="route-state" id="provider-route">Checking…</span></li>
+      <li><strong>Push server</strong><span>Passes it to your phone’s distributor</span><span class="route-state" id="provider-route">Checking…</span></li>
       <li><strong>Phone</strong><span>Collie IM fetches messages from Signal</span></li>
     </ol>
     <p class="note route-note">To check whether a notification reaches your phone, open <strong>Test my push</strong> in Collie IM’s UnifiedPush settings.</p>
@@ -183,7 +183,7 @@
   <section id="setup" aria-labelledby="setup-title" hidden>
     <h2 id="setup-title" tabindex="-1">Set up phone notifications</h2>
     <ol id="setup-steps" class="setup-steps" aria-label="Phone setup steps">
-      <li data-step="pushes">Push server</li><li data-step="ntfy">Configure ntfy</li><li data-step="pair">Pair Collie IM</li><li data-step="test">Test my push</li>
+      <li data-step="pushes">Push delivery</li><li data-step="ntfy">Configure distributor</li><li data-step="pair">Pair Collie IM</li><li data-step="test">Test my push</li>
     </ol>
     <div id="setup-recovery" class="callout warning" role="status" tabindex="-1" hidden>
       <p id="setup-recovery-text"></p>
@@ -191,34 +191,37 @@
     </div>
     <p id="setup-live-status" class="note" role="status" hidden></p>
     <section id="setup-panel-pushes" class="setup-panel" aria-labelledby="setup-pushes-title" hidden>
-      <h3 id="setup-pushes-title" tabindex="-1">1. Choose a push server</h3>
-      <p>Choose an allowed HTTPS push server for ntfy. Pack can host one here, or you can use another server allowed by CollieSocket. A ready server does not confirm phone delivery.</p>
-      <div id="setup-remote-slot"></div>
+      <h3 id="setup-pushes-title" tabindex="-1">1. Choose how pushes reach your phone</h3>
+      <p>You can use any existing UnifiedPush distributor without setting up a tunnel, or host your own push server here with Collie Pack.</p>
       <fieldset class="choices setup-provider-choices">
-        <legend>Which push server will ntfy use?</legend>
-        <label id="setup-managed-option"><input id="setup-provider-managed" type="radio" name="setup-provider" value="managed"> Use Pack’s public push server</label>
-        <label id="setup-external-option"><input id="setup-provider-external" type="radio" name="setup-provider" value="external"> Use another allowed HTTPS push server</label>
+        <legend>How should notifications reach your phone?</legend>
+        <label id="setup-external-option"><input id="setup-provider-external" type="radio" name="setup-provider" value="external"> Use an existing UnifiedPush distributor (ntfy, Sunup, Cheogram, Collie Fetch) — no tunnel required</label>
+        <label id="setup-managed-option"><input id="setup-provider-managed" type="radio" name="setup-provider" value="managed"> Host your own push server with Collie Pack (requires a tunnel or HTTPS proxy)</label>
       </fieldset>
-      <p id="setup-policy-warning" class="callout warning" hidden>CollieSocket currently allows only Pack’s configured public server. To use another server, change that policy in <a href="#remote">Push Server &amp; Public Access</a>.</p>
+      <div id="setup-remote-slot" hidden></div>
+      <p id="setup-policy-warning" class="callout warning" hidden>CollieSocket currently allows only Pack’s configured public server. To use an external distributor, change that policy in <a href="#remote">Push Server &amp; Public Access</a>.</p>
     </section>
     <section id="setup-panel-ntfy" class="setup-panel" aria-labelledby="setup-ntfy-title" hidden>
-      <h3 id="setup-ntfy-title" tabindex="-1">2. Configure ntfy</h3>
-      <p>In ntfy, choose <strong>Manage users</strong> for the exact server URL below. Then choose ntfy as the UnifiedPush distributor in Collie IM.</p>
-      <dl id="setup-ntfy-managed" class="facts" hidden>
-        <div><dt>Server URL for ntfy</dt><dd><code id="setup-ntfy-url"></code> <button id="setup-copy-url" type="button" class="secondary">Copy URL</button></dd></div>
-        <div><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
-        <div><dt>Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="link">Show</button></dd></div>
-      </dl>
-      <div id="setup-ntfy-external" hidden><p>Use your provider’s exact server URL and any credentials it requires. Pack does not know or verify those credentials.</p>
-        <p class="fields"><label for="setup-external-url">External HTTPS server URL<input id="setup-external-url" type="url" placeholder="https://ntfy.example.org" autocomplete="url"></label></p>
+      <h3 id="setup-ntfy-title" tabindex="-1">2. Configure your UnifiedPush distributor</h3>
+      <div id="setup-ntfy-managed" hidden>
+        <p>In ntfy (or Collie Fetch), add the exact server URL below under <strong>Manage users</strong>, then choose it as your UnifiedPush distributor in Collie IM.</p>
+        <dl class="facts">
+          <div><dt>Server URL</dt><dd><code id="setup-ntfy-url"></code> <button id="setup-copy-url" type="button" class="secondary">Copy URL</button></dd></div>
+          <div><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
+          <div><dt>Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="link">Show</button></dd></div>
+        </dl>
+        <p class="note">A public URL check observes Pack’s configured path and subscriber protection. It does not test distributor credentials or phone delivery.</p>
       </div>
-      <p class="note">A public URL check observes Pack’s configured path and subscriber protection. It does not test ntfy credentials or phone delivery.</p>
+      <div id="setup-ntfy-external" hidden>
+        <p>Install and enable a UnifiedPush distributor on your phone (such as ntfy, Sunup, Cheogram, or Collie Fetch). Pack does not need a tunnel for external distributors, and does not know or verify distributor credentials.</p>
+        <p class="fields"><label for="setup-external-url">Optional custom HTTPS server URL (leave blank for Sunup, Cheogram, or default servers)<input id="setup-external-url" type="url" placeholder="https://ntfy.example.org" autocomplete="url"></label></p>
+      </div>
       <p id="setup-ntfy-msg" role="status" hidden></p>
     </section>
     <section id="setup-panel-pair" class="setup-panel" aria-labelledby="setup-pair-title" hidden>
       <h3 id="setup-pair-title" tabindex="-1">3. Pair Collie IM</h3>
       <p>In Collie IM open <strong>Settings → Notifications → Configure UnifiedPush → Notification relay</strong>, scan the QR, then tap <strong>Pair</strong>. Use <strong>Add device</strong> for another linked receiver.</p>
-      <p id="setup-pair-external-url" class="note" hidden>Set ntfy to this external push server: <code id="setup-pair-external-url-value"></code></p>
+      <p id="setup-pair-external-url" class="note" hidden>Use this external push server in your distributor: <code id="setup-pair-external-url-value"></code></p>
       <p>Pairing gives this relay linked-device access to your Signal account. Review the trust confirmation on Android before accepting. CollieSocket encrypts notification signals; your push provider is a separate service.</p>
       <div id="setup-pairing-slot"></div>
     </section>
@@ -247,7 +250,7 @@
     <div id="pairing-workspace">
     <section class="pairing" aria-label="Pair devices">
       <p id="pair-readiness">Checking background services…</p>
-      <p id="pair-provider-setup" hidden>In ntfy on your phone, add <code id="pair-push-origin"></code> and enter the subscriber credentials from <a href="#remote">Push Server &amp; Public Access</a>.</p>
+      <p id="pair-provider-setup" hidden>In your push distributor on your phone (such as ntfy or Collie Fetch), add <code id="pair-push-origin"></code> and enter the subscriber credentials from <a href="#remote">Push Server &amp; Public Access</a>.</p>
       <p class="row"><button id="pair-new" type="button" aria-describedby="pair-readiness" disabled>Pair phone</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel QR</button></p>
       <div class="fields" id="pair-account-field" hidden><label>Account for linked device<select id="pair-account"></select></label></div>
       <div id="pair-linked-row" hidden>

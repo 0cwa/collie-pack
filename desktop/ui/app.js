@@ -264,8 +264,10 @@ function renderSetup() {
   const managedSelected = setupProviderChoice === 'managed' || (setupProviderChoice === null && managedReady);
   const canUseExternal = setupProviderChoice === 'external' && externalAllowed;
   const externalUrl = $('setup-external-url').value.trim();
-  let validExternalUrl = false;
-  try { const url = new URL(externalUrl); validExternalUrl = url.protocol === 'https:' && !!url.hostname; } catch {}
+  let validExternalUrl = externalUrl === '';
+  if (!validExternalUrl) {
+    try { const url = new URL(externalUrl); validExternalUrl = url.protocol === 'https:' && !!url.hostname; } catch {}
+  }
   const needsRecovery = hostingState !== 'running' || hostingStatusUncertain || !hosting?.devices_verified;
   let recovery = '';
   if (hostingState === 'loading') recovery = 'Checking Pack status…';
@@ -280,7 +282,7 @@ function renderSetup() {
   else if (setupStep === 'ntfy' && !managedSelected && !canUseExternal) recovery = 'Choose an allowed push server in step 1 before configuring ntfy.';
   else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
   else if (setupStep === 'pair' && !managedSelected && !canUseExternal) recovery = 'Choose and configure an allowed push server in step 1 before pairing.';
-  else if (setupStep === 'pair' && canUseExternal && !validExternalUrl) recovery = 'Enter the external HTTPS server URL in the ntfy step before pairing.';
+  else if (setupStep === 'pair' && canUseExternal && !validExternalUrl) recovery = 'Fix or clear the optional external HTTPS server URL in step 2 before pairing.';
   else if (setupStep === 'pair' && paired && !setupPairingAccepted) recovery = 'Pack already sees an authorized device. Use Devices to add or manage linked devices.';
   else if (setupStep === 'test' && !paired) recovery = 'Pair Collie IM and wait for Pack to verify the authorized device before testing delivery.';
   say($('setup-recovery-text'), recovery);
@@ -299,20 +301,21 @@ function renderSetup() {
   }
   $('setup-back').hidden = index <= 0;
   $('setup-next').hidden = blocked || setupStep === 'test';
-  $('setup-next').textContent = setupStep === 'pushes' ? 'Continue to ntfy' : setupStep === 'ntfy' ? 'Continue to pairing' : 'Continue to test';
+  $('setup-next').textContent = setupStep === 'pushes' ? 'Continue to distributor' : setupStep === 'ntfy' ? 'Continue to pairing' : 'Continue to test';
   $('setup-next').disabled = setupStep === 'pushes'
     ? !(managedSelected && managedReady || canUseExternal)
     : setupStep === 'ntfy' ? !(managedSelected && managedReady || canUseExternal && validExternalUrl) : !paired;
   $('setup-exit').hidden = false;
-  $('setup-managed-option').hidden = !managedReady;
+  $('setup-managed-option').hidden = false;
   $('setup-external-option').hidden = !externalAllowed;
   $('setup-provider-managed').checked = managedSelected;
   $('setup-provider-external').checked = canUseExternal;
+  $('setup-remote-slot').hidden = !managedSelected;
   $('setup-policy-warning').hidden = externalAllowed || !managed;
   $('setup-ntfy-managed').hidden = !managedReady || canUseExternal;
   $('setup-ntfy-external').hidden = !canUseExternal;
   if (managedReady) $('setup-ntfy-url').textContent = managed.public_url;
-  $('setup-pair-external-url').hidden = !canUseExternal;
+  $('setup-pair-external-url').hidden = !canUseExternal || !externalUrl;
   $('setup-pair-external-url-value').textContent = canUseExternal ? externalUrl : '';
   $('setup-observed-state').textContent = !hosting ? 'Pack has no current status to report.'
     : !hosting.devices_verified ? 'Pack could not verify authorized devices.'
@@ -1417,9 +1420,9 @@ function updatePairingControls() {
     : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
     : !hosting ? 'Start background services in Overview to pair a phone.'
     : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
-    : !canUseExternal ? 'Set up ntfy on your phone with Pack’s server below, then pair on the same trusted private network.'
-    : managedPushReady ? 'Set up ntfy on your phone with Pack’s server below or another allowed HTTPS server. Connect your phone and this computer to the same trusted network.'
-    : 'Install ntfy on your phone and set it up as your UnifiedPush distributor. Use an allowed HTTPS push server and put both devices on the same trusted network.';
+    : !canUseExternal ? 'Configure ntfy or Collie Fetch on your phone with Pack’s server below, then pair.'
+    : managedPushReady ? 'Use Pack’s push server below (with ntfy or Collie Fetch) or any UnifiedPush distributor (ntfy, Sunup, Cheogram, Collie Fetch) on your phone.'
+    : 'Install a UnifiedPush distributor on your phone (such as ntfy, Sunup, Cheogram, or Collie Fetch), then pair below. No tunnel is required.';
   say($('pair-readiness'), text, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
   $('pair-provider-setup').hidden = !managedPushReady;
   $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
@@ -1478,7 +1481,7 @@ function pairingErrorText(error, fallback) {
     case 'input_too_large':
       return 'That text is too large to be a pairing request. Copy only the text from Share pairing request in Collie IM.';
     case 'invalid_endpoint':
-      return 'CollieSocket rejected the phone’s push server address. Check that ntfy uses an allowed HTTPS push server, then scan a new QR.';
+      return 'CollieSocket rejected the phone’s push server address. Check that your distributor uses an allowed HTTPS push server, then scan a new QR.';
     case 'capacity_exceeded':
     case 'queue_full':
       return 'CollieSocket could not accept another pairing request right now. Wait a moment and try again with a new QR.';
@@ -1554,8 +1557,8 @@ async function newPairing(intent) {
     const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
     feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → Notification relay. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
     $('pair-route-help').textContent = transport.submit_url
-      ? 'If Collie IM can’t connect to Pack, check that both devices are on the same trusted network or paste the pairing request below.'
-      : 'Pack could not open a local pairing address. Paste the request below, or connect both devices to the same trusted network and generate a new QR code.';
+      ? 'If Collie IM can’t connect automatically (for example due to a firewall or different network), use Share pairing request in Collie IM and paste it below.'
+      : 'Automatic local delivery is unavailable. Use Share pairing request in Collie IM and paste the request below.';
     updatePairingClock();
   } catch (error) {
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether it created a QR. Check Authorized devices before creating another offer; an unclaimed QR expires after five minutes.'), 'bad');

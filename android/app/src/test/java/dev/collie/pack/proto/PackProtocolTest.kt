@@ -213,6 +213,50 @@ class PackProtocolTest {
     }
 
     @Test
+    fun pairingSignalFieldsAreParsed() {
+        val session = PairingOfferSession.fromDetail(
+            JSONObject(
+                """{"offer":{"session_id":"s1","expires_at":10},"offer_json":"{}","payload_json":"qr-1",
+                "transport":"signal","signal":{"offer_seq":1,"payload_json":"qr-1","rejected_seq":0,"rejected":null}}""",
+            ),
+            PairingIntent.PAIR_BRIDGE,
+        )
+        assertEquals("signal", session.transport)
+        assertEquals(1L, session.offerSeq)
+        assertEquals(0L, session.rejectedSeq)
+        assertEquals(null, session.signalError)
+
+        val fallback = PairingOfferSession.fromDetail(
+            JSONObject("""{"offer":{"session_id":"s2"},"transport":"offline","signal_error":"bridge_unavailable"}"""),
+            PairingIntent.ADD_RECEIVER,
+        )
+        assertEquals("bridge_unavailable", fallback.signalError)
+        assertEquals(0L, fallback.offerSeq)
+
+        val signal = PairingSessionStatus.fromDetail(
+            "s1",
+            JSONObject(
+                """{"state":"active","signal":{"offer_seq":3,"payload_json":"qr-3","size":21,"path":"",
+                "rejected":"invalid_session","rejected_seq":2,"error":null,"finished":false}}""",
+            ),
+        ).signal!!
+        assertEquals(3L, signal.offerSeq)
+        assertEquals("qr-3", signal.payloadJson)
+        assertEquals("invalid_session", signal.rejected)
+        assertEquals(2L, signal.rejectedSeq)
+        assertEquals(null, signal.error)
+        assertFalse(signal.finished)
+
+        // The supervisor drops the QR once the session can no longer be used.
+        val finished = PairingSessionStatus.fromDetail(
+            "s1",
+            JSONObject("""{"state":"consumed","signal":{"offer_seq":3,"payload_json":null,"finished":true}}"""),
+        ).signal!!
+        assertEquals(null, finished.payloadJson)
+        assertTrue(finished.finished)
+    }
+
+    @Test
     fun sealedPairingHelperHandlesJsonAndBase64() {
         val rawJson = """{"pairing_version":1,"ciphertext":"abc"}"""
         val encodedFromJson = PairingPayloadHelper.normalizeSealedRequestToBase64(rawJson).getOrThrow()

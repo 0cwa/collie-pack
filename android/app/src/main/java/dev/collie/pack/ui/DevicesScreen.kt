@@ -203,6 +203,14 @@ fun DevicesScreen(
                         }
                     }
 
+                    state.pairingNotice?.let { notice ->
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                        )
+                    }
+
                     HorizontalDivider()
 
                     Column(
@@ -215,7 +223,7 @@ fun DevicesScreen(
                             fontWeight = FontWeight.SemiBold,
                         )
                         Text(
-                            text = "If QR / LAN submission is unavailable, paste the sealed pairing response from Collie IM (raw JSON or Base64):",
+                            text = PairingMessages.routeHelp(session),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

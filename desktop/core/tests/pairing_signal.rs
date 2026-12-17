@@ -73,6 +73,15 @@ pairing:listen-signal)
   exec 3<&0
   (cat <&3 >/dev/null; : > "$D/stdin-closed.$$") >/dev/null 2>&1 &
   exec 3<&-
+  # slow: hold the first offer until the test asks for it (Signal is slow to answer).
+  if [ -e "$D/slow" ]; then
+    : > "$D/waiting.$$"
+    while [ ! -e "$D/do-offer" ]; do
+      if [ -e "$D/stdin-closed.$$" ]; then echo cancelled > "$D/state"; cat "$D/cancelled.$$"; exit 1; fi
+      sleep 0.05
+    done
+    rm -f "$D/do-offer"
+  fi
   cat "$D/offer1.line"
   while :; do
     if [ -e "$D/stdin-closed.$$" ]; then
@@ -199,7 +208,14 @@ fn request(dirs: &Dirs, command: Request) -> Reply {
 }
 
 fn create(dirs: &Dirs, intent: PairingIntent) -> Value {
-    let reply = request(
+    let reply = create_as(dirs, intent, None);
+    assert!(reply.ok, "Pack rejected pairing_create: {:?}", reply.error);
+    reply.detail.unwrap()
+}
+
+/// pairing_create with the client's request ID, returning the raw reply.
+fn create_as(dirs: &Dirs, intent: PairingIntent, request_id: Option<&str>) -> Reply {
+    request(
         dirs,
         Request::PairingCreate {
             host_label: "Signal proof".into(),
@@ -208,9 +224,19 @@ fn create(dirs: &Dirs, intent: PairingIntent) -> Value {
             account_id: None,
             listen: None,
             submit_url: None,
+            request_id: request_id.map(str::to_owned),
+        },
+    )
+}
+
+fn cancel_create(dirs: &Dirs, request_id: &str) -> Value {
+    let reply = request(
+        dirs,
+        Request::PairingCancelCreate {
+            request_id: request_id.into(),
         },
     );
-    assert!(reply.ok, "Pack rejected pairing_create: {:?}", reply.error);
+    assert!(reply.ok, "{:?}", reply.error);
     reply.detail.unwrap()
 }
 
@@ -462,6 +488,7 @@ fn signal_pairing_is_the_default_and_never_outlives_its_session() {
             account_id: None,
             listen: None,
             submit_url: None,
+            request_id: None,
         },
     );
     assert!(!reply.ok);
@@ -555,7 +582,64 @@ fn signal_pairing_is_the_default_and_never_outlives_its_session() {
     });
     fs::remove_file(d.join("cancel-fails")).unwrap();
 
-    // 16. Stopping the supervisor cancels an open Signal session before it exits.
+    // 16. A window closed while its create still waits for Signal's first offer: cancelling by the
+    // create's request ID stops the listener and cancels its session at once.
+    prepare(&d, "eeeeeeee-0000-4000-8000-000000000000", "pair_bridge");
+    fs::write(d.join("slow"), b"").unwrap();
+    fs::remove_file(d.join("listen.pid")).unwrap();
+    let creating = {
+        let dirs = dirs.clone();
+        thread::spawn(move || {
+            let started = Instant::now();
+            let reply = create_as(&dirs, PairingIntent::PairBridge, Some("create-a"));
+            (reply, started.elapsed())
+        })
+    };
+    wait_for("listener holding its first offer", || {
+        fs::read_to_string(d.join("listen.pid"))
+            .is_ok_and(|pid| d.join(format!("waiting.{}", pid.trim())).exists())
+    });
+    let (proc, closed) = listener(&d);
+    assert_eq!(cancel_create(&dirs, "create-a")["state"], "not_active");
+    let (reply, took) = creating.join().unwrap();
+    assert!(!reply.ok);
+    assert_eq!(reply.error.as_deref(), Some("pairing_cancelled"));
+    assert!(
+        took < Duration::from_secs(10),
+        "the create must stop without waiting for the offer timeout: {took:?}"
+    );
+    wait_for("cancelled create's listener exit", || !proc.exists());
+    assert!(closed.exists(), "the listener must see its stdin close");
+    assert_eq!(
+        fs::read_to_string(d.join("state")).unwrap().trim(),
+        "cancelled"
+    );
+    fs::remove_file(d.join("slow")).unwrap();
+
+    // A late cancel for that create leaves a newer QR from another window alone.
+    let newer = prepare(&d, "ffffffff-0000-4000-8000-000000000000", "pair_bridge");
+    let reply = create_as(&dirs, PairingIntent::PairBridge, Some("create-b"));
+    assert!(reply.ok, "{:?}", reply.error);
+    let (proc, closed) = listener(&d);
+    assert_eq!(cancel_create(&dirs, "create-a")["state"], "not_active");
+    // A cancel that reaches Pack before its create stops that create, not the shown QR.
+    assert_eq!(cancel_create(&dirs, "create-c")["state"], "not_active");
+    let reply = create_as(&dirs, PairingIntent::PairBridge, Some("create-c"));
+    assert_eq!(reply.error.as_deref(), Some("pairing_cancelled"));
+    let reply = create_as(&dirs, PairingIntent::PairBridge, Some("bad id"));
+    assert_eq!(reply.error.as_deref(), Some("invalid pairing request ID"));
+    assert!(
+        proc.exists() && !closed.exists(),
+        "the newer listener keeps running"
+    );
+    assert_eq!(status(&dirs, &newer.id)["state"], "active");
+
+    // A create that finished before the cancel arrived: its session is cancelled like any other.
+    assert_eq!(cancel_create(&dirs, "create-b")["state"], "cancelled");
+    wait_for("finished create's listener exit", || !proc.exists());
+    assert!(closed.exists());
+
+    // 17. Stopping the supervisor cancels an open Signal session before it exits.
     prepare(&d, "dddddddd-0000-4000-8000-000000000000", "pair_bridge");
     create(&dirs, PairingIntent::PairBridge);
     let (proc, closed) = listener(&d);

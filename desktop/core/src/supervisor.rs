@@ -39,6 +39,8 @@ const SIGNAL_FALLBACK_CODES: &[&str] = &[
     "bridge_unavailable",
     "state_unavailable",
 ];
+/// How many abandoned create request IDs Pack remembers.
+const MAX_ABANDONED_CREATES: usize = 64;
 const DEVICE_CACHE_TTL: Duration = Duration::from_secs(30);
 const DEVICE_UNVERIFIED_TTL: Duration = Duration::from_secs(5);
 const MAX_LOG_TAIL_BYTES: u64 = 64 * 1024;
@@ -222,11 +224,15 @@ pub struct Supervisor {
     stop: AtomicBool,
     pairing_commands: Mutex<()>,
     pairing_run: Mutex<Option<PairingRun>>,
+    /// Request IDs of creates their client cancelled, oldest first.
+    abandoned_creates: Mutex<std::collections::VecDeque<String>>,
     signal_runs: AtomicU64,
 }
 
 struct PairingRun {
     session_id: String,
+    /// The `request_id` of the create that started this run.
+    request_id: Option<String>,
     listener: Option<TcpListener>,
     enrollment: Option<enrollment::Device>,
     signal: Option<SignalRun>,
@@ -313,6 +319,14 @@ fn local_lan_ip() -> Option<Ipv4Addr> {
     };
     // On Android, carrier cellular networks use 100.64.0.0/10 (CGNAT) which is unreachable from a peer phone.
     is_lan_ipv4(ip, !cfg!(target_os = "android")).then_some(ip)
+}
+
+/// A client's create request ID: 1 to 64 ASCII letters, digits, `-` or `_`.
+fn valid_request_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn valid_submit_url(value: &str) -> bool {
@@ -627,6 +641,75 @@ impl Supervisor {
             .filter(|id| !id.is_empty())
     }
 
+    /// Whether a client cancelled the create with this request ID.
+    fn create_abandoned(&self, request_id: Option<&str>) -> bool {
+        request_id.is_some_and(|id| {
+            self.abandoned_creates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a == id)
+        })
+    }
+
+    /// Cancel what the create with `request_id` started: abort it while it waits for its first offer,
+    /// or cancel the session it created. A run started by any other create is left alone.
+    fn cancel_create(&self, request_id: String) -> Reply {
+        if !valid_request_id(&request_id) {
+            return Reply::err("invalid pairing request ID");
+        }
+        {
+            let mut abandoned = self.abandoned_creates.lock().unwrap();
+            if abandoned.len() >= MAX_ABANDONED_CREATES {
+                abandoned.pop_front();
+            }
+            abandoned.push_back(request_id.clone());
+        }
+        // A create still running sees the mark and stops; wait for it, then look at what it left.
+        let _command = self.pairing_commands.lock().unwrap();
+        let session_id = self
+            .pairing_run
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|run| run.request_id.as_deref() == Some(request_id.as_str()))
+            .map(|run| run.session_id.clone());
+        match session_id {
+            Some(session_id) if !session_id.is_empty() => self.cancel_session(session_id),
+            _ => Reply {
+                ok: true,
+                detail: Some(serde_json::json!({
+                    "request_id": request_id,
+                    "state": "not_active",
+                })),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Cancel `session_id` for a client. The caller holds `pairing_commands`.
+    fn cancel_session(&self, session_id: String) -> Reply {
+        let mut reply = self.handle(Request::PairingCancel {
+            session_id: session_id.clone(),
+        });
+        if reply.error.as_deref() == Some("session_consumed") {
+            if let Some(paired) = self.signal_import_result(&session_id) {
+                reply = paired;
+            }
+        }
+        let mut run = self.pairing_run.lock().unwrap();
+        if run.as_ref().is_some_and(|run| run.session_id == session_id) {
+            if reply.ok {
+                *run = None;
+            } else if let Some(run) = run.as_mut() {
+                // Stop Signal delivery even when CollieSocket could not confirm the cancel.
+                run.signal = None;
+            }
+        }
+        drop(run);
+        reply
+    }
+
     /// Apply `f` to the current run while it still belongs to Signal listener `id`.
     fn with_signal_run<T>(&self, id: u64, f: impl FnOnce(&mut PairingRun) -> T) -> Option<T> {
         let mut run = self.pairing_run.lock().unwrap();
@@ -640,6 +723,7 @@ impl Supervisor {
         self: &Arc<Self>,
         mut child: Child,
         before: Option<Vec<enrollment::Device>>,
+        request_id: Option<&str>,
     ) -> Result<serde_json::Value, &'static str> {
         let id = self.signal_runs.fetch_add(1, Ordering::SeqCst) + 1;
         let (Some(stdout), stdin) = (child.stdout.take(), child.stdin.take()) else {
@@ -650,6 +734,7 @@ impl Supervisor {
         let child = Arc::new(Mutex::new(child));
         *self.pairing_run.lock().unwrap() = Some(PairingRun {
             session_id: String::new(),
+            request_id: request_id.map(str::to_owned),
             listener: None,
             enrollment: None,
             signal: Some(SignalRun {
@@ -671,8 +756,12 @@ impl Supervisor {
         thread::spawn(move || sup.watch_signal(id, stdout, child, before, ready));
         let deadline = Instant::now() + SIGNAL_OFFER_TIMEOUT;
         loop {
-            let waited =
-                first_event.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+            // Wake often enough to notice a client cancelling this create.
+            let waited = first_event.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
             let mut run = self.pairing_run.lock().unwrap();
             let Some(signal) = run
                 .as_ref()
@@ -681,6 +770,11 @@ impl Supervisor {
             else {
                 return Err("signal_unavailable");
             };
+            if self.create_abandoned(request_id) {
+                // Closing stdin makes CollieSocket cancel the session, even one it has not offered yet.
+                *run = None;
+                return Err("pairing_cancelled");
+            }
             // The listener may already have ended and wiped its offer: that is a failure.
             if signal.offer_seq > 0 && signal.offer.is_object() && signal.qr.is_object() {
                 let mut detail = signal.offer.clone();
@@ -694,7 +788,9 @@ impl Supervisor {
             let failed = signal
                 .finished
                 .then(|| signal.error.unwrap_or("signal_unavailable"));
-            if failed.is_some() || waited.is_err() {
+            let timed_out = Instant::now() >= deadline
+                || matches!(waited, Err(mpsc::RecvTimeoutError::Disconnected));
+            if failed.is_some() || timed_out {
                 // Dropping the run closes stdin, which cancels any session CollieSocket created.
                 *run = None;
                 return Err(failed.unwrap_or("signal_unavailable"));
@@ -952,11 +1048,13 @@ impl Supervisor {
         expires_at: i64,
         listen: Option<SocketAddr>,
         submit_url: Option<&str>,
+        request_id: Option<String>,
     ) -> Option<String> {
         let (listener, url) = pairing_http_endpoint(listen, submit_url, local_lan_ip)
             .map_or((None, None), |(listener, url)| (Some(listener), Some(url)));
         *self.pairing_run.lock().unwrap() = Some(PairingRun {
             session_id: session_id.clone(),
+            request_id,
             listener,
             enrollment: None,
             signal: None,
@@ -1534,6 +1632,8 @@ impl Supervisor {
                     Err(error) => Reply::err(error),
                 }
             }
+            // Takes `pairing_commands`: never call it while holding that lock.
+            Request::PairingCancelCreate { request_id } => self.cancel_create(request_id),
             Request::PairingSubmit { request_base64 } => {
                 let bytes = match pairing::decode_request_base64(&request_base64) {
                     Ok(bytes) => bytes,
@@ -1818,6 +1918,7 @@ impl Supervisor {
             account_id,
             listen,
             submit_url,
+            request_id,
         } = req
         else {
             unreachable!();
@@ -1835,9 +1936,19 @@ impl Supervisor {
         if submit_url.is_some() && listen.is_none() {
             return Reply::err("a custom pairing submit URL requires an explicit listen address");
         }
+        if request_id
+            .as_deref()
+            .is_some_and(|id| !valid_request_id(id))
+        {
+            return Reply::err("invalid pairing request ID");
+        }
         let _command = self.pairing_commands.lock().unwrap();
         if self.stop.load(Ordering::SeqCst) {
             return Reply::err("supervisor is stopping");
+        }
+        // Cancelled before it ran: keep the current QR, which may belong to another window.
+        if self.create_abandoned(request_id.as_deref()) {
+            return Reply::err("pairing_cancelled");
         }
         if let Some(session_id) = self.stop_pairing_run() {
             let _ = self.handle(Request::PairingCancel { session_id });
@@ -1853,22 +1964,29 @@ impl Supervisor {
                 true,
             );
             match started {
-                Ok(PairingStart::Signal(child, before)) => match self.begin_signal(child, before) {
-                    Ok(detail) => {
-                        return Reply {
-                            ok: true,
-                            detail: Some(detail),
-                            ..Default::default()
+                Ok(PairingStart::Signal(child, before)) => {
+                    match self.begin_signal(child, before, request_id.as_deref()) {
+                        Ok(detail) => {
+                            return Reply {
+                                ok: true,
+                                detail: Some(detail),
+                                ..Default::default()
+                            }
                         }
+                        Err(code) if SIGNAL_FALLBACK_CODES.contains(&code) => {
+                            signal_error = Some(code)
+                        }
+                        Err(code) => return Reply::err(code),
                     }
-                    Err(code) if SIGNAL_FALLBACK_CODES.contains(&code) => signal_error = Some(code),
-                    Err(code) => return Reply::err(code),
-                },
+                }
                 Ok(PairingStart::Offline(_)) => {
                     unreachable!("Signal pairing never creates offline")
                 }
                 Err(error) => return Reply::err(error),
             }
+        }
+        if self.create_abandoned(request_id.as_deref()) {
+            return Reply::err("pairing_cancelled");
         }
         let mut reply = self.handle(Request::PairingCreate {
             host_label,
@@ -1877,6 +1995,7 @@ impl Supervisor {
             account_id,
             listen: None,
             submit_url: None,
+            request_id: None,
         });
         if let Some(detail) = reply.detail.as_mut() {
             let Some((id, expiry)) = detail["offer"]["session_id"]
@@ -1891,10 +2010,12 @@ impl Supervisor {
                     expiry,
                     Some(listen),
                     submit_url.as_deref(),
+                    request_id,
                 ),
                 None => {
                     *self.pairing_run.lock().unwrap() = Some(PairingRun {
                         session_id: id.to_owned(),
+                        request_id,
                         listener: None,
                         enrollment: None,
                         signal: None,
@@ -1938,25 +2059,7 @@ impl Supervisor {
                 Ok(req @ Request::PairingCreate { .. }) => self.create_pairing_transport(req),
                 Ok(Request::PairingCancel { session_id }) => {
                     let _command = self.pairing_commands.lock().unwrap();
-                    let mut reply = self.handle(Request::PairingCancel {
-                        session_id: session_id.clone(),
-                    });
-                    if reply.error.as_deref() == Some("session_consumed") {
-                        if let Some(paired) = self.signal_import_result(&session_id) {
-                            reply = paired;
-                        }
-                    }
-                    let mut run = self.pairing_run.lock().unwrap();
-                    if run.as_ref().is_some_and(|run| run.session_id == session_id) {
-                        if reply.ok {
-                            *run = None;
-                        } else if let Some(run) = run.as_mut() {
-                            // Stop Signal delivery even when CollieSocket could not confirm the cancel.
-                            run.signal = None;
-                        }
-                    }
-                    drop(run);
-                    reply
+                    self.cancel_session(session_id)
                 }
                 Ok(req) => self.handle(req),
                 Err(e) => Reply::err(format!("bad request: {e}")),
@@ -2143,6 +2246,7 @@ fn run_impl(
         stop: AtomicBool::new(false),
         pairing_commands: Mutex::new(()),
         pairing_run: Mutex::new(None),
+        abandoned_creates: Mutex::new(Default::default()),
         signal_runs: AtomicU64::new(0),
     });
 

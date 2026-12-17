@@ -30,6 +30,9 @@ pub enum Request {
         listen: Option<String>,
         #[serde(default)]
         submit_url: Option<String>,
+        /// A random ID the client picks so it can cancel this create before it knows the session.
+        #[serde(default)]
+        request_id: Option<String>,
     },
     EnrollmentRevoke {
         account_id: Option<String>,
@@ -40,6 +43,11 @@ pub enum Request {
     },
     PairingCancel {
         session_id: String,
+    },
+    /// Cancel whatever the `pairing_create` with this `request_id` started, even while it still
+    /// waits for its first Signal offer. A newer pairing from another create is left alone.
+    PairingCancelCreate {
+        request_id: String,
     },
     PairingSubmit {
         request_base64: String,

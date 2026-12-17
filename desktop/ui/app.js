@@ -1396,6 +1396,11 @@ $('setup-sign-in').addEventListener('click', () => {
 });
 
 let pairingSession = null;
+// The request ID of a pairing_create still running, so leaving the page can cancel it.
+let pairingCreating = null;
+function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
 let pairingRequestBytes = null;
 let pairingPoll = false;
 let pairingBusy = false;
@@ -1586,12 +1591,16 @@ async function newPairing(intent) {
       throw new Error('No active encrypted Signal account is available for a linked device.');
     }
     showHosting(status);
+    const requestId = newRequestId();
+    pairingCreating = requestId;
     const detail = await invoke('pairing_create', {
       hostLabel: hosting.pairing_host_label || 'This Collie Pack',
       ttlSeconds: 300,
       intent: pairingIntent,
-      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null
+      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null,
+      requestId
     });
+    if (pairingCreating === requestId) pairingCreating = null;
     const offer = detail.offer;
     const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
@@ -1799,12 +1808,15 @@ window.addEventListener('hashchange', tick);
 // Closing or leaving the web page cancels its QR, which also stops the Signal listener.
 // The desktop window does the same from Rust when it exits.
 window.addEventListener('pagehide', () => {
-  if (desktopTransport || !pairingSession || !webToken) return;
-  fetch('/api/pairing_cancel', {
+  if (desktopTransport || !webToken) return;
+  const cancel = body => fetch('/api/pairing_cancel', {
     method: 'POST', keepalive: true, cache: 'no-store',
     headers: { 'Authorization': `Bearer ${webToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: pairingSession.session_id })
+    body: JSON.stringify(body)
   }).catch(() => {});
+  if (pairingSession) cancel({ sessionId: pairingSession.session_id });
+  // A QR still being created is cancelled by its request ID; Pack leaves newer QRs alone.
+  if (pairingCreating) cancel({ requestId: pairingCreating });
 });
 showView(false);
 tick();

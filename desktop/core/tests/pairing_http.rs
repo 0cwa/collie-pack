@@ -33,6 +33,7 @@ fn new_pairing(dirs: &Dirs, ttl_seconds: u16) -> (String, Value, SocketAddr) {
             account_id: None,
             listen: Some("127.0.0.1:0".into()),
             submit_url: None,
+            request_id: None,
         },
     );
     let detail = reply.detail.unwrap();

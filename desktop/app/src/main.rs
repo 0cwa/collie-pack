@@ -71,8 +71,16 @@ struct App {
     dirs: Dirs,
     background: Mutex<Background>,
     kup_review: Mutex<(u32, Option<Current>)>,
-    /// The pairing session this window shows, cancelled when the window exits.
-    pairing_session: Mutex<Option<String>>,
+    /// The pairing this window shows or is still creating, cancelled when the window exits.
+    pairing: Mutex<WindowPairing>,
+}
+
+#[derive(Default)]
+struct WindowPairing {
+    /// The session whose QR this window shows.
+    session: Option<String>,
+    /// The request ID of a create whose QR the window has not received yet.
+    creating: Option<String>,
 }
 
 fn ask_background(app: &App) {
@@ -264,8 +272,12 @@ async fn pairing_create(
     ttl_seconds: Option<u16>,
     intent: Option<pack_core::proto::PairingIntent>,
     account_id: Option<String>,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let dirs = app.dirs.clone();
+    // If the window exits before the QR arrives, it cancels the create by this ID.
+    app.pairing.lock().unwrap().creating = request_id.clone();
+    let id = request_id.clone();
     // Waiting for Signal's first offer takes seconds: keep it off the main thread.
     let detail = tauri::async_runtime::spawn_blocking(move || {
         pairing_reply(
@@ -277,13 +289,17 @@ async fn pairing_create(
                 account_id,
                 listen: None,
                 submit_url: None,
+                request_id: id,
             },
         )
     })
     .await
     .map_err(|error| error.to_string())??;
-    *app.pairing_session.lock().unwrap() =
-        detail["offer"]["session_id"].as_str().map(str::to_owned);
+    let mut pairing = app.pairing.lock().unwrap();
+    pairing.session = detail["offer"]["session_id"].as_str().map(str::to_owned);
+    if pairing.creating == request_id {
+        pairing.creating = None;
+    }
     Ok(detail)
 }
 #[tauri::command]
@@ -317,7 +333,7 @@ async fn pairing_cancel(
     .await
     .map_err(|error| error.to_string())??;
     // Keep an unconfirmed session so the window still cancels it on exit.
-    let mut shown = app.pairing_session.lock().unwrap();
+    let shown = &mut app.pairing.lock().unwrap().session;
     if shown.as_deref() == Some(session_id.as_str()) && detail["state"] != "active" {
         *shown = None;
     }
@@ -638,7 +654,7 @@ fn window() {
                 ..Background::default()
             }),
             kup_review: Mutex::new((0, None)),
-            pairing_session: Mutex::new(None),
+            pairing: Mutex::default(),
         })
         .setup(move |tauri_app| {
             use tauri::Manager;
@@ -687,11 +703,19 @@ fn window() {
                 use tauri::Manager;
                 // A QR must not outlive its window: cancel the session and its Signal listener.
                 let app = handle.state::<App>();
-                let session = app.pairing_session.lock().unwrap().take();
-                if let Some(session_id) = session {
+                let pairing = std::mem::take(&mut *app.pairing.lock().unwrap());
+                if let Some(session_id) = pairing.session {
                     let _ = client::request(
                         &app.dirs,
                         &Request::PairingCancel { session_id },
+                        Duration::from_secs(10),
+                    );
+                }
+                // A create still waiting for Signal: the supervisor stops it, or cancels what it made.
+                if let Some(request_id) = pairing.creating {
+                    let _ = client::request(
+                        &app.dirs,
+                        &Request::PairingCancelCreate { request_id },
                         Duration::from_secs(10),
                     );
                 }

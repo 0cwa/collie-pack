@@ -333,6 +333,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                     account_id,
                     listen,
                     submit_url,
+                    request_id: None,
                 },
                 PAIRING_CREATE_TIMEOUT,
             )?;
@@ -350,6 +351,10 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let expires_at = offer_value["expires_at"]
                 .as_i64()
                 .ok_or("pairing expiry missing")?;
+            // Ctrl-C while Pack was still creating the QR: cancel it before it is ever shown.
+            if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return cancel_interrupted_pairing(dirs, &session_id);
+            }
             if as_json {
                 println!("{offer}");
             } else {
@@ -1270,6 +1275,7 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                 ttl_seconds: Option<u16>,
                 intent: Option<PairingIntent>,
                 account_id: Option<String>,
+                request_id: Option<String>,
             }
             let create: Create = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let ttl_seconds = create.ttl_seconds.unwrap_or(300);
@@ -1285,6 +1291,7 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                     account_id: create.account_id,
                     listen: None,
                     submit_url: None,
+                    request_id: create.request_id,
                 },
                 PAIRING_CREATE_TIMEOUT,
             )?;
@@ -1320,16 +1327,20 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
             )?)
         }
         ("POST", "/api/pairing_cancel") => {
-            let session_id = value
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .ok_or("sessionId is required")?
-                .to_owned();
-            reply_detail(client::request(
-                dirs,
-                &Request::PairingCancel { session_id },
-                Duration::from_secs(10),
-            )?)
+            // A page that closes while its create is still running only knows the create's request ID.
+            let request = match (
+                value.get("sessionId").and_then(Value::as_str),
+                value.get("requestId").and_then(Value::as_str),
+            ) {
+                (Some(session_id), None) => Request::PairingCancel {
+                    session_id: session_id.to_owned(),
+                },
+                (None, Some(request_id)) => Request::PairingCancelCreate {
+                    request_id: request_id.to_owned(),
+                },
+                _ => return Err("sessionId or requestId is required".into()),
+            };
+            reply_detail(client::request(dirs, &request, Duration::from_secs(10))?)
         }
         ("POST", "/api/pairing_submit") => {
             let encoded = value
@@ -1890,7 +1901,7 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_pairing_routes_forward_all_four_commands_and_exact_submit_bytes() {
+    fn authenticated_pairing_routes_forward_every_command_and_exact_submit_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(dir.path());
         let listener = UnixListener::bind(dirs.socket()).unwrap();
@@ -1921,7 +1932,7 @@ mod tests {
         };
         assert_eq!(dispatch_http(&oversized, &dirs, "expected").0, 400);
         let server = thread::spawn(move || {
-            for expected in 0..5 {
+            for expected in 0..6 {
                 let (mut stream, request) = receive(&listener);
                 match (expected, request) {
                     (
@@ -1940,11 +1951,13 @@ mod tests {
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            request_id,
                             ..
                         },
                     ) => {
                         assert_eq!(host_label, "Default Pack");
                         assert_eq!(ttl_seconds, 300);
+                        assert_eq!(request_id.as_deref(), Some("create-1"));
                     }
                     (2, Request::PairingStatus { session_id }) => {
                         assert_eq!(session_id, "session-1")
@@ -1954,6 +1967,9 @@ mod tests {
                     }
                     (4, Request::PairingSubmit { request_base64 }) => {
                         assert_eq!(BASE64.decode(request_base64).unwrap(), exact)
+                    }
+                    (5, Request::PairingCancelCreate { request_id }) => {
+                        assert_eq!(request_id, "create-1")
                     }
                     other => panic!("unexpected API request: {other:?}"),
                 }
@@ -1977,10 +1993,14 @@ mod tests {
                 "/api/pairing_create",
                 json!({"hostLabel":"Test Pack","ttlSeconds":45}),
             ),
-            ("/api/pairing_create", json!({"hostLabel":"Default Pack"})),
+            (
+                "/api/pairing_create",
+                json!({"hostLabel":"Default Pack","requestId":"create-1"}),
+            ),
             ("/api/pairing_status", json!({"sessionId":"session-1"})),
             ("/api/pairing_cancel", json!({"sessionId":"session-1"})),
             ("/api/pairing_submit", json!({"requestBase64":encoded})),
+            ("/api/pairing_cancel", json!({"requestId":"create-1"})),
         ];
         for (path, body) in calls {
             let request = HttpRequest {

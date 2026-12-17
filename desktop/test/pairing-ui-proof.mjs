@@ -40,6 +40,7 @@ let expectedPairingAccount = null;
 let delayPhoneLogin = false;
 const apiCalls = [];
 const cancelled = [];
+const cancelledCreates = [];
 let offerCount = 0;
 let consumedSession;
 const authRequests = [];
@@ -140,8 +141,9 @@ const server = http.createServer(async (req, res) => {
     else if (route === 'pairing_create') {
       if (delayPairingCreate) await new Promise(resolve => setTimeout(resolve, 500));
       const sessionId = ids[offerCount++];
-      const { hostLabel, intent, accountId: selectedAccount } = JSON.parse(body);
+      const { hostLabel, intent, accountId: selectedAccount, requestId } = JSON.parse(body);
       assert.equal(hostLabel, 'Browser Pack');
+      assert.match(requestId, /^[0-9a-f]{32}$/, 'pairing_create must send a random request ID');
       assert.equal(intent, selectedAccount ? 'add_receiver' : 'pair_bridge');
       assert.equal(selectedAccount, expectedPairingAccount, 'pairing_create must send the exact selected account ID');
       expectedPairingAccount = null;
@@ -167,6 +169,11 @@ const server = http.createServer(async (req, res) => {
       result = { ...offer, state: cancelled.includes(offer.session_id) ? 'cancelled' : consumed ? 'consumed' : 'active' };
       if (consumed) result.enrollment = offer.intent === 'add_receiver' ? linked : primary;
       if (signalState) result.signal = { ...signalState };
+    } else if (route === 'pairing_cancel' && JSON.parse(body).requestId) {
+      // A page that leaves while its create still runs cancels it by request ID.
+      const { requestId } = JSON.parse(body);
+      cancelledCreates.push(requestId);
+      result = { request_id: requestId, state: 'not_active' };
     } else if (route === 'pairing_cancel') {
       const { sessionId } = JSON.parse(body);
       assert.equal(sessionId, offer.session_id);
@@ -903,10 +910,12 @@ try {
   };
   // Leaving the web page cancels its QR, which stops the Signal listener.
   const cancelsBeforeLeaving = apiCalls.filter(route => route === 'pairing_cancel').length;
-  await evaluate(`pairingSession=${JSON.stringify(offer)}`);
+  const creatingId = 'c0ffee00c0ffee00c0ffee00c0ffee00';
+  await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingCreating=${JSON.stringify(creatingId)}`);
   const desktopProofUrl = `http://127.0.0.1:${serverPort}/?desktop-proof=1#kup`;
   await cdp('Page.navigate', { url: desktopProofUrl });
   await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeLeaving, 'leaving the page did not cancel its QR');
+  await waitFor(() => cancelledCreates.includes(creatingId), 'leaving the page did not cancel a QR that was still being created');
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response (this session): start at login allowed.')"),
     'synthetic portal answer was not shown as a current-session response');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');

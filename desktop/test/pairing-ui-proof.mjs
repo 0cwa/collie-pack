@@ -176,7 +176,7 @@ const server = http.createServer(async (req, res) => {
         cancelReportsImport = false;
         consumedSession = offer.session_id;
         linkedPaired = true;
-        signalState.finished = true;
+        if (signalState) signalState.finished = true;
         result = { session_id: sessionId, state: 'consumed', enrollment: linked };
       } else {
         cancelled.push(sessionId);
@@ -730,6 +730,21 @@ try {
   await waitFor(() => apiCalls.filter(route => route === 'set_route').length > routesBeforeRouteChange && evaluate("document.querySelector('#pair-box').hidden"), 'route mutation did not retire its active QR after cancellation');
   assert.ok(apiCalls.lastIndexOf('pairing_cancel') < apiCalls.lastIndexOf('set_route'), 'route update must wait for relay cancellation');
   assert.equal(await evaluate("document.querySelector('#allow-external').checked"), false, 'route edit must preserve self-hosted-only policy');
+  // A Signal import that beats the route-change cancel keeps the route the phone just paired against.
+  const routesBeforeImportedCancel = apiCalls.filter(route => route === 'set_route').length;
+  const consumedBeforeImportedCancel = consumedSession;
+  const linkedBeforeImportedCancel = linkedPaired;
+  await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M11 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
+  cancelReportsImport = true;
+  await click('#remote-change');
+  await evaluate("document.querySelector('#url-value').value='https://push-imported.example.test'; document.querySelector('#remote-form').requestSubmit()");
+  await waitFor(() => evaluate("!pairingRetirementBusy && document.querySelector('#remote-msg').textContent.includes('paired with the active QR')"), 'a route-change cancel that found an imported device did not report the pairing');
+  assert.equal(apiCalls.filter(route => route === 'set_route').length, routesBeforeImportedCancel, 'Pack must not change the route a device just paired against');
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /paired/);
+  assert.doesNotMatch(await evaluate("document.querySelector('#remote-msg').textContent"), /cancelled/);
+  assert.equal(await evaluate("pairingSession === null && document.querySelector('#pair-box').hidden"), true);
+  consumedSession = consumedBeforeImportedCancel;
+  linkedPaired = linkedBeforeImportedCancel;
   const routesBeforeFailedCancellation = apiCalls.filter(route => route === 'set_route').length;
   await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M10 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
   nextPairingError = { route: 'pairing_cancel', error: 'synthetic cancellation failure' };

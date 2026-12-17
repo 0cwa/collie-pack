@@ -1560,7 +1560,9 @@ async function newPairing(intent) {
   feedback('pair-result', '');
   try {
     if (pairingSession) {
-      await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+      const cancelled = await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+      // Signal may have delivered the request just before the cancel: show that pairing, not a new QR.
+      if (cancelled?.state === 'consumed') { showPaired(cancelled.enrollment); return; }
       retirePairing();
     }
     const status = await invoke('supervisor_status');
@@ -1684,7 +1686,14 @@ async function retirePairingBeforeRouteMutation() {
   feedback('pair-msg', 'Cancelling the active QR before changing its push server…');
   feedback('remote-msg', 'Cancelling the active QR before changing the push server…');
   try {
-    await invoke('pairing_cancel', { sessionId: session.session_id });
+    const result = await invoke('pairing_cancel', { sessionId: session.session_id });
+    if (result?.state === 'consumed') {
+      // A phone paired against the current route just before the cancel: keep that route.
+      if (pairingSession === session) showPaired(result.enrollment);
+      pairingBoundRouteFingerprint = null;
+      feedback('remote-msg', 'A device paired with the active QR just before the push server change, so Pack did not send the change. Check Authorized devices, then change the push server again if needed.', 'bad');
+      return false;
+    }
     if (pairingSession === session) retirePairing();
     pairingBoundRouteFingerprint = null;
     feedback('pair-msg', 'The active QR was cancelled before the push server change. Create a new QR after the route is ready.');

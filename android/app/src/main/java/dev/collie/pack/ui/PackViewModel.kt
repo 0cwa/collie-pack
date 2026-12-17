@@ -18,6 +18,8 @@ import dev.collie.pack.proto.ProviderCredentials
 import dev.collie.pack.proto.Route
 import dev.collie.pack.proto.RouteCheckResult
 import dev.collie.pack.proto.RouteValidator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -623,7 +625,7 @@ class PackViewModel(
                     intent = intent,
                     accountId = accountId,
                 ),
-                timeoutMs = PackSupervisorApi.LONG_TIMEOUT_MS,
+                timeoutMs = PackSupervisorApi.PAIRING_CREATE_TIMEOUT_MS,
             )
             result.fold(
                 onSuccess = { reply ->
@@ -667,6 +669,15 @@ class PackViewModel(
                     }
                 },
             )
+        }
+    }
+
+    /** The QR is a bearer credential: cancel it and its Signal listener when the screen goes away. */
+    override fun onCleared() {
+        val session = _uiState.value.activePairing ?: return
+        // viewModelScope is already cancelled; this one ends when the bounded request does.
+        CoroutineScope(Dispatchers.IO).launch {
+            api.send(PackRequest.PairingCancel(session.sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
         }
     }
 

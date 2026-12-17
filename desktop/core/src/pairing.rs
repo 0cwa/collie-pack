@@ -384,9 +384,11 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
     const INVALID: &str = "CollieSocket returned an invalid Signal pairing event";
     let value: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
     let text = |name: &str| value.get(name).and_then(Value::as_str);
-    let session_id = text("session_id").map(str::to_owned);
-    match text("event") {
-        Some("offer") => {
+    let session_id = text("session_id")
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    match text("event").ok_or(INVALID)? {
+        "offer" => {
             let session_id = session_id.ok_or(INVALID)?;
             let offer_json = text("offer_json").ok_or(INVALID)?.to_owned();
             let qr_payload = text("qr_payload").ok_or(INVALID)?.to_owned();
@@ -443,14 +445,18 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
                 bridge_device_id,
             })))
         }
-        Some("rejected") => Ok(Some(SignalEvent::Rejected {
+        "rejected" => Ok(Some(SignalEvent::Rejected {
             session_id: session_id.ok_or(INVALID)?,
             error: text("error")
                 .and_then(contract_code)
                 .unwrap_or("invalid_request"),
         })),
-        Some("result") => {
+        "result" => {
             let ok = value["ok"].as_bool().ok_or(INVALID)?;
+            // Only a failure before CollieSocket created a session may omit its ID.
+            if ok && session_id.is_none() {
+                return Err(INVALID.into());
+            }
             Ok(Some(SignalEvent::Result {
                 ok,
                 session_id,
@@ -837,7 +843,16 @@ printf 'PRIVATE-DIAGNOSTIC' >&2"#,
             }))
         );
         assert_eq!(parse_signal_event(r#"{"event":"progress"}"#), Ok(None));
-        assert!(parse_signal_event("not json").is_err());
+        for line in [
+            "not json",
+            "[]",
+            r#"{"ok":true,"session_id":"s-1"}"#,
+            r#"{"event":"result","ok":true}"#,
+            r#"{"event":"result","ok":true,"session_id":""}"#,
+            r#"{"event":"rejected","session_id":"","error":"invalid_endpoint"}"#,
+        ] {
+            assert!(parse_signal_event(line).is_err(), "accepted {line}");
+        }
 
         let mut output = std::io::Cursor::new(
             b"{\"event\":\"later\"}\n{\"event\":\"result\",\"ok\":false,\"error\":\"signal_unavailable\"}\n".to_vec(),

@@ -68,6 +68,8 @@ pairing:listen-signal)
   fail) cat "$D/fail.line"; exit 1;;
   old) echo "error: unrecognized subcommand 'listen-signal'" >&2; exit 2;;
   esac
+  # Keep this session's own cancel results: a later prepare() rewrites the shared files.
+  cp "$D/cancelled.line" "$D/cancelled.$$"; cp "$D/stuck.line" "$D/stuck.$$"
   exec 3<&0
   (cat <&3 >/dev/null; : > "$D/stdin-closed.$$") >/dev/null 2>&1 &
   exec 3<&-
@@ -75,8 +77,8 @@ pairing:listen-signal)
   while :; do
     if [ -e "$D/stdin-closed.$$" ]; then
       # CollieSocket reports what the cancellation really did.
-      if [ -e "$D/cancel-fails" ]; then cat "$D/stuck.line"; exit 1; fi
-      echo cancelled > "$D/state"; cat "$D/cancelled.line"; exit 1
+      if [ -e "$D/cancel-fails" ]; then cat "$D/stuck.$$"; exit 1; fi
+      echo cancelled > "$D/state"; cat "$D/cancelled.$$"; exit 1
     fi
     for step in rotate reject reject-other accept late-accept drop crash; do
       if [ -e "$D/do-$step" ]; then

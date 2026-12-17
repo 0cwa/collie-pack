@@ -681,7 +681,8 @@ impl Supervisor {
             else {
                 return Err("signal_unavailable");
             };
-            if signal.offer_seq > 0 {
+            // The listener may already have ended and wiped its offer: that is a failure.
+            if signal.offer_seq > 0 && signal.offer.is_object() && signal.qr.is_object() {
                 let mut detail = signal.offer.clone();
                 for field in ["payload_json", "size", "path"] {
                     detail[field] = signal.qr[field].clone();
@@ -756,6 +757,14 @@ impl Supervisor {
                     error,
                     session_id,
                 } => {
+                    // Success must name the announced session; a failure may name none.
+                    let valid = match (&session, &session_id) {
+                        (Some(announced), Some(id)) => announced == id,
+                        _ => !ok,
+                    };
+                    if !valid {
+                        break;
+                    }
                     result_seen = true;
                     if error == Some("state_unavailable") {
                         cancel_again = session_id.or_else(|| session.clone());
@@ -1893,10 +1902,11 @@ impl Supervisor {
                     None
                 }
             };
-            let transport = if url.is_some() { "lan" } else { "offline" };
+            let mut transport = if url.is_some() { "lan" } else { "offline" };
             match pairing::transport_offer(detail, url.as_deref()) {
                 Ok(value) => *detail = value,
                 Err(_) => {
+                    transport = "offline";
                     if let Some(run) = self.pairing_run.lock().unwrap().as_mut() {
                         run.listener = None;
                     }

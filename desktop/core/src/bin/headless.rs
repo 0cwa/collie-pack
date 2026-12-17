@@ -169,6 +169,54 @@ fn daemon_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     }
 }
 
+/// Creating a Signal offer waits up to 20 seconds for Signal before falling back to Paste.
+const PAIRING_CREATE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// What `pair start` has already shown from the Signal listener.
+#[derive(Default)]
+struct SignalSeen {
+    offer_seq: u64,
+    rejected_seq: u64,
+    error: bool,
+}
+
+impl SignalSeen {
+    fn from(signal: &Value) -> Self {
+        Self {
+            offer_seq: signal["offer_seq"].as_u64().unwrap_or_default(),
+            rejected_seq: signal["rejected_seq"].as_u64().unwrap_or_default(),
+            error: signal["error"].is_string(),
+        }
+    }
+
+    /// The new QR text when the listener printed another offer.
+    fn update(&mut self, signal: &Value) -> Option<String> {
+        let seq = signal["offer_seq"].as_u64()?;
+        let qr = signal["payload_json"].as_str()?;
+        (seq > self.offer_seq).then(|| {
+            self.offer_seq = seq;
+            qr.to_owned()
+        })
+    }
+
+    fn rejected(&mut self, signal: &Value) -> Option<String> {
+        let seq = signal["rejected_seq"].as_u64()?;
+        let code = signal["rejected"].as_str()?;
+        (seq > self.rejected_seq).then(|| {
+            self.rejected_seq = seq;
+            code.to_owned()
+        })
+    }
+
+    fn error(&mut self, signal: &Value) -> Option<String> {
+        let code = signal["error"].as_str()?;
+        (!self.error && code != "cancelled").then(|| {
+            self.error = true;
+            code.to_owned()
+        })
+    }
+}
+
 fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     let action = args
         .first()
@@ -254,7 +302,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                     listen,
                     submit_url,
                 },
-                Duration::from_secs(15),
+                PAIRING_CREATE_TIMEOUT,
             )?;
             let detail: Value = reply_detail(reply)?;
             let offer = detail
@@ -279,13 +327,19 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
                 println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
             }
-            if serde_json::from_str::<Value>(offer)
-                .is_ok_and(|payload| payload["submit_url"].is_string())
+            if let Some(code) = detail["signal_error"].as_str() {
+                eprintln!("Signal delivery is unavailable ({code}).");
+            }
+            if detail["transport"] == "signal"
+                || serde_json::from_str::<Value>(offer)
+                    .is_ok_and(|payload| payload["submit_url"].is_string())
             {
-                eprintln!("Waiting for phone to scan and approve…");
+                eprintln!("Waiting for phone to scan and approve… If Collie IM cannot send it, use pair submit with its shared request.");
             } else {
                 eprintln!("Scan the offer and use pair submit to import the sealed request.");
             }
+            let mut signal_seen = SignalSeen::from(&detail["signal"]);
+            let mut unfinished_polls = 0;
             loop {
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
                     let _ = client::request(
@@ -319,6 +373,32 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 let reply = reply?;
                 let status: Value = reply_detail(reply)?;
                 let state = status["state"].as_str().unwrap_or("unknown").to_owned();
+                let signal = &status["signal"];
+                if let Some(qr) = signal_seen.update(signal) {
+                    if as_json {
+                        println!("{qr}");
+                    } else {
+                        eprintln!("Signal moved this QR to a new address. Scan the new code:");
+                        terminal_qr(&qr)?;
+                        println!("Offer JSON: {qr}");
+                    }
+                }
+                if let Some(code) = signal_seen.rejected(signal) {
+                    eprintln!("CollieSocket rejected a pairing request from Signal ({code}). The QR stays active.");
+                }
+                if let Some(code) = signal_seen.error(signal) {
+                    eprintln!("Signal delivery stopped ({code}). Use pair submit with the request shared from Collie IM.");
+                }
+                // Wait briefly for Pack to record a Signal-delivered enrollment before reporting it.
+                if state == "consumed"
+                    && signal.is_object()
+                    && signal["finished"] != true
+                    && unfinished_polls < 10
+                {
+                    unfinished_polls += 1;
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
                 match state.as_str() {
                     "consumed" => {
                         let device = &status["enrollment"];
@@ -1193,7 +1273,7 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                     listen: None,
                     submit_url: None,
                 },
-                Duration::from_secs(15),
+                PAIRING_CREATE_TIMEOUT,
             )?;
             reply_detail(reply)
         }

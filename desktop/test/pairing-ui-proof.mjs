@@ -10,6 +10,7 @@ import path from 'node:path';
 const root = path.resolve(import.meta.dirname, '../..');
 const browserBin = process.argv[2] || '/usr/lib64/trivalent/trivalent';
 const token = 'pairing-ui-test-token';
+const offer_json_for = value => ' ' + JSON.stringify(value) + ' ';
 const offerJson = (sessionId, label, intent, origin) => ' ' + JSON.stringify({
   pairing_version: 1, session_id: sessionId, intent, expires_at: Math.floor(Date.now() / 1000) + 300,
   host_label: label, ...(origin ? { provider_origin: 'https://push.example.test' } : {}),
@@ -20,6 +21,8 @@ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-22
   '55555555-5555-4555-8555-555555555555'];
 let offer;
 let currentPayload;
+// What the fake supervisor reports from its Signal listener for the current offer (null when offline).
+let signalState = null;
 let remote = null;
 let routeRevision = 1;
 let supervisorPid = 42;
@@ -32,6 +35,7 @@ let phoneProvider;
 let nextPairingError;
 let delayPairingCreate = false;
 let delayPairingCancel = false;
+let cancelReportsImport = false;
 let expectedPairingAccount = null;
 let delayPhoneLogin = false;
 const apiCalls = [];
@@ -63,18 +67,6 @@ const server = http.createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   const body = Buffer.concat(chunks);
-  if (req.method === 'POST' && req.url === '/pairing/v1/submit') {
-    const request = JSON.parse(body);
-    if (request.session_id !== offer.session_id || cancelled.includes(offer.session_id) || consumedSession === offer.session_id) {
-      res.writeHead(404, { 'Content-Type': 'application/json' });
-      return res.end('{"error":"invalid_session"}');
-    }
-    consumedSession = offer.session_id;
-    if (offer.intent === 'add_receiver') linkedPaired = true;
-    else primaryPaired = true;
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    return res.end(JSON.stringify({ pairing_version: 1, session_id: consumedSession, intent: offer.intent, nonce: 'AAECAwQFBgcICQoL', ciphertext: 'synthetic-receipt' }));
-  }
   if (req.url.startsWith('/api/')) {
     if (req.url === '/api/supervisor_status') authRequests.push(req.headers.authorization);
     if (req.headers.authorization === 'Bearer delayed-success') await new Promise(resolve => setTimeout(resolve, 500));
@@ -154,22 +146,42 @@ const server = http.createServer(async (req, res) => {
       assert.equal(selectedAccount, expectedPairingAccount, 'pairing_create must send the exact selected account ID');
       expectedPairingAccount = null;
       const signedOffer = offerJson(sessionId, hostLabel, intent, offerCount >= 2);
-      const submitUrl = 'http://127.0.0.1:' + server.address().port + '/pairing/v1/submit';
-      const bridgeField = intent === 'add_receiver' ? ',"bridge_device_id":2' : '';
-      currentPayload = offerCount === 1 ? signedOffer :
-        '{"collie_pairing_transport":1,"submit_url":' + JSON.stringify(submitUrl) + bridgeField + ',"offer":' + signedOffer + '}';
+      const path = 'M' + offerCount + ' 0h1v1z';
       offer = JSON.parse(signedOffer);
-      result = { offer_json: signedOffer, payload_json: currentPayload, offer, size: 21, path: 'M' + offerCount + ' 0h1v1z' };
+      if (offerCount === 1) {
+        // Signal was unreachable: Pack fell back to an offline QR that only works with Paste.
+        currentPayload = signedOffer;
+        signalState = null;
+        result = { offer_json: signedOffer, payload_json: currentPayload, offer, size: 21, path, transport: 'offline', signal_error: 'signal_unavailable' };
+      } else {
+        // The pinned listen-signal qr_payload, passed through unchanged.
+        currentPayload = intent === 'add_receiver'
+          ? '{"collie_pairing_transport":2,"bridge_device_id":2,"signal_bridge_submit":true,"offer":' + signedOffer + '}'
+          : '{"collie_pairing_transport":2,"signal_provisioning_uuid":"address-' + offerCount + '-1","offer":' + signedOffer + '}';
+        signalState = { offer_seq: 1, payload_json: currentPayload, size: 21, path, rejected: null, rejected_seq: 0, error: null, finished: false };
+        result = { offer_json: signedOffer, payload_json: currentPayload, offer, size: 21, path, transport: 'signal', signal: { ...signalState },
+          ...(intent === 'add_receiver' ? { bridge_device_id: 2 } : {}) };
+      }
     } else if (route === 'pairing_status') {
       const consumed = consumedSession === offer.session_id;
       result = { ...offer, state: cancelled.includes(offer.session_id) ? 'cancelled' : consumed ? 'consumed' : 'active' };
       if (consumed) result.enrollment = offer.intent === 'add_receiver' ? linked : primary;
+      if (signalState) result.signal = { ...signalState };
     } else if (route === 'pairing_cancel') {
       const { sessionId } = JSON.parse(body);
       assert.equal(sessionId, offer.session_id);
       if (delayPairingCancel) await new Promise(resolve => setTimeout(resolve, 500));
-      cancelled.push(sessionId);
-      result = { ...offer, state: 'cancelled' };
+      if (cancelReportsImport) {
+        // Signal delivered the request just before the cancel; the supervisor reports the import.
+        cancelReportsImport = false;
+        consumedSession = offer.session_id;
+        linkedPaired = true;
+        signalState.finished = true;
+        result = { session_id: sessionId, state: 'consumed', enrollment: linked };
+      } else {
+        cancelled.push(sessionId);
+        result = { ...offer, state: 'cancelled' };
+      }
     } else if (route === 'pairing_submit') {
       assert.equal(offer.session_id, ids[0]);
       assert.equal(Buffer.from(JSON.parse(body).requestBase64, 'base64').toString(), signedRequest);
@@ -450,16 +462,24 @@ try {
     assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
     assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   }
-  async function submitQr(intent) {
+  // The phone scans the Signal QR and its request arrives through the fake listen-signal.
+  async function submitQr(intent, { slowRecord = false } = {}) {
     const wrapper = JSON.parse(currentPayload);
+    assert.equal(wrapper.collie_pairing_transport, 2);
     assert.equal(wrapper.offer.intent, intent);
-    if (intent === 'add_receiver') assert.equal(wrapper.bridge_device_id, 2);
-    const submitted = await fetch(wrapper.submit_url, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: wrapper.offer.session_id })
-    });
-    assert.equal(submitted.status, 200);
-    assert.equal((await submitted.json()).session_id, wrapper.offer.session_id);
+    assert.equal(wrapper.submit_url, undefined, 'the default transport must not advertise a local listener');
+    if (intent === 'add_receiver') assert.deepEqual([wrapper.bridge_device_id, wrapper.signal_bridge_submit], [2, true]);
+    else assert.match(wrapper.signal_provisioning_uuid, /^address-\d+-\d+$/);
+    assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /through Signal/);
+    consumedSession = offer.session_id;
+    if (intent === 'add_receiver') linkedPaired = true;
+    else primaryPaired = true;
+    if (slowRecord) {
+      // Pack has not finished recording the enrollment yet: the page must wait for it.
+      await new Promise(resolve => setTimeout(resolve, 2500));
+      assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), false, 'a consumed QR must wait until Pack records the Signal enrollment');
+    }
+    signalState.finished = true;
     const result = intent === 'add_receiver' ? 'Linked device paired' : 'Phone paired';
     await waitFor(() => evaluate(`document.querySelector('#pair-result').textContent.includes(${JSON.stringify(result)})`), 'consumed QR did not show a result');
     assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
@@ -478,7 +498,7 @@ try {
   await waitFor(() => evaluate("!document.querySelector('#setup-panel-pair').hidden"), 'guided pairing step did not open');
   assert.equal(await evaluate("document.querySelector('#setup-pair-external-url-value').textContent"), 'https://ntfy.example.test');
   await showQr(1);
-  assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /Automatic local delivery is unavailable/);
+  assert.match(await evaluate("document.querySelector('#pair-route-help').textContent"), /Pack could not reach Signal.*Share pairing request/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').open"), false);
   await click('#pair-fallback summary');
@@ -537,10 +557,30 @@ try {
   await showQr(3);
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
-  await submitQr('pair_bridge');
+  assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false, 'Paste must stay available while Signal is listening');
+  // Signal rotates the provisioning address about every 90 seconds: draw each new QR.
+  currentPayload = currentPayload.replace('address-3-1', 'address-3-2');
+  Object.assign(signalState, { offer_seq: 2, payload_json: currentPayload, path: 'M3 1h1v1z' });
+  await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M3 1h1v1z'"), 'a rotated Signal QR was not redrawn');
+  // A rejected request keeps the session open and explains the fix.
+  Object.assign(signalState, { rejected: 'invalid_endpoint', rejected_seq: 1 });
+  await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('rejected a pairing request that arrived through Signal')"), 'a Signal rejection was not shown');
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /still active.*push server address/);
+  assert.doesNotMatch(await evaluate("document.querySelector('#pair-result').textContent"), /invalid_endpoint/);
+  assert.equal(await evaluate("!document.querySelector('#pair-box').hidden && !document.querySelector('#pair-fallback').hidden"), true, 'a rejection must keep the QR and Paste');
+  // A request for another (older) session is only a rejection: the current QR stays.
+  Object.assign(signalState, { rejected: 'invalid_session', rejected_seq: 2 });
+  await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('different or older QR')"), 'an invalid_session rejection was not explained');
+  assert.equal(await evaluate("!document.querySelector('#pair-box').hidden && document.querySelector('#pair-qr path').getAttribute('d') === 'M3 1h1v1z'"), true, 'an invalid_session rejection must keep the current QR');
+  await submitQr('pair_bridge', { slowRecord: true });
   await waitFor(() => evaluate("document.querySelector('#setup-cta').hidden && !document.querySelector('#paired-help').hidden"), 'a verified paired user did not get device-management and delivery-test help');
   await waitFor(() => evaluate("!document.querySelector('#pair-linked').disabled"), 'linked pairing did not become available');
   await showQr(4);
+  // Signal stops while the session is still active: show the offline QR and keep Paste usable.
+  Object.assign(signalState, { error: 'signal_unavailable', finished: true, offer_seq: 2, payload_json: offer_json_for(offer), path: 'M4 9h1v1z' });
+  await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M4 9h1v1z' && document.querySelector('#pair-route-help').textContent.includes('Pack could not reach Signal')"), 'losing Signal did not switch to the offline QR');
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Signal delivery stopped.*Share pairing request/);
+  assert.equal(await evaluate("!document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').disabled"), true, 'Paste must stay usable after signal_unavailable');
   nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');
@@ -605,7 +645,12 @@ try {
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Add device/);
-  await submitQr('add_receiver');
+  // Cancel loses the race to a Signal import: show the pairing instead of "cancelled".
+  cancelReportsImport = true;
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('Linked device paired')"), 'a cancel that found an imported device did not report the pairing');
+  assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/);
+  assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
   extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
@@ -841,8 +886,12 @@ try {
     history_error: null,
     flag_error: null
   };
+  // Leaving the web page cancels its QR, which stops the Signal listener.
+  const cancelsBeforeLeaving = apiCalls.filter(route => route === 'pairing_cancel').length;
+  await evaluate(`pairingSession=${JSON.stringify(offer)}`);
   const desktopProofUrl = `http://127.0.0.1:${serverPort}/?desktop-proof=1#kup`;
   await cdp('Page.navigate', { url: desktopProofUrl });
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeLeaving, 'leaving the page did not cancel its QR');
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response (this session): start at login allowed.')"),
     'synthetic portal answer was not shown as a current-session response');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');
@@ -896,7 +945,7 @@ try {
   }
   assert.equal(await evaluate("new Set([...document.querySelectorAll('[id]')].map(node => node.id)).size === document.querySelectorAll('[id]').length"), true, 'canonical setup workspaces must keep DOM IDs unique');
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  console.log('Headless browser proof passed: token recovery race, uncertain service status, QR pairing, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
+  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

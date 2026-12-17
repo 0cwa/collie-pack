@@ -71,6 +71,8 @@ struct App {
     dirs: Dirs,
     background: Mutex<Background>,
     kup_review: Mutex<(u32, Option<Current>)>,
+    /// The pairing session this window shows, cancelled when the window exits.
+    pairing_session: Mutex<Option<String>>,
 }
 
 fn ask_background(app: &App) {
@@ -263,7 +265,7 @@ fn pairing_create(
     intent: Option<pack_core::proto::PairingIntent>,
     account_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    pairing_reply(
+    let detail = pairing_reply(
         &app,
         Request::PairingCreate {
             host_label,
@@ -273,7 +275,10 @@ fn pairing_create(
             listen: None,
             submit_url: None,
         },
-    )
+    )?;
+    *app.pairing_session.lock().unwrap() =
+        detail["offer"]["session_id"].as_str().map(str::to_owned);
+    Ok(detail)
 }
 #[tauri::command]
 fn enrollment_revoke(
@@ -295,7 +300,17 @@ fn pairing_status(app: tauri::State<App>, session_id: String) -> Result<serde_js
 }
 #[tauri::command]
 fn pairing_cancel(app: tauri::State<App>, session_id: String) -> Result<serde_json::Value, String> {
-    pairing_reply(&app, Request::PairingCancel { session_id })
+    let reply = pairing_reply(
+        &app,
+        Request::PairingCancel {
+            session_id: session_id.clone(),
+        },
+    );
+    let mut shown = app.pairing_session.lock().unwrap();
+    if shown.as_deref() == Some(session_id.as_str()) {
+        *shown = None;
+    }
+    reply
 }
 #[tauri::command]
 fn pairing_submit(
@@ -612,6 +627,7 @@ fn window() {
                 ..Background::default()
             }),
             kup_review: Mutex::new((0, None)),
+            pairing_session: Mutex::new(None),
         })
         .setup(move |tauri_app| {
             use tauri::Manager;
@@ -653,6 +669,21 @@ fn window() {
             tuns_ssh_key,
             phone_login
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the window");
+        .build(tauri::generate_context!())
+        .expect("error while building the window")
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                // A QR must not outlive its window: cancel the session and its Signal listener.
+                let app = handle.state::<App>();
+                let session = app.pairing_session.lock().unwrap().take();
+                if let Some(session_id) = session {
+                    let _ = client::request(
+                        &app.dirs,
+                        &Request::PairingCancel { session_id },
+                        Duration::from_secs(10),
+                    );
+                }
+            }
+        });
 }

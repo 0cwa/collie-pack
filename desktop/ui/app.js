@@ -99,12 +99,16 @@ if (!desktopTransport) {
     webSignIn.hidden = true;
     hostingState = 'loading';
     feedback('services-message', '');
+    showHosting(null);
     let result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
     if (attemptId !== webAuthAttemptId) return;
     if (result === 'stale' && attemptEpoch === webAuthEpoch) {
       result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
       if (attemptId !== webAuthAttemptId) return;
     }
+    // A 401 bumps webAuthEpoch, so the check above comes back 'stale'. The token is gone now,
+    // so refreshing again renders the rejection without sending a request.
+    if (webAuthRejected) result = await refreshHosting({ force: true });
     webAuthVerifying = false;
     $('web-auth-submit').disabled = false;
     if (result === 'ok') {
@@ -670,7 +674,7 @@ function showHosting(st) {
   };
   customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Resume relay');
   customize('local-toggle', !!st, local ? 'Turn off local server' : 'Turn on local server');
-  customize('start-stop', desktopTransport || (!!webToken && hostingState !== 'unreachable'), st ? 'Stop all background services' : 'Start background services');
+  customize('start-stop', desktopTransport || (!!webToken && !['loading', 'unreachable'].includes(hostingState)), st ? 'Stop all background services' : 'Start background services');
 
   const bgText = hostingState === 'loading' ? 'Checking background services…'
     : hostingState === 'auth_required' ? 'Sign in with the session token printed by collie-pack-headless web to manage background services.'

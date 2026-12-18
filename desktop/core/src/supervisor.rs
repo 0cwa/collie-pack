@@ -660,10 +660,12 @@ impl Supervisor {
         }
         {
             let mut abandoned = self.abandoned_creates.lock().unwrap();
-            if abandoned.len() >= MAX_ABANDONED_CREATES {
-                abandoned.pop_front();
+            if !abandoned.contains(&request_id) {
+                if abandoned.len() >= MAX_ABANDONED_CREATES {
+                    abandoned.pop_front();
+                }
+                abandoned.push_back(request_id.clone());
             }
-            abandoned.push_back(request_id.clone());
         }
         // A create still running sees the mark and stops; wait for it, then look at what it left.
         let _command = self.pairing_commands.lock().unwrap();

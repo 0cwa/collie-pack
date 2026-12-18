@@ -399,7 +399,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 return cancel_interrupted_pairing(dirs, &session_id);
             }
             if as_json {
-                println!("{offer}");
+                pair_line(std::io::stdout(), true, format_args!("{offer}"));
             } else {
                 let qr = qr_text(offer)?;
                 pair_line(std::io::stdout(), true, format_args!("{qr}"));
@@ -448,7 +448,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 let signal = &status["signal"];
                 if let Some(qr) = signal_seen.update(signal) {
                     if as_json {
-                        println!("{qr}");
+                        pair_line(std::io::stdout(), true, format_args!("{qr}"));
                     } else {
                         note(format_args!(
                             "{}",
@@ -1901,8 +1901,14 @@ mod tests {
             return;
         }
         let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
-        // The terminal hangs up before the first QR, or before a replacement QR in the wait loop.
-        for during_wait in [false, true] {
+        // The terminal hangs up, or the --json reader goes away, before the first QR or before a
+        // replacement QR in the wait loop.
+        for (during_wait, flag) in [
+            (false, None),
+            (true, None),
+            (false, Some("--json")),
+            (true, Some("--json")),
+        ] {
             let d = tempfile::tempdir().unwrap();
             let dirs = dirs_for_test(d.path());
             let listener = UnixListener::bind(dirs.socket()).unwrap();
@@ -1946,7 +1952,8 @@ mod tests {
                 }
                 reply(&mut stream, json!({"state":"cancelled"}));
             });
-            let result = run_with_dirs(vec!["pair".into(), "start".into()], &dirs);
+            let args = ["pair", "start"].into_iter().chain(flag);
+            let result = run_with_dirs(args.map(str::to_owned).collect(), &dirs);
             // Restores the real stdout and stderr, so that a failure below can be reported.
             drop(hung_up.try_recv());
             result.unwrap();

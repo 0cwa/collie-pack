@@ -738,6 +738,8 @@ try {
   assert.ok(apiCalls.lastIndexOf('pairing_cancel') < apiCalls.lastIndexOf('set_route'), 'route update must wait for relay cancellation');
   assert.equal(await evaluate("document.querySelector('#allow-external').checked"), false, 'route edit must preserve self-hosted-only policy');
   // A Signal import that beats the route-change cancel keeps the route the phone just paired against.
+  // The page ignores a new route submit until the previous write has finished.
+  await waitFor(() => evaluate("pendingActions.size === 0 && !document.querySelector('#remote-change').disabled"), 'the previous route write did not finish');
   const routesBeforeImportedCancel = apiCalls.filter(route => route === 'set_route').length;
   const consumedBeforeImportedCancel = consumedSession;
   const linkedBeforeImportedCancel = linkedPaired;

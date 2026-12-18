@@ -71,6 +71,16 @@ struct App {
     dirs: Dirs,
     background: Mutex<Background>,
     kup_review: Mutex<(u32, Option<Current>)>,
+    /// The pairing this window shows or is still creating, cancelled when the window exits.
+    pairing: Mutex<WindowPairing>,
+}
+
+#[derive(Default)]
+struct WindowPairing {
+    /// The session whose QR this window shows.
+    session: Option<String>,
+    /// The request ID of a create whose QR the window has not received yet.
+    creating: Option<String>,
 }
 
 fn ask_background(app: &App) {
@@ -245,8 +255,8 @@ fn route_request(app: &App, req: Request) -> Result<Status, String> {
     }
 }
 
-fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
-    let reply = client::request(&app.dirs, &req, Duration::from_secs(60))?;
+fn pairing_reply(dirs: &Dirs, req: Request) -> Result<serde_json::Value, String> {
+    let reply = client::request(dirs, &req, Duration::from_secs(60))?;
     match (reply.ok, reply.detail) {
         (true, Some(value)) => Ok(value),
         _ => Err(reply
@@ -256,24 +266,41 @@ fn pairing_reply(app: &App, req: Request) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn pairing_create(
-    app: tauri::State<App>,
+async fn pairing_create(
+    app: tauri::State<'_, App>,
     host_label: String,
     ttl_seconds: Option<u16>,
     intent: Option<pack_core::proto::PairingIntent>,
     account_id: Option<String>,
+    request_id: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    pairing_reply(
-        &app,
-        Request::PairingCreate {
-            host_label,
-            ttl_seconds: ttl_seconds.unwrap_or(300),
-            intent: intent.unwrap_or_default(),
-            account_id,
-            listen: None,
-            submit_url: None,
-        },
-    )
+    let dirs = app.dirs.clone();
+    // If the window exits before the QR arrives, it cancels the create by this ID.
+    app.pairing.lock().unwrap().creating = request_id.clone();
+    let id = request_id.clone();
+    // Waiting for Signal's first offer takes seconds: keep it off the main thread.
+    let detail = tauri::async_runtime::spawn_blocking(move || {
+        pairing_reply(
+            &dirs,
+            Request::PairingCreate {
+                host_label,
+                ttl_seconds: ttl_seconds.unwrap_or(300),
+                intent: intent.unwrap_or_default(),
+                account_id,
+                listen: None,
+                submit_url: None,
+                request_id: id,
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let mut pairing = app.pairing.lock().unwrap();
+    pairing.session = detail["offer"]["session_id"].as_str().map(str::to_owned);
+    if pairing.creating == request_id {
+        pairing.creating = None;
+    }
+    Ok(detail)
 }
 #[tauri::command]
 fn enrollment_revoke(
@@ -282,7 +309,7 @@ fn enrollment_revoke(
     receiver_id: String,
 ) -> Result<serde_json::Value, String> {
     pairing_reply(
-        &app,
+        &app.dirs,
         Request::EnrollmentRevoke {
             account_id,
             receiver_id,
@@ -291,11 +318,26 @@ fn enrollment_revoke(
 }
 #[tauri::command]
 fn pairing_status(app: tauri::State<App>, session_id: String) -> Result<serde_json::Value, String> {
-    pairing_reply(&app, Request::PairingStatus { session_id })
+    pairing_reply(&app.dirs, Request::PairingStatus { session_id })
 }
 #[tauri::command]
-fn pairing_cancel(app: tauri::State<App>, session_id: String) -> Result<serde_json::Value, String> {
-    pairing_reply(&app, Request::PairingCancel { session_id })
+async fn pairing_cancel(
+    app: tauri::State<'_, App>,
+    session_id: String,
+) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    let id = session_id.clone();
+    let detail = tauri::async_runtime::spawn_blocking(move || {
+        pairing_reply(&dirs, Request::PairingCancel { session_id: id })
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    // Keep an unconfirmed session so the window still cancels it on exit.
+    let shown = &mut app.pairing.lock().unwrap().session;
+    if shown.as_deref() == Some(session_id.as_str()) && detail["state"] != "active" {
+        *shown = None;
+    }
+    Ok(detail)
 }
 #[tauri::command]
 fn pairing_submit(
@@ -304,7 +346,7 @@ fn pairing_submit(
 ) -> Result<serde_json::Value, String> {
     let bytes = pack_core::pairing::decode_request_base64(&request_base64)?;
     pairing_reply(
-        &app,
+        &app.dirs,
         Request::PairingSubmit {
             request_base64: pack_core::pairing::encode_request(&bytes),
         },
@@ -612,6 +654,7 @@ fn window() {
                 ..Background::default()
             }),
             kup_review: Mutex::new((0, None)),
+            pairing: Mutex::default(),
         })
         .setup(move |tauri_app| {
             use tauri::Manager;
@@ -653,6 +696,30 @@ fn window() {
             tuns_ssh_key,
             phone_login
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the window");
+        .build(tauri::generate_context!())
+        .expect("error while building the window")
+        .run(|handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                // A QR must not outlive its window: cancel the session and its Signal listener.
+                let app = handle.state::<App>();
+                let pairing = std::mem::take(&mut *app.pairing.lock().unwrap());
+                // A create still waiting for Signal: the supervisor stops it, or cancels what it made.
+                // Send this first: a session cancel would wait behind that create's Signal wait.
+                if let Some(request_id) = pairing.creating {
+                    let _ = client::request(
+                        &app.dirs,
+                        &Request::PairingCancelCreate { request_id },
+                        Duration::from_secs(10),
+                    );
+                }
+                if let Some(session_id) = pairing.session {
+                    let _ = client::request(
+                        &app.dirs,
+                        &Request::PairingCancel { session_id },
+                        Duration::from_secs(10),
+                    );
+                }
+            }
+        });
 }

@@ -88,9 +88,14 @@ class PackProtocolTest {
                 ttlSeconds = 300,
                 intent = PairingIntent.ADD_RECEIVER,
                 accountId = "acct-1",
+                requestId = "req-1",
             ).toJsonLine(),
         )
         assertEquals("pairing_create", pair.getString("cmd"))
+        assertEquals("req-1", pair.getString("request_id"))
+        val cancelCreate = JSONObject(PackRequest.PairingCancelCreate("req-1").toJsonLine())
+        assertEquals("pairing_cancel_create", cancelCreate.getString("cmd"))
+        assertEquals("req-1", cancelCreate.getString("request_id"))
         assertEquals("Spare Pixel", pair.getString("host_label"))
         assertEquals(300, pair.getInt("ttl_seconds"))
         assertEquals("add_receiver", pair.getString("intent"))
@@ -210,6 +215,50 @@ class PackProtocolTest {
         assertEquals("supervisor.log", tail.fileName)
         assertEquals(listOf("a", "b"), tail.lines)
         assertTrue(tail.truncated)
+    }
+
+    @Test
+    fun pairingSignalFieldsAreParsed() {
+        val session = PairingOfferSession.fromDetail(
+            JSONObject(
+                """{"offer":{"session_id":"s1","expires_at":10},"offer_json":"{}","payload_json":"qr-1",
+                "transport":"signal","signal":{"offer_seq":1,"payload_json":"qr-1","rejected_seq":0,"rejected":null}}""",
+            ),
+            PairingIntent.PAIR_BRIDGE,
+        )
+        assertEquals("signal", session.transport)
+        assertEquals(1L, session.offerSeq)
+        assertEquals(0L, session.rejectedSeq)
+        assertEquals(null, session.signalError)
+
+        val fallback = PairingOfferSession.fromDetail(
+            JSONObject("""{"offer":{"session_id":"s2"},"transport":"offline","signal_error":"bridge_unavailable"}"""),
+            PairingIntent.ADD_RECEIVER,
+        )
+        assertEquals("bridge_unavailable", fallback.signalError)
+        assertEquals(0L, fallback.offerSeq)
+
+        val signal = PairingSessionStatus.fromDetail(
+            "s1",
+            JSONObject(
+                """{"state":"active","signal":{"offer_seq":3,"payload_json":"qr-3","size":21,"path":"",
+                "rejected":"invalid_session","rejected_seq":2,"error":null,"finished":false}}""",
+            ),
+        ).signal!!
+        assertEquals(3L, signal.offerSeq)
+        assertEquals("qr-3", signal.payloadJson)
+        assertEquals("invalid_session", signal.rejected)
+        assertEquals(2L, signal.rejectedSeq)
+        assertEquals(null, signal.error)
+        assertFalse(signal.finished)
+
+        // The supervisor drops the QR once the session can no longer be used.
+        val finished = PairingSessionStatus.fromDetail(
+            "s1",
+            JSONObject("""{"state":"consumed","signal":{"offer_seq":3,"payload_json":null,"finished":true}}"""),
+        ).signal!!
+        assertEquals(null, finished.payloadJson)
+        assertTrue(finished.finished)
     }
 
     @Test

@@ -4,7 +4,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use std::{
-    io::{Read, Write},
+    io::{BufRead, Read, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     process::{Command, Stdio},
     thread,
@@ -170,39 +170,52 @@ fn command(
     Ok(bytes)
 }
 
-fn pairing_error(diagnostic: &[u8]) -> &str {
+/// Fixed pairing/v1 and Signal transport codes that Pack may show. Anything else is a diagnostic.
+const CONTRACT_CODES: &[&str] = &[
+    "invalid_offer",
+    "invalid_request",
+    "invalid_envelope",
+    "unsupported_intent",
+    "invalid_session",
+    "session_expired",
+    "session_consumed",
+    "invalid_json",
+    "input_too_large",
+    "invalid_enrollment",
+    "invalid_endpoint",
+    "unsupported_version",
+    "capability_required",
+    "encryption_required",
+    "invalid_key",
+    "idempotency_conflict",
+    "epoch_conflict",
+    "capacity_exceeded",
+    "queue_full",
+    "state_unavailable",
+    "not_found",
+    "cancelled",
+    "signal_unavailable",
+    "signal_protocol_error",
+    "bridge_unavailable",
+];
+
+/// Return the pinned code that equals `code`, so only fixed text leaves this module.
+pub fn contract_code(code: &str) -> Option<&'static str> {
+    CONTRACT_CODES.iter().copied().find(|known| *known == code)
+}
+
+fn pairing_error(diagnostic: &[u8]) -> &'static str {
     const FALLBACK: &str = "CollieSocket pairing failed or is unsupported by this sidecar";
     let Ok(value) = serde_json::from_slice::<Value>(diagnostic) else {
         return FALLBACK;
     };
-    match value
+    value
         .as_object()
         .filter(|fields| fields.len() == 1)
         .and_then(|fields| fields.get("error"))
         .and_then(Value::as_str)
-    {
-        Some("invalid_offer") => "invalid_offer",
-        Some("invalid_request") => "invalid_request",
-        Some("invalid_envelope") => "invalid_envelope",
-        Some("unsupported_intent") => "unsupported_intent",
-        Some("invalid_session") => "invalid_session",
-        Some("session_expired") => "session_expired",
-        Some("session_consumed") => "session_consumed",
-        Some("invalid_json") => "invalid_json",
-        Some("input_too_large") => "input_too_large",
-        Some("invalid_enrollment") => "invalid_enrollment",
-        Some("invalid_endpoint") => "invalid_endpoint",
-        Some("unsupported_version") => "unsupported_version",
-        Some("capability_required") => "capability_required",
-        Some("encryption_required") => "encryption_required",
-        Some("invalid_key") => "invalid_key",
-        Some("idempotency_conflict") => "idempotency_conflict",
-        Some("epoch_conflict") => "epoch_conflict",
-        Some("capacity_exceeded") => "capacity_exceeded",
-        Some("queue_full") => "queue_full",
-        Some("state_unavailable") => "state_unavailable",
-        _ => FALLBACK,
-    }
+        .and_then(contract_code)
+        .unwrap_or(FALLBACK)
 }
 
 fn run_json(
@@ -257,6 +270,212 @@ pub fn transport_offer(detail: &Value, submit_url: Option<&str>) -> Result<Value
     result["size"] = json!(size);
     result["path"] = json!(path);
     Ok(result)
+}
+
+/// The longest JSON line Pack accepts from `pairing listen-signal`.
+const MAX_SIGNAL_LINE_BYTES: usize = 16 * 1024;
+/// The longest QR payload Pack renders. A transport 2 wrapper adds about 150 bytes to the offer.
+const MAX_QR_PAYLOAD_BYTES: usize = 2048;
+
+/// One `offer` event from `pairing listen-signal`, checked against the pinned interface.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignalOffer {
+    pub session_id: String,
+    pub expires_at: i64,
+    pub offer_json: String,
+    pub offer: Value,
+    pub qr_payload: String,
+    pub bridge_device_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SignalEvent {
+    Offer(SignalOffer),
+    /// A `pair_bridge` request was rejected; the session stays open.
+    Rejected {
+        session_id: String,
+        error: &'static str,
+    },
+    /// The run's last line. `error` is a pinned code when `ok` is false.
+    Result {
+        ok: bool,
+        session_id: Option<String>,
+        error: Option<&'static str>,
+    },
+}
+
+/// Start CollieSocket's Signal-native pairing listener (pinned host interface version 1).
+///
+/// Standard input stays piped: dropping the returned child's stdin cancels the session.
+/// Standard error carries only logs, so it is discarded.
+pub fn listen_signal(
+    dirs: &Dirs,
+    colliesocket: &std::path::Path,
+    env: &[(String, String)],
+    host_label: &str,
+    ttl_seconds: u16,
+    provider_origin: Option<&str>,
+    receiver_account: Option<&str>,
+) -> Result<std::process::Child, String> {
+    let mut args: Vec<String> = vec![
+        "pairing".into(),
+        "listen-signal".into(),
+        "--host-label".into(),
+        host_label.into(),
+        "--ttl-seconds".into(),
+        ttl_seconds.to_string(),
+        "--cancel-on-stdin-close".into(),
+    ];
+    if let Some(account) = receiver_account {
+        args.extend([
+            "--intent".into(),
+            "add_receiver".into(),
+            "--account-id".into(),
+            account.into(),
+        ]);
+    }
+    if let Some(origin) = provider_origin {
+        args.extend(["--provider-origin".into(), origin.into()]);
+    }
+    // Unlike `pairing create`, this process also submits the request, so it keeps the
+    // service's endpoint policy: never widen MOLLY_ALLOWED_ENDPOINTS here.
+    Command::new(colliesocket)
+        .arg("-c")
+        .arg(dirs.colliesocket_config())
+        .args(args)
+        .envs(env.iter().cloned())
+        .env("RUST_LOG", "off")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| "CollieSocket Signal pairing is unavailable".to_string())
+}
+
+/// Read the next known event. `Ok(None)` means end of output; unknown events are skipped.
+pub fn read_signal_event(
+    reader: &mut impl std::io::BufRead,
+) -> Result<Option<SignalEvent>, String> {
+    loop {
+        let mut line = Vec::new();
+        let count = reader
+            .by_ref()
+            .take(MAX_SIGNAL_LINE_BYTES as u64 + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(|_| "cannot read CollieSocket Signal pairing output")?;
+        if count == 0 {
+            return Ok(None);
+        }
+        if line.last() != Some(&b'\n') {
+            return Err(
+                "CollieSocket returned an oversized or truncated Signal pairing event".into(),
+            );
+        }
+        let text = std::str::from_utf8(&line)
+            .map_err(|_| "CollieSocket returned an invalid Signal pairing event")?;
+        if let Some(event) = parse_signal_event(text.trim_end_matches(['\r', '\n']))? {
+            return Ok(Some(event));
+        }
+    }
+}
+
+/// Parse one stdout line. `Ok(None)` is an event this version of Pack does not know.
+pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
+    const INVALID: &str = "CollieSocket returned an invalid Signal pairing event";
+    let value: Value = serde_json::from_str(line).map_err(|_| INVALID)?;
+    let text = |name: &str| value.get(name).and_then(Value::as_str);
+    let session_id = text("session_id")
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned);
+    match text("event").ok_or(INVALID)? {
+        "offer" => {
+            let session_id = session_id.ok_or(INVALID)?;
+            let offer_json = text("offer_json").ok_or(INVALID)?.to_owned();
+            let qr_payload = text("qr_payload").ok_or(INVALID)?.to_owned();
+            let expires_at = value["expires_at"].as_i64().ok_or(INVALID)?;
+            let intent = text("intent").ok_or(INVALID)?;
+            if offer_json.len() > 1024 || qr_payload.len() > MAX_QR_PAYLOAD_BYTES {
+                return Err(INVALID.into());
+            }
+            let offer: Value = serde_json::from_str(&offer_json).map_err(|_| INVALID)?;
+            let qr: Value = serde_json::from_str(&qr_payload).map_err(|_| INVALID)?;
+            let bridge_device_id = match intent {
+                "pair_bridge" => {
+                    let address = text("signal_provisioning_uuid").ok_or(INVALID)?;
+                    if address.is_empty()
+                        || address.len() > 64
+                        || !address
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"-_=".contains(&b))
+                        || qr["signal_provisioning_uuid"].as_str() != Some(address)
+                    {
+                        return Err(INVALID.into());
+                    }
+                    None
+                }
+                "add_receiver" => {
+                    let id = value["bridge_device_id"]
+                        .as_u64()
+                        .filter(|id| (2..=2_147_483_647).contains(id))
+                        .ok_or(INVALID)?;
+                    if qr["bridge_device_id"].as_u64() != Some(id)
+                        || qr["signal_bridge_submit"] != Value::Bool(true)
+                    {
+                        return Err(INVALID.into());
+                    }
+                    Some(id)
+                }
+                _ => return Err(INVALID.into()),
+            };
+            // The QR must carry this exact offer text as its last member.
+            if qr["collie_pairing_transport"] != 2
+                || offer["session_id"].as_str() != Some(session_id.as_str())
+                || offer["expires_at"].as_i64() != Some(expires_at)
+                || offer["intent"].as_str() != Some(intent)
+                || !qr_payload.ends_with(&format!(",\"offer\":{offer_json}}}"))
+            {
+                return Err(INVALID.into());
+            }
+            Ok(Some(SignalEvent::Offer(SignalOffer {
+                session_id,
+                expires_at,
+                offer_json,
+                offer,
+                qr_payload,
+                bridge_device_id,
+            })))
+        }
+        "rejected" => Ok(Some(SignalEvent::Rejected {
+            session_id: session_id.ok_or(INVALID)?,
+            error: text("error")
+                .and_then(contract_code)
+                .unwrap_or("invalid_request"),
+        })),
+        "result" => {
+            let ok = value["ok"].as_bool().ok_or(INVALID)?;
+            // Only a failure before CollieSocket created a session may omit its ID.
+            if ok && session_id.is_none() {
+                return Err(INVALID.into());
+            }
+            Ok(Some(SignalEvent::Result {
+                ok,
+                session_id,
+                // An unknown failure code is reported as the generic relay failure.
+                error: (!ok).then(|| {
+                    text("error")
+                        .and_then(contract_code)
+                        .unwrap_or("state_unavailable")
+                }),
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The QR text and its drawing for one Signal offer, exactly as CollieSocket printed it.
+pub fn signal_qr(offer: &SignalOffer) -> Result<Value, String> {
+    let (size, path) = offer_path(&offer.qr_payload)?;
+    Ok(json!({"payload_json": offer.qr_payload, "size": size, "path": path}))
 }
 
 pub fn create(
@@ -519,6 +738,143 @@ printf 'PRIVATE-DIAGNOSTIC' >&2"#,
         assert_eq!(fs::read(capture).unwrap(), secret_request);
         assert_eq!(receipt, "{\"pairing_version\":1}");
         assert!(!receipt.contains("PRIVATE-DIAGNOSTIC"));
+    }
+
+    fn signal_offer(intent: &str, extra: &str, qr_member: &str) -> (String, String, String) {
+        let offer = format!(
+            r#"{{"pairing_version":1,"session_id":"s-1","intent":"{intent}","expires_at":1767225600}}"#
+        );
+        let qr = format!(r#"{{"collie_pairing_transport":2,{qr_member},"offer":{offer}}}"#);
+        let line =
+            json!({"event":"offer","intent":intent,"session_id":"s-1","expires_at":1767225600,
+            "offer_json":offer,"qr_payload":qr,"unknown_member":true})
+            .to_string();
+        let line = format!("{},{extra}}}", line.trim_end_matches('}'));
+        (line, qr, offer)
+    }
+
+    #[test]
+    fn signal_offers_keep_the_exact_qr_text_and_bind_the_offer() {
+        let address = r#""signal_provisioning_uuid":"q-_9Zz0aB1cD2eF3gH4iJw==""#;
+        let (line, qr, offer) = signal_offer("pair_bridge", address, address);
+        let Some(SignalEvent::Offer(parsed)) = parse_signal_event(&line).unwrap() else {
+            panic!("not an offer");
+        };
+        assert_eq!(parsed.qr_payload, qr);
+        assert_eq!(parsed.offer_json, offer);
+        assert_eq!(parsed.bridge_device_id, None);
+        let drawn = signal_qr(&parsed).unwrap();
+        assert_eq!(drawn["payload_json"], qr);
+        let (size, path) = offer_path(&qr).unwrap();
+        assert_eq!(
+            (drawn["size"].clone(), drawn["path"].clone()),
+            (json!(size), json!(path))
+        );
+
+        let (line, _, _) = signal_offer(
+            "add_receiver",
+            r#""bridge_device_id":2"#,
+            r#""bridge_device_id":2,"signal_bridge_submit":true"#,
+        );
+        let Some(SignalEvent::Offer(parsed)) = parse_signal_event(&line).unwrap() else {
+            panic!("not an offer");
+        };
+        assert_eq!(parsed.bridge_device_id, Some(2));
+
+        for (intent, extra, qr_member) in [
+            // The QR names another address than the event.
+            (
+                "pair_bridge",
+                address,
+                r#""signal_provisioning_uuid":"other""#,
+            ),
+            // Address characters outside base64url.
+            (
+                "pair_bridge",
+                r#""signal_provisioning_uuid":"a/b""#,
+                r#""signal_provisioning_uuid":"a/b""#,
+            ),
+            (
+                "add_receiver",
+                r#""bridge_device_id":1"#,
+                r#""bridge_device_id":1,"signal_bridge_submit":true"#,
+            ),
+            (
+                "add_receiver",
+                r#""bridge_device_id":2"#,
+                r#""bridge_device_id":2"#,
+            ),
+            ("pair_bridge", "\"x\":1", address),
+        ] {
+            let (line, _, _) = signal_offer(intent, extra, qr_member);
+            assert!(parse_signal_event(&line).is_err(), "accepted {line}");
+        }
+        // The QR must embed the event's exact offer text.
+        let (line, _, _) = signal_offer("pair_bridge", address, address);
+        let respaced = line.replace(r#"\"offer\":{"#, r#"\"offer\": {"#);
+        assert!(parse_signal_event(&respaced).is_err());
+    }
+
+    #[test]
+    fn signal_events_expose_only_fixed_codes_and_skip_unknown_events() {
+        assert_eq!(
+            parse_signal_event(
+                r#"{"event":"rejected","session_id":"s-1","error":"invalid_endpoint"}"#
+            ),
+            Ok(Some(SignalEvent::Rejected {
+                session_id: "s-1".into(),
+                error: "invalid_endpoint"
+            }))
+        );
+        assert_eq!(
+            parse_signal_event(r#"{"event":"result","ok":false,"error":"PRIVATE-DIAGNOSTIC"}"#),
+            Ok(Some(SignalEvent::Result {
+                ok: false,
+                session_id: None,
+                error: Some("state_unavailable")
+            }))
+        );
+        assert_eq!(
+            parse_signal_event(r#"{"event":"result","ok":true,"session_id":"s-1","response":{}}"#),
+            Ok(Some(SignalEvent::Result {
+                ok: true,
+                session_id: Some("s-1".into()),
+                error: None
+            }))
+        );
+        assert_eq!(parse_signal_event(r#"{"event":"progress"}"#), Ok(None));
+        for line in [
+            "not json",
+            "[]",
+            r#"{"ok":true,"session_id":"s-1"}"#,
+            r#"{"event":"result","ok":true}"#,
+            r#"{"event":"result","ok":true,"session_id":""}"#,
+            r#"{"event":"rejected","session_id":"","error":"invalid_endpoint"}"#,
+        ] {
+            assert!(parse_signal_event(line).is_err(), "accepted {line}");
+        }
+
+        let mut output = std::io::Cursor::new(
+            b"{\"event\":\"later\"}\n{\"event\":\"result\",\"ok\":false,\"error\":\"signal_unavailable\"}\n".to_vec(),
+        );
+        assert_eq!(
+            read_signal_event(&mut output),
+            Ok(Some(SignalEvent::Result {
+                ok: false,
+                session_id: None,
+                error: Some("signal_unavailable")
+            }))
+        );
+        assert_eq!(read_signal_event(&mut output), Ok(None));
+        let oversized = format!(
+            "{{\"event\":\"x\",\"pad\":\"{}\"}}\n",
+            "a".repeat(MAX_SIGNAL_LINE_BYTES)
+        );
+        assert!(read_signal_event(&mut std::io::Cursor::new(oversized)).is_err());
+        assert!(
+            read_signal_event(&mut std::io::Cursor::new(b"{\"event\":\"result\"".to_vec()))
+                .is_err()
+        );
     }
 
     #[test]

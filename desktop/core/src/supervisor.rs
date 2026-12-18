@@ -22,13 +22,25 @@ use std::{
         fs::{OpenOptionsExt, PermissionsExt},
         net::{UnixListener, UnixStream},
     },
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
-    sync::{Arc, Mutex},
+    process::{Child, ChildStdin, ChildStdout, ExitStatus},
+    sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+    sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
 
 const MAX_PAIRING_CONNECTIONS: usize = 4;
+/// How long Pack waits for CollieSocket to print the first Signal offer before it falls back to Paste.
+const SIGNAL_OFFER_TIMEOUT: Duration = Duration::from_secs(20);
+/// Errors before any Signal offer after which an offline QR with Paste still works.
+const SIGNAL_FALLBACK_CODES: &[&str] = &[
+    "signal_unavailable",
+    "signal_protocol_error",
+    "bridge_unavailable",
+    "state_unavailable",
+];
+/// How many abandoned create request IDs Pack remembers.
+const MAX_ABANDONED_CREATES: usize = 64;
 const DEVICE_CACHE_TTL: Duration = Duration::from_secs(30);
 const DEVICE_UNVERIFIED_TTL: Duration = Duration::from_secs(5);
 const MAX_LOG_TAIL_BYTES: u64 = 64 * 1024;
@@ -212,12 +224,82 @@ pub struct Supervisor {
     stop: AtomicBool,
     pairing_commands: Mutex<()>,
     pairing_run: Mutex<Option<PairingRun>>,
+    /// Request IDs of creates their client cancelled, oldest first.
+    abandoned_creates: Mutex<std::collections::VecDeque<String>>,
+    signal_runs: AtomicU64,
 }
 
 struct PairingRun {
     session_id: String,
+    /// The `request_id` of the create that started this run.
+    request_id: Option<String>,
     listener: Option<TcpListener>,
     enrollment: Option<enrollment::Device>,
+    signal: Option<SignalRun>,
+}
+
+/// A running `pairing listen-signal` child and the latest state it reported.
+struct SignalRun {
+    id: u64,
+    /// Closing this pipe cancels the session (`--cancel-on-stdin-close`).
+    stdin: Option<ChildStdin>,
+    child: Arc<Mutex<Child>>,
+    /// `offer_json`, `offer` and any `bridge_device_id`, kept for an offline QR if Signal stops.
+    offer: serde_json::Value,
+    /// `payload_json`, `size` and `path` of the QR to show now.
+    qr: serde_json::Value,
+    offer_seq: u64,
+    rejected: Option<&'static str>,
+    rejected_seq: u64,
+    error: Option<&'static str>,
+    finished: bool,
+    /// Pack accepted a pasted request for this session, so the listener's own result is ignored.
+    pasted: bool,
+}
+
+impl SignalRun {
+    fn view(&self) -> serde_json::Value {
+        serde_json::json!({
+            "offer_seq": self.offer_seq,
+            "payload_json": self.qr["payload_json"],
+            "size": self.qr["size"],
+            "path": self.qr["path"],
+            "rejected": self.rejected,
+            "rejected_seq": self.rejected_seq,
+            "error": self.error,
+            "finished": self.finished,
+        })
+    }
+}
+
+impl Drop for SignalRun {
+    fn drop(&mut self) {
+        self.stdin.take();
+        let child = Arc::clone(&self.child);
+        thread::spawn(move || reap(&child, Duration::from_secs(5)));
+    }
+}
+
+/// Wait up to `grace` for a child to exit, then kill it. The child is always reaped.
+fn reap(child: &Mutex<Child>, grace: Duration) -> Option<ExitStatus> {
+    let deadline = Instant::now() + grace;
+    loop {
+        match child.lock().unwrap().try_wait() {
+            Ok(Some(status)) => return Some(status),
+            Ok(None) if Instant::now() < deadline => {}
+            _ => break,
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let mut child = child.lock().unwrap();
+    // `kill` does nothing to a child that std has already reaped, so a reused PID is safe.
+    let _ = child.kill();
+    child.wait().ok()
+}
+
+enum PairingStart {
+    Offline(serde_json::Value),
+    Signal(Child, Option<Vec<enrollment::Device>>),
 }
 
 fn is_lan_ipv4(ip: Ipv4Addr, allow_cgnat: bool) -> bool {
@@ -237,6 +319,14 @@ fn local_lan_ip() -> Option<Ipv4Addr> {
     };
     // On Android, carrier cellular networks use 100.64.0.0/10 (CGNAT) which is unreachable from a peer phone.
     is_lan_ipv4(ip, !cfg!(target_os = "android")).then_some(ip)
+}
+
+/// A client's create request ID: 1 to 64 ASCII letters, digits, `-` or `_`.
+fn valid_request_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
 fn valid_submit_url(value: &str) -> bool {
@@ -288,10 +378,7 @@ fn pairing_http_endpoint(
             (bind, lan_ip()?.into())
         }
         Some(bind) => (bind, bind.ip()),
-        None if submit_url.is_none() => {
-            let bind = SocketAddr::from((lan_ip()?, 0));
-            (bind, bind.ip())
-        }
+        // Pack never opens an inbound port unless the user asked for one with --listen.
         None => return None,
     };
     let listener = TcpListener::bind(bind).ok()?;
@@ -544,12 +631,417 @@ fn phone_provider(
 }
 
 impl Supervisor {
-    fn stop_pairing_http(&self) -> Option<String> {
+    /// End the current run: close its HTTP listener and cancel its Signal listener.
+    fn stop_pairing_run(&self) -> Option<String> {
         self.pairing_run
             .lock()
             .unwrap()
             .take()
             .map(|run| run.session_id)
+            .filter(|id| !id.is_empty())
+    }
+
+    /// Whether a client cancelled the create with this request ID.
+    fn create_abandoned(&self, request_id: Option<&str>) -> bool {
+        request_id.is_some_and(|id| {
+            self.abandoned_creates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|a| a == id)
+        })
+    }
+
+    /// Cancel what the create with `request_id` started: abort it while it waits for its first offer,
+    /// or cancel the session it created. A run started by any other create is left alone.
+    fn cancel_create(&self, request_id: String) -> Reply {
+        if !valid_request_id(&request_id) {
+            return Reply::err("invalid pairing request ID");
+        }
+        {
+            let mut abandoned = self.abandoned_creates.lock().unwrap();
+            if !abandoned.contains(&request_id) {
+                if abandoned.len() >= MAX_ABANDONED_CREATES {
+                    abandoned.pop_front();
+                }
+                abandoned.push_back(request_id.clone());
+            }
+        }
+        // A create still running sees the mark and stops; wait for it, then look at what it left.
+        let _command = self.pairing_commands.lock().unwrap();
+        let session_id = self
+            .pairing_run
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|run| run.request_id.as_deref() == Some(request_id.as_str()))
+            .map(|run| run.session_id.clone());
+        match session_id {
+            Some(session_id) if !session_id.is_empty() => self.cancel_session(session_id),
+            _ => Reply {
+                ok: true,
+                detail: Some(serde_json::json!({
+                    "request_id": request_id,
+                    "state": "not_active",
+                })),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// Cancel `session_id` for a client. The caller holds `pairing_commands`.
+    fn cancel_session(&self, session_id: String) -> Reply {
+        let mut reply = self.handle(Request::PairingCancel {
+            session_id: session_id.clone(),
+        });
+        if reply.error.as_deref() == Some("session_consumed") {
+            if let Some(paired) = self.signal_import_result(&session_id) {
+                reply = paired;
+            }
+        }
+        let mut run = self.pairing_run.lock().unwrap();
+        if run.as_ref().is_some_and(|run| run.session_id == session_id) {
+            if reply.ok {
+                *run = None;
+            } else if let Some(run) = run.as_mut() {
+                // Stop Signal delivery even when CollieSocket could not confirm the cancel.
+                run.signal = None;
+            }
+        }
+        drop(run);
+        reply
+    }
+
+    /// Apply `f` to the current run while it still belongs to Signal listener `id`.
+    fn with_signal_run<T>(&self, id: u64, f: impl FnOnce(&mut PairingRun) -> T) -> Option<T> {
+        let mut run = self.pairing_run.lock().unwrap();
+        run.as_mut()
+            .filter(|run| run.signal.as_ref().is_some_and(|signal| signal.id == id))
+            .map(f)
+    }
+
+    /// Start `pairing listen-signal`, wait for its first offer and keep following its output.
+    fn begin_signal(
+        self: &Arc<Self>,
+        mut child: Child,
+        before: Option<Vec<enrollment::Device>>,
+        request_id: Option<&str>,
+    ) -> Result<serde_json::Value, &'static str> {
+        let id = self.signal_runs.fetch_add(1, Ordering::SeqCst) + 1;
+        let (Some(stdout), stdin) = (child.stdout.take(), child.stdin.take()) else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("signal_unavailable");
+        };
+        let child = Arc::new(Mutex::new(child));
+        *self.pairing_run.lock().unwrap() = Some(PairingRun {
+            session_id: String::new(),
+            request_id: request_id.map(str::to_owned),
+            listener: None,
+            enrollment: None,
+            signal: Some(SignalRun {
+                id,
+                stdin,
+                child: Arc::clone(&child),
+                offer: serde_json::Value::Null,
+                qr: serde_json::Value::Null,
+                offer_seq: 0,
+                rejected: None,
+                rejected_seq: 0,
+                error: None,
+                finished: false,
+                pasted: false,
+            }),
+        });
+        let (ready, first_event) = mpsc::sync_channel(1);
+        let sup = Arc::clone(self);
+        thread::spawn(move || sup.watch_signal(id, stdout, child, before, ready));
+        let deadline = Instant::now() + SIGNAL_OFFER_TIMEOUT;
+        loop {
+            // Wake often enough to notice a client cancelling this create.
+            let waited = first_event.recv_timeout(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
+            let mut run = self.pairing_run.lock().unwrap();
+            let Some(signal) = run
+                .as_ref()
+                .and_then(|run| run.signal.as_ref())
+                .filter(|signal| signal.id == id)
+            else {
+                return Err("signal_unavailable");
+            };
+            if self.create_abandoned(request_id) {
+                // Closing stdin makes CollieSocket cancel the session, even one it has not offered yet.
+                *run = None;
+                return Err("pairing_cancelled");
+            }
+            // The listener may already have ended and wiped its offer: that is a failure.
+            if signal.offer_seq > 0 && signal.offer.is_object() && signal.qr.is_object() {
+                let mut detail = signal.offer.clone();
+                for field in ["payload_json", "size", "path"] {
+                    detail[field] = signal.qr[field].clone();
+                }
+                detail["transport"] = "signal".into();
+                detail["signal"] = signal.view();
+                return Ok(detail);
+            }
+            let failed = signal
+                .finished
+                .then(|| signal.error.unwrap_or("signal_unavailable"));
+            let timed_out = Instant::now() >= deadline
+                || matches!(waited, Err(mpsc::RecvTimeoutError::Disconnected));
+            if failed.is_some() || timed_out {
+                // Dropping the run closes stdin, which cancels any session CollieSocket created.
+                *run = None;
+                return Err(failed.unwrap_or("signal_unavailable"));
+            }
+        }
+    }
+
+    /// Follow one listener's events until its result, then make sure it has exited.
+    fn watch_signal(
+        self: Arc<Self>,
+        id: u64,
+        stdout: ChildStdout,
+        child: Arc<Mutex<Child>>,
+        before: Option<Vec<enrollment::Device>>,
+        ready: mpsc::SyncSender<()>,
+    ) {
+        use pairing::SignalEvent;
+        let mut reader = BufReader::new(stdout);
+        let mut session: Option<String> = None;
+        let mut result_seen = false;
+        // The session to cancel again: CollieSocket could not store a cancellation, or the run died.
+        let mut cancel_again = None;
+        while let Ok(Some(event)) = pairing::read_signal_event(&mut reader) {
+            match event {
+                SignalEvent::Offer(offer) => {
+                    if session.as_ref().is_some_and(|id| *id != offer.session_id) {
+                        break;
+                    }
+                    let Ok(qr) = pairing::signal_qr(&offer) else {
+                        break;
+                    };
+                    session = Some(offer.session_id.clone());
+                    self.with_signal_run(id, |run| {
+                        run.session_id = offer.session_id.clone();
+                        let signal = run.signal.as_mut().expect("signal run");
+                        if signal.offer_seq == 0 {
+                            signal.offer = serde_json::json!({
+                                "offer_json": offer.offer_json,
+                                "offer": offer.offer,
+                            });
+                            if let Some(device) = offer.bridge_device_id {
+                                signal.offer["bridge_device_id"] = device.into();
+                            }
+                        }
+                        signal.qr = qr;
+                        signal.offer_seq += 1;
+                    });
+                }
+                SignalEvent::Rejected { session_id, error } => {
+                    if session.as_deref() == Some(session_id.as_str()) {
+                        self.with_signal_run(id, |run| {
+                            let signal = run.signal.as_mut().expect("signal run");
+                            signal.rejected = Some(error);
+                            signal.rejected_seq += 1;
+                        });
+                    }
+                }
+                SignalEvent::Result {
+                    ok,
+                    error,
+                    session_id,
+                } => {
+                    // Success must name the announced session; a failure may name none.
+                    let valid = match (&session, &session_id) {
+                        (Some(announced), Some(id)) => announced == id,
+                        _ => !ok,
+                    };
+                    if !valid {
+                        break;
+                    }
+                    result_seen = true;
+                    if error == Some("state_unavailable") {
+                        cancel_again = session_id.or_else(|| session.clone());
+                    }
+                    let pasted = self
+                        .with_signal_run(id, |run| run.signal.as_ref().is_some_and(|s| s.pasted))
+                        .unwrap_or(false);
+                    if ok && !pasted {
+                        let _change = self.changes.lock().unwrap();
+                        let (enrollment, _, _) = self.pairing_accepted(before.as_deref());
+                        self.with_signal_run(id, |run| run.enrollment = enrollment);
+                    } else if !ok {
+                        self.with_signal_run(id, |run| {
+                            let signal = run.signal.as_mut().expect("signal run");
+                            signal.error = error;
+                            // The session stays open: show the plain offer so a scan goes straight to Share.
+                            if matches!(error, Some("signal_unavailable" | "signal_protocol_error"))
+                                && signal.offer_seq > 0
+                            {
+                                if let Ok(offline) = pairing::transport_offer(&signal.offer, None) {
+                                    signal.qr = serde_json::json!({
+                                        "payload_json": offline["payload_json"],
+                                        "size": offline["size"],
+                                        "path": offline["path"],
+                                    });
+                                    signal.offer_seq += 1;
+                                }
+                            }
+                        });
+                    }
+                    break;
+                }
+            }
+            let _ = ready.try_send(());
+        }
+        if result_seen {
+            reap(&child, Duration::from_secs(5));
+        } else {
+            cancel_again = session.clone();
+            // Killed, crashed or broke the interface: treat it as state_unavailable and cancel the session.
+            reap(&child, Duration::ZERO);
+            self.with_signal_run(id, |run| {
+                run.signal.as_mut().expect("signal run").error = Some(if session.is_some() {
+                    "state_unavailable"
+                } else {
+                    "signal_unavailable"
+                });
+            });
+        }
+        // A state_unavailable result or a dead listener may leave the session active.
+        if let Some(session_id) = cancel_again {
+            let _ = self.handle(Request::PairingCancel { session_id });
+        }
+        self.with_signal_run(id, |run| {
+            let signal = run.signal.as_mut().expect("signal run");
+            signal.finished = true;
+            // The QR is a bearer credential: keep it only while Paste can still use the session.
+            if !matches!(
+                signal.error,
+                Some("signal_unavailable" | "signal_protocol_error")
+            ) {
+                signal.qr = serde_json::Value::Null;
+                signal.offer = serde_json::Value::Null;
+            }
+        });
+        let _ = ready.try_send(());
+    }
+
+    /// When a cancel finds the session consumed, wait for this run's Signal listener to report
+    /// its own import, so the user sees that pairing succeeded rather than an error.
+    fn signal_import_result(&self, session_id: &str) -> Option<Reply> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            {
+                let run = self.pairing_run.lock().unwrap();
+                let run = run.as_ref().filter(|run| run.session_id == session_id)?;
+                let signal = run.signal.as_ref()?;
+                if signal.finished {
+                    return (signal.error.is_none() && !signal.pasted).then(|| Reply {
+                        ok: true,
+                        detail: Some(serde_json::json!({
+                            "session_id": session_id,
+                            "state": "consumed",
+                            "enrollment": run.enrollment,
+                        })),
+                        ..Default::default()
+                    });
+                }
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Record a newly accepted pairing request and start the relay. The caller holds `changes`.
+    fn pairing_accepted(
+        &self,
+        before: Option<&[enrollment::Device]>,
+    ) -> (Option<enrollment::Device>, Option<String>, Status) {
+        let warning = fs::write(self.dirs.enrolled_flag(), b"")
+            .err()
+            .map(|error| format!("Could not save Pack's enrollment marker: {error}"));
+        self.invalidate_devices();
+        if !self.dirs.relay_paused().exists() {
+            self.services.lock().unwrap().colliesocket.start();
+        }
+        let status = self.status();
+        let enrollment = before
+            .filter(|_| status.devices_verified)
+            .and_then(|before| pairing::imported_device(before, &status.devices))
+            .cloned();
+        (enrollment, warning, status)
+    }
+
+    /// Check the request, then start a Signal listener or create an offline offer.
+    fn start_pairing(
+        &self,
+        host_label: &str,
+        ttl_seconds: u16,
+        intent: PairingIntent,
+        account_id: Option<&str>,
+        signal: bool,
+    ) -> Result<PairingStart, String> {
+        if !(1..=600).contains(&ttl_seconds) {
+            return Err("pairing TTL must be between 1 and 600 seconds".into());
+        }
+        let _change = self.changes.lock().unwrap();
+        let services = self.services.lock().unwrap();
+        let mut before = None;
+        let bridge = match intent {
+            PairingIntent::PairBridge if account_id.is_some() => {
+                return Err("account ID is only used to add a linked device".into());
+            }
+            PairingIntent::PairBridge => None,
+            PairingIntent::AddReceiver => {
+                let Some(devices) = self.read_devices(&services.relay_env) else {
+                    return Err("Could not verify active encrypted account bridges".into());
+                };
+                let selected = enrollment::select_bridge(&devices, account_id)
+                    .map(|(id, device)| (id.to_owned(), device))?;
+                before = Some(devices);
+                Some(selected)
+            }
+        };
+        let origin = services
+            .saved_route
+            .as_ref()
+            .and_then(|r| pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url())));
+        let account = bridge.as_ref().map(|(id, _)| id.as_str());
+        if signal {
+            if before.is_none() {
+                before = self.read_devices(&services.relay_env);
+            }
+            let child = pairing::listen_signal(
+                &self.dirs,
+                &self.bins.colliesocket,
+                &services.relay_env,
+                host_label,
+                ttl_seconds,
+                origin.as_deref(),
+                account,
+            )?;
+            return Ok(PairingStart::Signal(child, before));
+        }
+        let mut value = pairing::create(
+            &self.dirs,
+            &self.bins.colliesocket,
+            &services.relay_env,
+            host_label,
+            ttl_seconds,
+            origin.as_deref(),
+            account,
+        )?;
+        if let Some((_, device)) = bridge {
+            value["bridge_device_id"] = serde_json::json!(device);
+        }
+        Ok(PairingStart::Offline(value))
     }
 
     fn start_pairing_http(
@@ -558,13 +1050,16 @@ impl Supervisor {
         expires_at: i64,
         listen: Option<SocketAddr>,
         submit_url: Option<&str>,
+        request_id: Option<String>,
     ) -> Option<String> {
         let (listener, url) = pairing_http_endpoint(listen, submit_url, local_lan_ip)
             .map_or((None, None), |(listener, url)| (Some(listener), Some(url)));
         *self.pairing_run.lock().unwrap() = Some(PairingRun {
             session_id: session_id.clone(),
+            request_id,
             listener,
             enrollment: None,
+            signal: None,
         });
         if url.is_some() {
             let sup = Arc::clone(self);
@@ -1039,53 +1534,21 @@ impl Supervisor {
                 intent,
                 account_id,
                 ..
-            } => {
-                if !(1..=600).contains(&ttl_seconds) {
-                    return Reply::err("pairing TTL must be between 1 and 600 seconds");
-                }
-                let _change = self.changes.lock().unwrap();
-                let services = self.services.lock().unwrap();
-                let bridge = match intent {
-                    PairingIntent::PairBridge if account_id.is_some() => {
-                        return Reply::err("account ID is only used to add a linked device");
-                    }
-                    PairingIntent::PairBridge => None,
-                    PairingIntent::AddReceiver => {
-                        let Some(devices) = self.read_devices(&services.relay_env) else {
-                            return Reply::err("Could not verify active encrypted account bridges");
-                        };
-                        match enrollment::select_bridge(&devices, account_id.as_deref()) {
-                            Ok((id, device)) => Some((id.to_owned(), device)),
-                            Err(error) => return Reply::err(error),
-                        }
-                    }
-                };
-                let origin = services.saved_route.as_ref().and_then(|r| {
-                    pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url()))
-                });
-                let result = pairing::create(
-                    &self.dirs,
-                    &self.bins.colliesocket,
-                    &services.relay_env,
-                    &host_label,
-                    ttl_seconds,
-                    origin.as_deref(),
-                    bridge.as_ref().map(|(id, _)| id.as_str()),
-                );
-                match result {
-                    Ok(mut value) => {
-                        if let Some((_, device)) = bridge {
-                            value["bridge_device_id"] = serde_json::json!(device);
-                        }
-                        Reply {
-                            ok: true,
-                            detail: Some(value),
-                            ..Default::default()
-                        }
-                    }
-                    Err(error) => Reply::err(error),
-                }
-            }
+            } => match self.start_pairing(
+                &host_label,
+                ttl_seconds,
+                intent,
+                account_id.as_deref(),
+                false,
+            ) {
+                Ok(PairingStart::Offline(value)) => Reply {
+                    ok: true,
+                    detail: Some(value),
+                    ..Default::default()
+                },
+                Ok(PairingStart::Signal(..)) => unreachable!("offline pairing never starts Signal"),
+                Err(error) => Reply::err(error),
+            },
             Request::EnrollmentRevoke {
                 account_id,
                 receiver_id,
@@ -1137,15 +1600,13 @@ impl Supervisor {
                     &session_id,
                 ) {
                     Ok(mut value) => {
-                        if let Some(enrollment) = self
-                            .pairing_run
-                            .lock()
-                            .unwrap()
-                            .as_ref()
-                            .filter(|run| run.session_id == session_id)
-                            .and_then(|run| run.enrollment.as_ref())
-                        {
+                        let run = self.pairing_run.lock().unwrap();
+                        let run = run.as_ref().filter(|run| run.session_id == session_id);
+                        if let Some(enrollment) = run.and_then(|run| run.enrollment.as_ref()) {
                             value["enrollment"] = serde_json::json!(enrollment);
+                        }
+                        if let Some(signal) = run.and_then(|run| run.signal.as_ref()) {
+                            value["signal"] = signal.view();
                         }
                         Reply {
                             ok: true,
@@ -1173,6 +1634,8 @@ impl Supervisor {
                     Err(error) => Reply::err(error),
                 }
             }
+            // Takes `pairing_commands`: never call it while holding that lock.
+            Request::PairingCancelCreate { request_id } => self.cancel_create(request_id),
             Request::PairingSubmit { request_base64 } => {
                 let bytes = match pairing::decode_request_base64(&request_base64) {
                     Ok(bytes) => bytes,
@@ -1195,29 +1658,20 @@ impl Supervisor {
                                 .is_some_and(|session| run.session_id == session.session_id)
                         }) {
                             run.listener = None;
+                            if let Some(signal) = run.signal.as_mut() {
+                                signal.pasted = true;
+                                signal.stdin.take();
+                            }
                         }
                         drop(services);
-                        let warning =
-                            fs::write(self.dirs.enrolled_flag(), b"")
-                                .err()
-                                .map(|error| {
-                                    format!("Could not save Pack's enrollment marker: {error}")
-                                });
-                        self.invalidate_devices();
-                        if !self.dirs.relay_paused().exists() {
-                            self.services.lock().unwrap().colliesocket.start();
-                        }
-                        let status = self.status();
-                        let enrollment = before
-                            .as_deref()
-                            .filter(|_| status.devices_verified)
-                            .and_then(|before| pairing::imported_device(before, &status.devices));
+                        let (enrollment, warning, status) =
+                            self.pairing_accepted(before.as_deref());
                         if let Some(run) = self.pairing_run.lock().unwrap().as_mut().filter(|run| {
                             session
                                 .as_ref()
                                 .is_some_and(|session| run.session_id == session.session_id)
                         }) {
-                            run.enrollment = enrollment.cloned();
+                            run.enrollment = enrollment.clone();
                         }
                         Reply {
                             ok: true,
@@ -1460,8 +1914,14 @@ impl Supervisor {
 
     fn create_pairing_transport(self: &Arc<Self>, req: Request) -> Reply {
         let Request::PairingCreate {
-            listen, submit_url, ..
-        } = &req
+            host_label,
+            ttl_seconds,
+            intent,
+            account_id,
+            listen,
+            submit_url,
+            request_id,
+        } = req
         else {
             unreachable!();
         };
@@ -1478,15 +1938,67 @@ impl Supervisor {
         if submit_url.is_some() && listen.is_none() {
             return Reply::err("a custom pairing submit URL requires an explicit listen address");
         }
-        let submit_url = submit_url.clone();
+        if request_id
+            .as_deref()
+            .is_some_and(|id| !valid_request_id(id))
+        {
+            return Reply::err("invalid pairing request ID");
+        }
         let _command = self.pairing_commands.lock().unwrap();
         if self.stop.load(Ordering::SeqCst) {
             return Reply::err("supervisor is stopping");
         }
-        if let Some(session_id) = self.stop_pairing_http() {
+        // Cancelled before it ran: keep the current QR, which may belong to another window.
+        if self.create_abandoned(request_id.as_deref()) {
+            return Reply::err("pairing_cancelled");
+        }
+        if let Some(session_id) = self.stop_pairing_run() {
             let _ = self.handle(Request::PairingCancel { session_id });
         }
-        let mut reply = self.handle(req);
+        // Signal carries the request by default. Only an explicit --listen opens a local port.
+        let mut signal_error = None;
+        if listen.is_none() {
+            let started = self.start_pairing(
+                &host_label,
+                ttl_seconds,
+                intent,
+                account_id.as_deref(),
+                true,
+            );
+            match started {
+                Ok(PairingStart::Signal(child, before)) => {
+                    match self.begin_signal(child, before, request_id.as_deref()) {
+                        Ok(detail) => {
+                            return Reply {
+                                ok: true,
+                                detail: Some(detail),
+                                ..Default::default()
+                            }
+                        }
+                        Err(code) if SIGNAL_FALLBACK_CODES.contains(&code) => {
+                            signal_error = Some(code)
+                        }
+                        Err(code) => return Reply::err(code),
+                    }
+                }
+                Ok(PairingStart::Offline(_)) => {
+                    unreachable!("Signal pairing never creates offline")
+                }
+                Err(error) => return Reply::err(error),
+            }
+        }
+        if self.create_abandoned(request_id.as_deref()) {
+            return Reply::err("pairing_cancelled");
+        }
+        let mut reply = self.handle(Request::PairingCreate {
+            host_label,
+            ttl_seconds,
+            intent,
+            account_id,
+            listen: None,
+            submit_url: None,
+            request_id: None,
+        });
         if let Some(detail) = reply.detail.as_mut() {
             let Some((id, expiry)) = detail["offer"]["session_id"]
                 .as_str()
@@ -1494,23 +2006,47 @@ impl Supervisor {
             else {
                 return Reply::err("CollieSocket returned an invalid pairing offer");
             };
-            let url = self.start_pairing_http(id.to_owned(), expiry, listen, submit_url.as_deref());
+            let url = match listen {
+                Some(listen) => self.start_pairing_http(
+                    id.to_owned(),
+                    expiry,
+                    Some(listen),
+                    submit_url.as_deref(),
+                    request_id,
+                ),
+                None => {
+                    *self.pairing_run.lock().unwrap() = Some(PairingRun {
+                        session_id: id.to_owned(),
+                        request_id,
+                        listener: None,
+                        enrollment: None,
+                        signal: None,
+                    });
+                    None
+                }
+            };
+            let mut transport = if url.is_some() { "lan" } else { "offline" };
             match pairing::transport_offer(detail, url.as_deref()) {
                 Ok(value) => *detail = value,
                 Err(_) => {
+                    transport = "offline";
                     if let Some(run) = self.pairing_run.lock().unwrap().as_mut() {
                         run.listener = None;
                     }
                     match pairing::transport_offer(detail, None) {
                         Ok(value) => *detail = value,
                         Err(error) => {
-                            if let Some(session_id) = self.stop_pairing_http() {
+                            if let Some(session_id) = self.stop_pairing_run() {
                                 let _ = self.handle(Request::PairingCancel { session_id });
                             }
                             return Reply::err(error);
                         }
                     }
                 }
+            }
+            detail["transport"] = transport.into();
+            if let Some(code) = signal_error {
+                detail["signal_error"] = code.into();
             }
         }
         reply
@@ -1525,16 +2061,7 @@ impl Supervisor {
                 Ok(req @ Request::PairingCreate { .. }) => self.create_pairing_transport(req),
                 Ok(Request::PairingCancel { session_id }) => {
                     let _command = self.pairing_commands.lock().unwrap();
-                    let reply = self.handle(Request::PairingCancel {
-                        session_id: session_id.clone(),
-                    });
-                    if reply.ok {
-                        let mut run = self.pairing_run.lock().unwrap();
-                        if run.as_ref().is_some_and(|run| run.session_id == session_id) {
-                            *run = None;
-                        }
-                    }
-                    reply
+                    self.cancel_session(session_id)
                 }
                 Ok(req) => self.handle(req),
                 Err(e) => Reply::err(format!("bad request: {e}")),
@@ -1721,6 +2248,8 @@ fn run_impl(
         stop: AtomicBool::new(false),
         pairing_commands: Mutex::new(()),
         pairing_run: Mutex::new(None),
+        abandoned_creates: Mutex::new(Default::default()),
+        signal_runs: AtomicU64::new(0),
     });
 
     let sock = dirs.socket();
@@ -1782,7 +2311,12 @@ fn run_impl(
     }
     log(&dirs, "supervisor stopping");
     sup.stop.store(true, Ordering::SeqCst);
-    sup.stop_pairing_http();
+    let run = sup.pairing_run.lock().unwrap().take();
+    if let Some(mut signal) = run.and_then(|run| run.signal) {
+        // Cancel the Signal session and wait for the listener before the supervisor exits.
+        signal.stdin.take();
+        reap(&signal.child, Duration::from_secs(3));
+    }
     let _change = sup.changes.lock().unwrap();
     let mut services = sup.services.lock().unwrap();
     services.remote = None;
@@ -1986,13 +2520,21 @@ mod tests {
     }
 
     #[test]
-    fn automatic_pairing_listens_on_the_selected_address_or_stays_offline() {
+    fn pairing_opens_a_local_port_only_with_an_explicit_listen_address() {
         let selected = Ipv4Addr::new(127, 0, 0, 2);
-        let (listener, url) = pairing_http_endpoint(None, None, || Some(selected)).unwrap();
+        assert!(
+            pairing_http_endpoint(None, None, || Some(selected)).is_none(),
+            "the default transport must not bind an inbound port"
+        );
+        let bind = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0));
+        let (listener, url) = pairing_http_endpoint(Some(bind), None, || Some(selected)).unwrap();
         let addr = listener.local_addr().unwrap();
-        assert_eq!(addr.ip(), selected);
-        assert_eq!(url, format!("http://{addr}/pairing/v1/submit"));
-        assert!(pairing_http_endpoint(None, None, || None).is_none());
+        assert!(addr.ip().is_unspecified());
+        assert_eq!(
+            url,
+            format!("http://{selected}:{}/pairing/v1/submit", addr.port())
+        );
+        assert!(pairing_http_endpoint(Some(bind), None, || None).is_none());
     }
 
     #[test]

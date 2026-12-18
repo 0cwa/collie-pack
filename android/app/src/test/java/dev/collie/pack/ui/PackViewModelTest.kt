@@ -12,6 +12,7 @@ import dev.collie.pack.proto.PhoneProvider
 import dev.collie.pack.proto.RemoteStatus
 import dev.collie.pack.proto.Route
 import dev.collie.pack.proto.SidecarStatus
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -143,6 +144,196 @@ class PackViewModelTest {
         assertEquals("Receiver revoked.", vm.uiState.value.infoMessage)
     }
 
+    @Test
+    fun newSignalOfferRedrawsTheQrOnlyWhenOfferSeqAdvances() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+        assertEquals("qr-1", vm.uiState.value.activePairing?.payloadJson)
+        assertTrue(PairingMessages.routeHelp(vm.uiState.value.activePairing!!).contains("through Signal"))
+
+        fakeApi.pairingStatus = signalStatus(offerSeq = 2, qr = "qr-2")
+        vm.refreshStatus()
+        assertEquals("qr-2", vm.uiState.value.activePairing?.payloadJson)
+
+        // The same or an older sequence number leaves the shown QR alone.
+        fakeApi.pairingStatus = signalStatus(offerSeq = 2, qr = "qr-stale")
+        vm.refreshStatus()
+        fakeApi.pairingStatus = signalStatus(offerSeq = 1, qr = "qr-old")
+        vm.refreshStatus()
+        assertEquals("qr-2", vm.uiState.value.activePairing?.payloadJson)
+        assertNull(vm.uiState.value.pairingNotice)
+    }
+
+    @Test
+    fun rejectionAndSignalLossKeepTheQrWithAMessage() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+
+        fakeApi.pairingStatus = signalStatus(rejected = "invalid_session", rejectedSeq = 1)
+        vm.refreshStatus()
+        assertNotNull(vm.uiState.value.activePairing)
+        assertTrue(vm.uiState.value.pairingNotice!!.contains("different or older QR"))
+
+        fakeApi.pairingStatus =
+            signalStatus(offerSeq = 2, qr = "qr-offline", error = "signal_unavailable", finished = true)
+        vm.refreshStatus()
+        val session = vm.uiState.value.activePairing!!
+        assertEquals("qr-offline", session.payloadJson)
+        assertEquals(PairingMessages.SIGNAL_STOPPED, vm.uiState.value.pairingNotice)
+        assertTrue(PairingMessages.routeHelp(session).startsWith("Pack could not reach Signal"))
+    }
+
+    @Test
+    fun signalDeliveredPairingWaitsForTheEnrollmentThenReportsIt() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+
+        fakeApi.pairingStatus = signalStatus(state = "consumed", qr = null)
+        vm.refreshStatus()
+        assertNotNull(vm.uiState.value.activePairing)
+
+        fakeApi.pairingStatus = signalStatus(state = "consumed", qr = null, finished = true)
+            .put(
+                "enrollment",
+                JSONObject().put("mode", "encrypted_v4").put("endpoint_origin", "https://push.example.org"),
+            )
+        vm.refreshStatus()
+        assertNull(vm.uiState.value.activePairing)
+        assertEquals(
+            "Phone paired. Encrypted CollieSocket · https://push.example.org.",
+            vm.uiState.value.infoMessage,
+        )
+    }
+
+    @Test
+    fun endedSessionsExplainWhy() = runTest {
+        val cases = listOf(
+            signalStatus(state = "expired", qr = null) to "This QR expired.",
+            signalStatus(state = "superseded", qr = null) to "replaced by a newer one",
+            signalStatus(state = "cancelled", qr = null, error = "state_unavailable") to "was not ready to finish",
+        )
+        for ((status, expected) in cases) {
+            val fakeApi = FakeSupervisorApi()
+            val vm = startSignalPairing(fakeApi)
+            advanceUntilIdle()
+            fakeApi.pairingStatus = status
+            vm.refreshStatus()
+            assertNull(vm.uiState.value.activePairing)
+            assertTrue(vm.uiState.value.errorMessage!!.contains(expected))
+        }
+    }
+
+    @Test
+    fun cancelThatLostToASignalImportReportsThePairing() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+
+        fakeApi.cancelDetail = JSONObject().put("state", "consumed")
+        vm.cancelPairing()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.activePairing)
+        assertTrue(vm.uiState.value.infoMessage!!.startsWith("Phone paired."))
+    }
+
+    @Test
+    fun closingWhileTheQrIsStillBeingCreatedCancelsThatCreate() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        fakeApi.createGate = CompletableDeferred()
+        val vm = PackViewModel(fakeApi, FakeHostController())
+        vm.startPairing(PairingIntent.PAIR_BRIDGE)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.activePairing)
+        val create = synchronized(fakeApi.sentRequests) {
+            fakeApi.sentRequests.filterIsInstance<PackRequest.PairingCreate>().single()
+        }
+        assertNotNull(create.requestId)
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        assertEquals(
+            listOf(PackRequest.PairingCancelCreate(create.requestId!!)),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
+    @Test
+    fun closingAfterTheQrArrivedCancelsOnlyItsSession() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.activePairing)
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        assertEquals(
+            listOf(PackRequest.PairingCancel("sess-1234")),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
+    @Test
+    fun closingDuringAReplacementCreateCancelsTheCreateBeforeTheShownQr() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.activePairing)
+        fakeApi.createGate = CompletableDeferred()
+        vm.startPairing(PairingIntent.PAIR_BRIDGE)
+        advanceUntilIdle()
+        val replacement = synchronized(fakeApi.sentRequests) {
+            fakeApi.sentRequests.filterIsInstance<PackRequest.PairingCreate>().last()
+        }
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        // Pack holds a session cancel behind a create waiting for Signal, so the create goes first.
+        assertEquals(
+            listOf(
+                PackRequest.PairingCancelCreate(replacement.requestId!!),
+                PackRequest.PairingCancel("sess-1234"),
+            ),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
+    private suspend fun startSignalPairing(api: FakeSupervisorApi): PackViewModel {
+        api.pairingStatus = signalStatus()
+        api.createDetail = JSONObject()
+            .put("offer", JSONObject().put("session_id", "sess-1234").put("expires_at", 9999999999L))
+            .put("payload_json", "qr-1")
+            .put("transport", "signal")
+            .put("signal", signalStatus().getJSONObject("signal"))
+        val vm = PackViewModel(api, FakeHostController())
+        vm.refreshStatus()
+        vm.startPairing(PairingIntent.PAIR_BRIDGE)
+        return vm
+    }
+
+    private fun signalStatus(
+        state: String = "active",
+        offerSeq: Long = 1,
+        qr: String? = "qr-1",
+        rejected: String? = null,
+        rejectedSeq: Long = 0,
+        error: String? = null,
+        finished: Boolean = false,
+    ): JSONObject = JSONObject()
+        .put("state", state)
+        .put(
+            "signal",
+            JSONObject()
+                .put("offer_seq", offerSeq)
+                .put("payload_json", qr ?: JSONObject.NULL)
+                .put("rejected", rejected ?: JSONObject.NULL)
+                .put("rejected_seq", rejectedSeq)
+                .put("error", error ?: JSONObject.NULL)
+                .put("finished", finished),
+        )
+
     private class FakeHostController : HostController {
         var prefs = HostPrefs(hostingRequested = false, keepAwake = true, trustUserCAs = false)
         var started = false
@@ -172,6 +363,11 @@ class PackViewModelTest {
 
     private class FakeSupervisorApi : PackSupervisorApi {
         val sentRequests = mutableListOf<PackRequest>()
+        var createDetail: JSONObject? = null
+        var pairingStatus: JSONObject? = null
+        var cancelDetail: JSONObject? = null
+        /** When set, pairing_create waits for it, like a create still waiting for Signal. */
+        var createGate: CompletableDeferred<Unit>? = null
         private var currentRemote: RemoteStatus? = null
 
         private fun currentStatus(): PackStatus = PackStatus(
@@ -207,7 +403,8 @@ class PackViewModelTest {
         )
 
         override suspend fun send(request: PackRequest, timeoutMs: Int): Result<PackReply> {
-            sentRequests.add(request)
+            synchronized(sentRequests) { sentRequests.add(request) }
+            if (request is PackRequest.PairingCreate) createGate?.await()
             return when (request) {
                 PackRequest.Status -> Result.success(PackReply(true, null, currentStatus(), null, null))
                 PackRequest.SshPublicKey -> Result.success(
@@ -261,12 +458,14 @@ class PackViewModelTest {
                         null,
                     ),
                 )
+                is PackRequest.PairingStatus -> Result.success(PackReply(true, null, null, pairingStatus, null))
+                is PackRequest.PairingCancel -> Result.success(PackReply(true, null, null, cancelDetail, null))
                 is PackRequest.PairingCreate -> Result.success(
                     PackReply(
                         true,
                         null,
                         null,
-                        JSONObject()
+                        createDetail ?: JSONObject()
                             .put("offer_json", """{"pairing_version":1,"session_id":"sess-1234","expires_at":9999999999}""")
                             .put("payload_json", """{"pairing_version":1,"session_id":"sess-1234","expires_at":9999999999}""")
                             .put(

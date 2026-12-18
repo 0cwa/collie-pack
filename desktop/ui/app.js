@@ -1396,11 +1396,19 @@ $('setup-sign-in').addEventListener('click', () => {
 });
 
 let pairingSession = null;
+// The request ID of a pairing_create still running, so leaving the page can cancel it.
+let pairingCreating = null;
+function newRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}
 let pairingRequestBytes = null;
 let pairingPoll = false;
 let pairingBusy = false;
 let pairingAccounts = [];
 let pairingAccountOptionsKey = '';
+// What this page has already shown from the Signal listener of the current QR.
+let pairingSignal = null;
+let pairingFinishWaits = 0;
 function drawPairingQr(size, path) {
   const svg = $('pair-qr');
   const quiet = 4;
@@ -1454,6 +1462,7 @@ function updatePairingControls() {
 }
 function retirePairing() {
   pairingSession = null;
+  pairingSignal = null;
   pairingRequestBytes = null;
   $('pair-request').value = '';
   $('pair-fallback').open = false;
@@ -1487,6 +1496,15 @@ function pairingErrorText(error, fallback) {
       return 'CollieSocket could not accept another pairing request right now. Wait a moment and try again with a new QR.';
     case 'state_unavailable':
       return 'CollieSocket was not ready to finish pairing. Check that background services are running, then try again with a new QR.';
+    case 'signal_unavailable':
+    case 'signal_protocol_error':
+      return 'Pack could not reach Signal to receive the pairing request. Create a new QR, or use Share pairing request in Collie IM and paste it here.';
+    case 'bridge_unavailable':
+      return 'The CollieSocket relay isn’t running, so a linked device can’t send its request through Signal. Start the relay, or use Share pairing request in Collie IM and paste it here.';
+    case 'cancelled':
+      return 'This QR was cancelled. Create a new QR when you’re ready to pair.';
+    case 'not_found':
+      return 'No active encrypted Signal account is available for a linked device.';
     case 'epoch_conflict':
     case 'idempotency_conflict':
     case 'invalid_enrollment':
@@ -1504,6 +1522,38 @@ function pairingErrorText(error, fallback) {
       return fallback;
   }
 }
+function signalUnavailableText(code) {
+  return code === 'bridge_unavailable'
+    ? 'The CollieSocket relay isn’t running, so the linked device can’t send its request through Signal. Use Share pairing request in Collie IM and paste the request below.'
+    : 'Pack could not reach Signal, so Collie IM can’t send the request automatically. Use Share pairing request in Collie IM and paste the request below.';
+}
+function pairingRejectedText(code) {
+  const fix = code === 'invalid_endpoint'
+    ? 'CollieSocket rejected the phone’s push server address. Check that your distributor uses an allowed HTTPS push server, then scan the QR again.'
+    : code === 'input_too_large' ? 'The request was too large to be a pairing request. Scan the QR again in Collie IM.'
+    : code === 'invalid_session' ? 'It was for a different or older QR. Scan the QR shown here in Collie IM.'
+    : 'Scan the QR again in Collie IM, or use Share pairing request and paste it below.';
+  return `CollieSocket rejected a pairing request that arrived through Signal. This QR is still active. ${fix}`;
+}
+// Follow the Signal listener: draw each new QR address and report rejections and failures once.
+function applyPairingSignal(signal, state) {
+  if (!pairingSignal || !signal) return;
+  if (signal.offer_seq > pairingSignal.offer_seq && signal.payload_json) {
+    pairingSignal.offer_seq = signal.offer_seq;
+    drawPairingQr(signal.size, signal.path);
+  }
+  if (signal.rejected_seq > pairingSignal.rejected_seq) {
+    pairingSignal.rejected_seq = signal.rejected_seq;
+    feedback('pair-result', pairingRejectedText(signal.rejected), 'bad');
+  }
+  if (signal.error && !pairingSignal.error) {
+    pairingSignal.error = signal.error;
+    if (state === 'active' && signal.error !== 'cancelled') {
+      $('pair-route-help').textContent = signalUnavailableText(signal.error);
+      feedback('pair-msg', 'Signal delivery stopped. This QR still works with Share pairing request until it expires.', 'bad');
+    }
+  }
+}
 async function newPairing(intent) {
   if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
   const pairingIntent = intent;
@@ -1515,7 +1565,9 @@ async function newPairing(intent) {
   feedback('pair-result', '');
   try {
     if (pairingSession) {
-      await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+      const cancelled = await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+      // Signal may have delivered the request just before the cancel: show that pairing, not a new QR.
+      if (cancelled?.state === 'consumed') { showPaired(cancelled.enrollment); return; }
       retirePairing();
     }
     const status = await invoke('supervisor_status');
@@ -1539,12 +1591,16 @@ async function newPairing(intent) {
       throw new Error('No active encrypted Signal account is available for a linked device.');
     }
     showHosting(status);
+    const requestId = newRequestId();
+    pairingCreating = requestId;
     const detail = await invoke('pairing_create', {
       hostLabel: hosting.pairing_host_label || 'This Collie Pack',
       ttlSeconds: 300,
       intent: pairingIntent,
-      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null
+      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null,
+      requestId
     });
+    if (pairingCreating === requestId) pairingCreating = null;
     const offer = detail.offer;
     const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
@@ -1556,9 +1612,14 @@ async function newPairing(intent) {
     $('pair-route-help').hidden = false;
     const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
     feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → Notification relay. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
-    $('pair-route-help').textContent = transport.submit_url
-      ? 'If Collie IM can’t connect automatically (for example due to a firewall or different network), use Share pairing request in Collie IM and paste it below.'
-      : 'Automatic local delivery is unavailable. Use Share pairing request in Collie IM and paste the request below.';
+    pairingSignal = { offer_seq: detail.signal?.offer_seq || 0, rejected_seq: detail.signal?.rejected_seq || 0, error: null };
+    pairingFinishWaits = 0;
+    $('pair-route-help').textContent = detail.transport === 'signal'
+      ? 'Collie IM sends the pairing request through Signal, so your phone and this computer don’t need to share a network. If Collie IM can’t send it, use Share pairing request in Collie IM and paste it below.'
+      : detail.signal_error ? signalUnavailableText(detail.signal_error)
+      : transport.submit_url
+        ? 'If Collie IM can’t connect automatically (for example due to a firewall or different network), use Share pairing request in Collie IM and paste it below.'
+        : 'Automatic local delivery is unavailable. Use Share pairing request in Collie IM and paste the request below.';
     updatePairingClock();
   } catch (error) {
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether it created a QR. Check Authorized devices before creating another offer; an unclaimed QR expires after five minutes.'), 'bad');
@@ -1598,13 +1659,19 @@ async function refreshPairing() {
   const session = pairingSession;
   pairingPoll = true;
   try {
-    const { state, enrollment: device } = await invoke('pairing_status', { sessionId: session.session_id });
-    if (session === pairingSession && !pairingBusy && state === 'consumed') {
+    const { state, enrollment: device, signal } = await invoke('pairing_status', { sessionId: session.session_id });
+    if (session !== pairingSession || pairingBusy) return;
+    applyPairingSignal(signal, state);
+    // Give Pack a moment to record a Signal-delivered enrollment before showing the result.
+    if (state === 'consumed' && signal && !signal.finished && pairingFinishWaits++ < 5) return;
+    if (state === 'consumed') {
       showPaired(device);
-    } else if (session === pairingSession && !pairingBusy && state && state !== 'active') {
+    } else if (state && state !== 'active') {
       retirePairing();
       updatePairingControls();
-      const msg = state === 'expired' ? pairingErrorText('session_expired')
+      const failed = signal?.error && !['cancelled', 'session_expired', 'session_consumed'].includes(signal.error) ? signal.error : null;
+      const msg = failed ? pairingErrorText(failed, pairingErrorText('invalid_session'))
+        : state === 'expired' ? pairingErrorText('session_expired')
         : state === 'cancelled' ? 'This QR was cancelled. Create a new QR when you’re ready to pair.'
         : state === 'superseded' ? 'This QR was replaced by a newer one. Scan the current QR or create a new one.'
         : pairingErrorText('invalid_session');
@@ -1628,7 +1695,14 @@ async function retirePairingBeforeRouteMutation() {
   feedback('pair-msg', 'Cancelling the active QR before changing its push server…');
   feedback('remote-msg', 'Cancelling the active QR before changing the push server…');
   try {
-    await invoke('pairing_cancel', { sessionId: session.session_id });
+    const result = await invoke('pairing_cancel', { sessionId: session.session_id });
+    if (result?.state === 'consumed') {
+      // A phone paired against the current route just before the cancel: keep that route.
+      if (pairingSession === session) showPaired(result.enrollment);
+      pairingBoundRouteFingerprint = null;
+      feedback('remote-msg', 'A device paired with the active QR just before the push server change, so Pack did not send the change. Check Authorized devices, then change the push server again if needed.', 'bad');
+      return false;
+    }
     if (pairingSession === session) retirePairing();
     pairingBoundRouteFingerprint = null;
     feedback('pair-msg', 'The active QR was cancelled before the push server change. Create a new QR after the route is ready.');
@@ -1667,9 +1741,13 @@ $('pair-cancel').addEventListener('click', async () => {
   pairingBusy = true;
   updatePairingControls();
   try {
-    await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
-    retirePairing();
-    feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
+    const result = await invoke('pairing_cancel', { sessionId: pairingSession.session_id });
+    // Signal may have delivered the request just before the cancel: report what really happened.
+    if (result?.state === 'consumed') showPaired(result.enrollment);
+    else {
+      retirePairing();
+      feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
+    }
   } catch (error) {
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Authorized devices before pairing again.'), 'bad');
   }
@@ -1727,6 +1805,19 @@ function tick() {
   }
 }
 window.addEventListener('hashchange', tick);
+// Closing or leaving the web page cancels its QR, which also stops the Signal listener.
+// The desktop window does the same from Rust when it exits.
+window.addEventListener('pagehide', () => {
+  if (desktopTransport || !webToken) return;
+  const cancel = body => fetch('/api/pairing_cancel', {
+    method: 'POST', keepalive: true, cache: 'no-store',
+    headers: { 'Authorization': `Bearer ${webToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  }).catch(() => {});
+  if (pairingSession) cancel({ sessionId: pairingSession.session_id });
+  // A QR still being created is cancelled by its request ID; Pack leaves newer QRs alone.
+  if (pairingCreating) cancel({ requestId: pairingCreating });
+});
 showView(false);
 tick();
 setInterval(tick, 2000);

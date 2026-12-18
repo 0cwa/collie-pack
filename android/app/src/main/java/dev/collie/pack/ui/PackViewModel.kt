@@ -18,11 +18,15 @@ import dev.collie.pack.proto.ProviderCredentials
 import dev.collie.pack.proto.Route
 import dev.collie.pack.proto.RouteCheckResult
 import dev.collie.pack.proto.RouteValidator
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 enum class RouteOption(val label: String, val subtitle: String, val tlsNotice: String) {
     PUBLIC_NTFY(
@@ -111,6 +115,8 @@ data class PackUiState(
     // Devices & Pairing tab
     val activePairing: PairingOfferSession? = null,
     val pairingSessionStatus: PairingSessionStatus? = null,
+    /** A rejected request or Signal loss for the shown QR; stays until the QR goes away. */
+    val pairingNotice: String? = null,
     val pairingBusy: Boolean = false,
     val sealedRequestInput: String = "",
     val revokingReceiverId: String? = null,
@@ -137,6 +143,12 @@ class PackViewModel(
 
     private val _uiState = MutableStateFlow(initialState())
     val uiState: StateFlow<PackUiState> = _uiState.asStateFlow()
+
+    /** Polls spent waiting for Pack to record a Signal-delivered enrollment. */
+    private var pairingFinishWaits = 0
+
+    /** The request ID of a pairing create whose QR has not arrived yet. */
+    private var pairingCreating: String? = null
 
     private fun initialState(): PackUiState {
         val prefs = hostController.loadPrefs()
@@ -189,6 +201,7 @@ class PackViewModel(
                 status = null,
                 activePairing = null,
                 pairingSessionStatus = null,
+                pairingNotice = null,
                 errorMessage = null,
                 infoMessage = "Stopping Collie Pack host service…",
             )
@@ -243,24 +256,58 @@ class PackViewModel(
         if (activeSession != null) {
             val pairingReply = api.send(PackRequest.PairingStatus(activeSession.sessionId)).getOrNull()
             if (pairingReply != null && pairingReply.ok && pairingReply.detail != null) {
-                val ps = PairingSessionStatus.fromDetail(activeSession.sessionId, pairingReply.detail)
-                _uiState.update { state ->
-                    if (ps.consumed) {
-                        state.copy(
-                            activePairing = null,
-                            pairingSessionStatus = ps,
-                            infoMessage = "Device pairing completed.",
-                        )
-                    } else if (ps.expired || ps.cancelled) {
-                        state.copy(
-                            activePairing = null,
-                            pairingSessionStatus = ps,
-                        )
-                    } else {
-                        state.copy(pairingSessionStatus = ps)
-                    }
-                }
+                applyPairingStatus(PairingSessionStatus.fromDetail(activeSession.sessionId, pairingReply.detail))
             }
+        }
+    }
+
+    /** Draw each new Signal QR, report rejections and Signal loss once, and retire a finished QR. */
+    private fun applyPairingStatus(ps: PairingSessionStatus) {
+        val state = _uiState.value
+        var session = state.activePairing
+        // A cancel, paste or new QR in progress owns the outcome.
+        if (session == null || session.sessionId != ps.sessionId || state.pairingBusy) return
+        var notice = state.pairingNotice
+        val signal = ps.signal
+        val active = ps.state == "active" || ps.state == "pending"
+        if (signal != null) {
+            if (signal.offerSeq > session.offerSeq && signal.payloadJson != null) {
+                session = session.copy(payloadJson = signal.payloadJson, offerSeq = signal.offerSeq)
+            }
+            if (signal.rejectedSeq > session.rejectedSeq) {
+                session = session.copy(rejectedSeq = signal.rejectedSeq)
+                notice = PairingMessages.rejected(signal.rejected)
+            }
+            if (signal.error != null && session.signalError == null) {
+                session = session.copy(signalError = signal.error)
+                if (active && signal.error != "cancelled") notice = PairingMessages.SIGNAL_STOPPED
+            }
+        }
+        // Give Pack a moment to record a Signal-delivered enrollment before showing the result.
+        val awaitingEnrollment =
+            ps.consumed && signal != null && !signal.finished && pairingFinishWaits++ < 5
+        if (active || awaitingEnrollment) {
+            _uiState.update {
+                it.copy(activePairing = session, pairingSessionStatus = ps, pairingNotice = notice)
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                activePairing = null,
+                pairingSessionStatus = ps,
+                pairingNotice = null,
+                infoMessage = if (ps.consumed) {
+                    PairingMessages.paired(session.intent, ps.enrollment)
+                } else {
+                    it.infoMessage
+                },
+                errorMessage = if (ps.consumed) {
+                    it.errorMessage
+                } else {
+                    PairingMessages.ended(ps.state, signal?.error)
+                },
+            )
         }
     }
 
@@ -576,14 +623,18 @@ class PackViewModel(
             val hostLabel = _uiState.value.status?.pairingHostLabel
                 ?.takeIf { it.isNotBlank() }
                 ?: hostController.defaultHostLabel()
+            // If the screen goes away before the QR arrives, onCleared cancels the create by this ID.
+            val requestId = UUID.randomUUID().toString()
+            pairingCreating = requestId
             val result = api.send(
                 PackRequest.PairingCreate(
                     hostLabel = hostLabel,
                     ttlSeconds = 300,
                     intent = intent,
                     accountId = accountId,
+                    requestId = requestId,
                 ),
-                timeoutMs = PackSupervisorApi.LONG_TIMEOUT_MS,
+                timeoutMs = PackSupervisorApi.PAIRING_CREATE_TIMEOUT_MS,
             )
             result.fold(
                 onSuccess = { reply ->
@@ -596,11 +647,14 @@ class PackViewModel(
                             }
                             return@launch
                         }
+                        pairingFinishWaits = 0
+                        if (pairingCreating == requestId) pairingCreating = null
                         _uiState.update {
                             it.copy(
                                 pairingBusy = false,
                                 activePairing = session,
                                 pairingSessionStatus = null,
+                                pairingNotice = null,
                                 sealedRequestInput = "",
                                 infoMessage = "Pairing session started.",
                             )
@@ -609,7 +663,9 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 pairingBusy = false,
-                                errorMessage = reply.error ?: "Could not start pairing session.",
+                                errorMessage = PairingMessages.errorText(reply.error)
+                                    ?: reply.error
+                                    ?: "Could not start pairing session.",
                             )
                         }
                     }
@@ -626,20 +682,64 @@ class PackViewModel(
         }
     }
 
+    /** The QR is a bearer credential: cancel it and its Signal listener when the screen goes away. */
+    override fun onCleared() {
+        cancelPairingOnClose()
+    }
+
+    /** Cancel the shown QR, and a create whose QR has not arrived yet, without viewModelScope. */
+    internal fun cancelPairingOnClose(): Job? {
+        val session = _uiState.value.activePairing
+        val creating = pairingCreating
+        if (session == null && creating == null) return null
+        // Locals only: the detached job must not keep this cleared ViewModel alive.
+        val client = api
+        val sessionId = session?.sessionId
+        // viewModelScope is already cancelled; this one ends when the bounded requests do.
+        return CoroutineScope(Dispatchers.IO).launch {
+            // Pack stops that create or cancels what it made; a newer QR from another client stays.
+            // First, because a session cancel waits behind a create that is still waiting for Signal.
+            if (creating != null) {
+                client.send(PackRequest.PairingCancelCreate(creating), PackSupervisorApi.LONG_TIMEOUT_MS)
+            }
+            if (sessionId != null) {
+                client.send(PackRequest.PairingCancel(sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
+            }
+        }
+    }
+
     fun cancelPairing() {
         val session = _uiState.value.activePairing ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(pairingBusy = true, errorMessage = null) }
-            val result = api.send(PackRequest.PairingCancel(session.sessionId))
+            // The supervisor may wait up to 5 s for a Signal import that beat the cancel.
+            val result = api.send(
+                PackRequest.PairingCancel(session.sessionId),
+                timeoutMs = PackSupervisorApi.LONG_TIMEOUT_MS,
+            )
             result.fold(
                 onSuccess = { reply ->
+                    // Signal may have delivered the request just before the cancel: report what happened.
+                    val paired = reply.detail
+                        ?.takeIf { reply.ok }
+                        ?.let { PairingSessionStatus.fromDetail(session.sessionId, it) }
+                        ?.takeIf { it.consumed }
                     _uiState.update {
                         it.copy(
                             pairingBusy = false,
                             activePairing = null,
-                            pairingSessionStatus = null,
-                            infoMessage = if (reply.ok) "Pairing session cancelled." else null,
-                            errorMessage = if (reply.ok) null else reply.error,
+                            pairingSessionStatus = paired,
+                            pairingNotice = null,
+                            infoMessage = when {
+                                paired != null -> PairingMessages.paired(session.intent, paired.enrollment)
+                                reply.ok -> "Pairing cancelled. This QR can no longer be used."
+                                else -> null
+                            },
+                            errorMessage = if (reply.ok) {
+                                null
+                            } else {
+                                PairingMessages.errorText(reply.error) ?: reply.error
+                            },
                         )
                     }
                 },
@@ -648,6 +748,7 @@ class PackViewModel(
                         it.copy(
                             pairingBusy = false,
                             activePairing = null,
+                            pairingNotice = null,
                             errorMessage = e.message ?: "Could not cancel pairing session.",
                         )
                     }
@@ -680,6 +781,7 @@ class PackViewModel(
                                 pairingBusy = false,
                                 activePairing = null,
                                 pairingSessionStatus = null,
+                                pairingNotice = null,
                                 sealedRequestInput = "",
                                 status = reply.status ?: it.status,
                                 infoMessage = "Sealed pairing request accepted.",
@@ -689,7 +791,9 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 pairingBusy = false,
-                                errorMessage = reply.error ?: "Pairing submission rejected.",
+                                errorMessage = PairingMessages.errorText(reply.error)
+                                    ?: reply.error
+                                    ?: "Pairing submission rejected.",
                             )
                         }
                     }

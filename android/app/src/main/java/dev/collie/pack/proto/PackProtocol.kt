@@ -143,9 +143,13 @@ sealed class PackRequest {
         val accountId: String? = null,
         val listen: String? = null,
         val submitUrl: String? = null,
+        /** A random ID that lets the client cancel this create before it knows the session. */
+        val requestId: String? = null,
     ) : PackRequest()
     data class PairingStatus(val sessionId: String) : PackRequest()
     data class PairingCancel(val sessionId: String) : PackRequest()
+    /** Cancel whatever the create with this request ID started, even before its QR arrived. */
+    data class PairingCancelCreate(val requestId: String) : PackRequest()
     data class PairingSubmit(val requestBase64: String) : PackRequest()
     data class EnrollmentRevoke(
         val accountId: String?,
@@ -185,6 +189,7 @@ sealed class PackRequest {
                 .apply {
                     if (listen != null) put("listen", listen)
                     if (submitUrl != null) put("submit_url", submitUrl)
+                    if (requestId != null) put("request_id", requestId)
                 }
             is PairingStatus -> JSONObject()
                 .put("cmd", "pairing_status")
@@ -192,6 +197,9 @@ sealed class PackRequest {
             is PairingCancel -> JSONObject()
                 .put("cmd", "pairing_cancel")
                 .put("session_id", sessionId)
+            is PairingCancelCreate -> JSONObject()
+                .put("cmd", "pairing_cancel_create")
+                .put("request_id", requestId)
             is PairingSubmit -> JSONObject()
                 .put("cmd", "pairing_submit")
                 .put("request_base64", requestBase64)
@@ -369,6 +377,30 @@ data class RouteCheckResult(
     }
 }
 
+/**
+ * What the supervisor's Signal listener last reported for the shown QR. [payloadJson] is a
+ * short-lived bearer credential: never log it.
+ */
+data class PairingSignal(
+    val offerSeq: Long,
+    val payloadJson: String?,
+    val rejected: String?,
+    val rejectedSeq: Long,
+    val error: String?,
+    val finished: Boolean,
+) {
+    companion object {
+        fun fromJson(obj: JSONObject): PairingSignal = PairingSignal(
+            offerSeq = obj.optLong("offer_seq", 0L),
+            payloadJson = obj.optNullableString("payload_json"),
+            rejected = obj.optNullableString("rejected"),
+            rejectedSeq = obj.optLong("rejected_seq", 0L),
+            error = obj.optNullableString("error"),
+            finished = obj.optBoolean("finished", false),
+        )
+    }
+}
+
 data class PairingOfferSession(
     val sessionId: String,
     val expiresAtEpochSeconds: Long,
@@ -376,6 +408,12 @@ data class PairingOfferSession(
     val payloadJson: String,
     val bridgeDeviceId: Int?,
     val intent: PairingIntent,
+    val transport: String? = null,
+    /** Why Signal can't deliver the request, if it can't. */
+    val signalError: String? = null,
+    /** The newest Signal offer and rejection already shown. */
+    val offerSeq: Long = 0,
+    val rejectedSeq: Long = 0,
 ) {
     companion object {
         fun fromDetail(detail: JSONObject, intent: PairingIntent): PairingOfferSession {
@@ -394,6 +432,10 @@ data class PairingOfferSession(
                 payloadJson = payloadJson,
                 bridgeDeviceId = bridgeDeviceId,
                 intent = intent,
+                transport = detail.optNullableString("transport"),
+                signalError = detail.optNullableString("signal_error"),
+                offerSeq = detail.optJSONObject("signal")?.optLong("offer_seq", 0L) ?: 0L,
+                rejectedSeq = detail.optJSONObject("signal")?.optLong("rejected_seq", 0L) ?: 0L,
             )
         }
     }
@@ -406,6 +448,7 @@ data class PairingSessionStatus(
     val expired: Boolean,
     val cancelled: Boolean,
     val enrollment: EnrolledDevice?,
+    val signal: PairingSignal? = null,
 ) {
     companion object {
         fun fromDetail(sessionId: String, detail: JSONObject): PairingSessionStatus {
@@ -418,6 +461,7 @@ data class PairingSessionStatus(
                 expired = state == "expired" || detail.optBoolean("expired", false),
                 cancelled = state == "cancelled" || state == "canceled" || detail.optBoolean("cancelled", false),
                 enrollment = enrollment,
+                signal = detail.optJSONObject("signal")?.let(PairingSignal::fromJson),
             )
         }
     }

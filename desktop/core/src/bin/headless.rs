@@ -56,7 +56,8 @@ Usage:\n\
 
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
-        eprintln!("collie-pack-headless: {error}");
+        // Not eprintln!, which panics once the terminal has hung up.
+        let _ = writeln!(std::io::stderr(), "collie-pack-headless: {error}");
         std::process::exit(1);
     }
 }
@@ -112,7 +113,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
             let link: PhoneLink = reply_detail(reply)?;
             println!("{}", link.link);
-            terminal_qr(&link.link)?;
+            println!("{}", qr_text(&link.link)?);
             Ok(())
         }
         "enroll" => {
@@ -167,6 +168,105 @@ fn daemon_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         Err(supervisor::Error::AlreadyRunning) => Err("the supervisor is already running".into()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// Creating a Signal offer waits up to 20 seconds for Signal before falling back to Paste.
+const PAIRING_CREATE_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// What `pair start` has already shown from the Signal listener.
+#[derive(Default)]
+struct SignalSeen {
+    offer_seq: u64,
+    rejected_seq: u64,
+    error: bool,
+}
+
+impl SignalSeen {
+    fn from(signal: &Value) -> Self {
+        Self {
+            offer_seq: signal["offer_seq"].as_u64().unwrap_or_default(),
+            rejected_seq: signal["rejected_seq"].as_u64().unwrap_or_default(),
+            error: signal["error"].is_string(),
+        }
+    }
+
+    /// The new QR text when the listener printed another offer.
+    fn update(&mut self, signal: &Value) -> Option<String> {
+        let seq = signal["offer_seq"].as_u64()?;
+        let qr = signal["payload_json"].as_str()?;
+        (seq > self.offer_seq).then(|| {
+            self.offer_seq = seq;
+            qr.to_owned()
+        })
+    }
+
+    fn rejected(&mut self, signal: &Value) -> Option<String> {
+        let seq = signal["rejected_seq"].as_u64()?;
+        let code = signal["rejected"].as_str()?;
+        (seq > self.rejected_seq).then(|| {
+            self.rejected_seq = seq;
+            code.to_owned()
+        })
+    }
+
+    fn error(&mut self, signal: &Value) -> Option<String> {
+        let code = signal["error"].as_str()?;
+        (!self.error && code != "cancelled").then(|| {
+            self.error = true;
+            code.to_owned()
+        })
+    }
+}
+
+/// Write a `pair start` line without panicking on a hung-up terminal.
+/// With `interrupt`, a failed write counts as Ctrl-C: nobody can follow this pairing any more.
+fn pair_line(mut out: impl Write, interrupt: bool, line: std::fmt::Arguments) {
+    if writeln!(out, "{line}").is_err() && interrupt {
+        PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Ignores write errors: the terminal may already be gone (SIGHUP), and the outcome still stands.
+fn report_paired(device: &Value) {
+    if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) = device["mode"].as_str() {
+        let origin = device["endpoint_origin"]
+            .as_str()
+            .unwrap_or("origin unverified");
+        let _ = writeln!(
+            std::io::stderr(),
+            "Phone paired! Verified {mode} enrollment · {origin}."
+        );
+    } else {
+        let _ = writeln!(
+            std::io::stderr(),
+            "Phone paired! Device status could not yet be verified."
+        );
+    }
+}
+
+/// Cancel after Ctrl-C and report what happened: Signal may have delivered the request first.
+fn cancel_interrupted_pairing(dirs: &Dirs, session_id: &str) -> Result<(), String> {
+    report_interrupted_pairing(
+        dirs,
+        Request::PairingCancel {
+            session_id: session_id.to_owned(),
+        },
+    )
+}
+
+/// Send `cancel` (a session or a create cancel) and report whether Signal paired the phone first.
+fn report_interrupted_pairing(dirs: &Dirs, cancel: Request) -> Result<(), String> {
+    let reply = client::request(dirs, &cancel, Duration::from_secs(20))
+    .and_then(reply_detail::<Value>)
+    .map_err(|e| {
+        format!("Pack could not confirm the pairing was cancelled ({e}). The QR may work until it expires.")
+    })?;
+    if reply["state"] == "consumed" {
+        report_paired(&reply["enrollment"]);
+    } else {
+        let _ = writeln!(std::io::stderr(), "Pairing cancelled.");
+    }
+    Ok(())
 }
 
 fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
@@ -233,29 +333,53 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 return Err("--ttl must be between 1 and 600 seconds".into());
             }
             PAIRING_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
-            unsafe {
-                libc::signal(
-                    libc::SIGINT,
-                    pairing_interrupt as *const () as libc::sighandler_t,
-                );
+            // Closing the terminal cancels the QR like Ctrl-C does.
+            for signal in [libc::SIGINT, libc::SIGHUP] {
+                unsafe {
+                    libc::signal(signal, pairing_interrupt as *const () as libc::sighandler_t);
+                }
             }
             ensure_supervisor(dirs)?;
             if PAIRING_INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
-                eprintln!("Pairing cancelled.");
+                let _ = writeln!(std::io::stderr(), "Pairing cancelled.");
                 return Ok(());
             }
-            let reply = client::request(
-                dirs,
-                &Request::PairingCreate {
-                    host_label: host,
-                    ttl_seconds: ttl,
-                    intent,
-                    account_id,
-                    listen,
-                    submit_url,
-                },
-                Duration::from_secs(15),
-            )?;
+            // Pack may wait for Signal's first offer: run the create on a worker so Ctrl-C can cancel it by ID.
+            let request_id = make_token()?;
+            let create = Request::PairingCreate {
+                host_label: host,
+                ttl_seconds: ttl,
+                intent,
+                account_id,
+                listen,
+                submit_url,
+                request_id: Some(request_id.clone()),
+            };
+            let (created, reply) = mpsc::channel();
+            let worker_dirs = dirs.clone();
+            thread::spawn(move || {
+                let _ = created.send(client::request(
+                    &worker_dirs,
+                    &create,
+                    PAIRING_CREATE_TIMEOUT,
+                ));
+            });
+            let reply = loop {
+                match reply.recv_timeout(Duration::from_millis(100)) {
+                    Ok(reply) => break reply?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return report_interrupted_pairing(
+                                dirs,
+                                Request::PairingCancelCreate { request_id },
+                            );
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err("pairing create stopped without a reply".into())
+                    }
+                }
+            };
             let detail: Value = reply_detail(reply)?;
             let offer = detail
                 .get("payload_json")
@@ -270,33 +394,43 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             let expires_at = offer_value["expires_at"]
                 .as_i64()
                 .ok_or("pairing expiry missing")?;
+            // Ctrl-C while Pack was still creating the QR: cancel it before it is ever shown.
+            if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                return cancel_interrupted_pairing(dirs, &session_id);
+            }
             if as_json {
-                println!("{offer}");
+                pair_line(std::io::stdout(), true, format_args!("{offer}"));
             } else {
-                terminal_qr(offer)?;
-                println!("Offer JSON: {offer}");
-                let o = detail.get("offer").ok_or("pairing offer missing")?;
-                println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
-                println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
+                let qr = qr_text(offer)?;
+                pair_line(std::io::stdout(), true, format_args!("{qr}"));
+                pair_line(
+                    std::io::stdout(),
+                    true,
+                    format_args!(
+                        "Offer JSON: {offer}\nSession: {session_id}\nExpires: {expires_at}"
+                    ),
+                );
             }
-            if serde_json::from_str::<Value>(offer)
-                .is_ok_and(|payload| payload["submit_url"].is_string())
+            // Stderr carries only notes with --json, so losing it must not cancel a script's pairing.
+            let note = |line: std::fmt::Arguments| pair_line(std::io::stderr(), !as_json, line);
+            if let Some(code) = detail["signal_error"].as_str() {
+                note(format_args!("Signal delivery is unavailable ({code})."));
+            }
+            if detail["transport"] == "signal"
+                || serde_json::from_str::<Value>(offer)
+                    .is_ok_and(|payload| payload["submit_url"].is_string())
             {
-                eprintln!("Waiting for phone to scan and approve…");
+                note(format_args!("Waiting for phone to scan and approve… If Collie IM cannot send it, use pair submit with its shared request."));
             } else {
-                eprintln!("Scan the offer and use pair submit to import the sealed request.");
+                note(format_args!(
+                    "Scan the offer and use pair submit to import the sealed request."
+                ));
             }
+            let mut signal_seen = SignalSeen::from(&detail["signal"]);
+            let mut unfinished_polls = 0;
             loop {
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client::request(
-                        dirs,
-                        &Request::PairingCancel {
-                            session_id: session_id.clone(),
-                        },
-                        Duration::from_secs(10),
-                    );
-                    eprintln!("Pairing cancelled.");
-                    return Ok(());
+                    return cancel_interrupted_pairing(dirs, &session_id);
                 }
                 let reply = client::request(
                     dirs,
@@ -306,43 +440,62 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                     Duration::from_secs(10),
                 );
                 if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
-                    let _ = client::request(
-                        dirs,
-                        &Request::PairingCancel {
-                            session_id: session_id.clone(),
-                        },
-                        Duration::from_secs(10),
-                    );
-                    eprintln!("Pairing cancelled.");
-                    return Ok(());
+                    return cancel_interrupted_pairing(dirs, &session_id);
                 }
                 let reply = reply?;
                 let status: Value = reply_detail(reply)?;
                 let state = status["state"].as_str().unwrap_or("unknown").to_owned();
+                let signal = &status["signal"];
+                if let Some(qr) = signal_seen.update(signal) {
+                    if as_json {
+                        pair_line(std::io::stdout(), true, format_args!("{qr}"));
+                    } else {
+                        note(format_args!(
+                            "{}",
+                            if signal["error"].is_string() {
+                                "Signal delivery stopped. This QR works with pair submit and the request shared from Collie IM:"
+                            } else {
+                                "Signal moved this QR to a new address. Scan the new code:"
+                            }
+                        ));
+                        let code = qr_text(&qr)?;
+                        pair_line(std::io::stdout(), true, format_args!("{code}"));
+                        pair_line(std::io::stdout(), true, format_args!("Offer JSON: {qr}"));
+                    }
+                }
+                if let Some(code) = signal_seen.rejected(signal) {
+                    note(format_args!("CollieSocket rejected a pairing request from Signal ({code}). The QR stays active."));
+                }
+                if let Some(code) = (state == "active")
+                    .then(|| signal_seen.error(signal))
+                    .flatten()
+                {
+                    note(format_args!("Signal delivery stopped ({code}). Use pair submit with the request shared from Collie IM."));
+                }
+                // Wait briefly for Pack to record a Signal-delivered enrollment before reporting it.
+                if state == "consumed"
+                    && signal.is_object()
+                    && signal["finished"] != true
+                    && unfinished_polls < 10
+                {
+                    unfinished_polls += 1;
+                    thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
                 match state.as_str() {
                     "consumed" => {
-                        let device = &status["enrollment"];
-                        if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) =
-                            device["mode"].as_str()
-                        {
-                            let origin = device["endpoint_origin"]
-                                .as_str()
-                                .unwrap_or("origin unverified");
-                            eprintln!("Phone paired! Verified {mode} enrollment · {origin}.");
-                        } else {
-                            eprintln!("Phone paired! Device status could not yet be verified.");
-                        }
+                        report_paired(&status["enrollment"]);
                         return Ok(());
                     }
                     "active" if pairing::unix_now() < expires_at => {
                         thread::sleep(Duration::from_millis(500))
                     }
                     "active" | "expired" => {
-                        eprintln!("Pairing offer expired.");
+                        note(format_args!("Pairing offer expired."));
                         return Ok(());
                     }
                     other => {
-                        eprintln!("Pairing session {other}.");
+                        note(format_args!("Pairing session {other}."));
                         return Ok(());
                     }
                 }
@@ -684,24 +837,26 @@ fn reply_detail<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, Strin
         .map_err(|e| e.to_string())
 }
 
-fn terminal_qr(text: &str) -> Result<(), String> {
+/// The QR code as terminal rows, without a final newline.
+fn qr_text(text: &str) -> Result<String, String> {
     let qr = QrCode::encode_text(text, QrCodeEcc::Medium)
         .map_err(|e| format!("QR encoding failed: {e:?}"))?;
     let quiet = 2;
-    for y in -quiet..qr.size() + quiet {
-        for x in -quiet..qr.size() + quiet {
-            print!(
-                "{}",
-                if x >= 0 && y >= 0 && x < qr.size() && y < qr.size() && qr.get_module(x, y) {
-                    "██"
-                } else {
-                    "  "
-                }
-            );
-        }
-        println!();
-    }
-    Ok(())
+    let rows: Vec<String> = (-quiet..qr.size() + quiet)
+        .map(|y| {
+            (-quiet..qr.size() + quiet)
+                .map(|x| {
+                    // get_module is false outside the code, which draws the quiet zone.
+                    if qr.get_module(x, y) {
+                        "██"
+                    } else {
+                        "  "
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Ok(rows.join("\n"))
 }
 
 fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
@@ -1177,6 +1332,7 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                 ttl_seconds: Option<u16>,
                 intent: Option<PairingIntent>,
                 account_id: Option<String>,
+                request_id: Option<String>,
             }
             let create: Create = serde_json::from_value(value).map_err(|e| e.to_string())?;
             let ttl_seconds = create.ttl_seconds.unwrap_or(300);
@@ -1192,8 +1348,9 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
                     account_id: create.account_id,
                     listen: None,
                     submit_url: None,
+                    request_id: create.request_id,
                 },
-                Duration::from_secs(15),
+                PAIRING_CREATE_TIMEOUT,
             )?;
             reply_detail(reply)
         }
@@ -1227,16 +1384,20 @@ fn api_request(req: &HttpRequest, dirs: &Dirs) -> (u16, &'static str, Vec<u8>) {
             )?)
         }
         ("POST", "/api/pairing_cancel") => {
-            let session_id = value
-                .get("sessionId")
-                .and_then(Value::as_str)
-                .ok_or("sessionId is required")?
-                .to_owned();
-            reply_detail(client::request(
-                dirs,
-                &Request::PairingCancel { session_id },
-                Duration::from_secs(10),
-            )?)
+            // A page that closes while its create is still running only knows the create's request ID.
+            let request = match (
+                value.get("sessionId").and_then(Value::as_str),
+                value.get("requestId").and_then(Value::as_str),
+            ) {
+                (Some(session_id), None) => Request::PairingCancel {
+                    session_id: session_id.to_owned(),
+                },
+                (None, Some(request_id)) => Request::PairingCancelCreate {
+                    request_id: request_id.to_owned(),
+                },
+                _ => return Err("sessionId or requestId is required".into()),
+            };
+            reply_detail(client::request(dirs, &request, Duration::from_secs(10))?)
         }
         ("POST", "/api/pairing_submit") => {
             let encoded = value
@@ -1317,7 +1478,10 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         net::{IpAddr, Ipv4Addr},
-        os::unix::net::{UnixListener, UnixStream},
+        os::{
+            fd::AsRawFd,
+            unix::net::{UnixListener, UnixStream},
+        },
         path::PathBuf,
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -1372,6 +1536,9 @@ mod tests {
             ..Reply::default()
         }
     }
+
+    /// Tests that run `pair start` share the process-wide Ctrl-C flag, so they take turns.
+    static PAIR_START: Mutex<()> = Mutex::new(());
 
     fn dirs_for_test(root: &Path) -> Dirs {
         let dirs = Dirs::new(root.join("data"), root.join("runtime"));
@@ -1502,6 +1669,7 @@ mod tests {
 
     #[test]
     fn pair_cli_start_status_submit_and_cancel_use_the_supervisor() {
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(d.path());
         let request_file = d.path().join("sealed-request.json");
@@ -1617,6 +1785,180 @@ mod tests {
         assert!(matches!(requests[4], Request::PairingStatus { .. }));
         assert!(matches!(requests[5], Request::PairingSubmit { .. }));
         assert!(matches!(requests[6], Request::PairingCancel { .. }));
+    }
+
+    #[test]
+    fn pair_start_ctrl_c_cancels_a_create_still_waiting_for_signal() {
+        // The command runs in a child test process whose stderr has no reader, as after a
+        // closed terminal: reporting the outcome must not panic.
+        const CHILD: &str = "COLLIE_TEST_CLOSED_STDERR";
+        if std::env::var_os(CHILD).is_none() {
+            let (stderr, peer) = UnixStream::pair().unwrap();
+            drop(peer);
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::pair_start_ctrl_c_cancels_a_create_still_waiting_for_signal",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(stderr)))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
+        // "consumed": Signal paired the phone before the cancel arrived.
+        for state in ["not_active", "consumed"] {
+            let d = tempfile::tempdir().unwrap();
+            let dirs = dirs_for_test(d.path());
+            let listener = UnixListener::bind(dirs.socket()).unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::Status));
+                send(&mut stream, ok_status());
+                // Hold the create open, as Pack does while it waits for Signal's first offer.
+                let (_create, request) = receive(&listener);
+                let Request::PairingCreate {
+                    request_id: Some(created),
+                    ..
+                } = request
+                else {
+                    panic!("expected a pairing create with a request ID, got {request:?}");
+                };
+                PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
+                let (mut stream, request) = receive(&listener);
+                match request {
+                    Request::PairingCancelCreate { request_id } => assert_eq!(request_id, created),
+                    other => panic!("expected a create cancel, got {other:?}"),
+                }
+                send(
+                    &mut stream,
+                    Reply {
+                        ok: true,
+                        detail: Some(json!({"request_id": created, "state": state})),
+                        ..Reply::default()
+                    },
+                );
+            });
+            let started = Instant::now();
+            run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            server.join().unwrap();
+        }
+    }
+
+    /// Stdout and stderr with no reader, as after a closed terminal, until dropped.
+    struct HungUp([libc::c_int; 2]);
+
+    impl HungUp {
+        fn new() -> Self {
+            let (broken, peer) = UnixStream::pair().unwrap();
+            drop(peer);
+            let saved = [1, 2].map(|fd| {
+                let saved = unsafe { libc::dup(fd) };
+                assert!(saved >= 0);
+                assert_eq!(unsafe { libc::dup2(broken.as_raw_fd(), fd) }, fd);
+                saved
+            });
+            Self(saved)
+        }
+    }
+
+    impl Drop for HungUp {
+        fn drop(&mut self) {
+            for (saved, fd) in self.0.into_iter().zip([1, 2]) {
+                unsafe {
+                    libc::dup2(saved, fd);
+                    libc::close(saved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pair_start_cancels_the_session_when_the_terminal_stops_taking_output() {
+        // A child test process, so that swapping its stdout and stderr touches no other test.
+        // --nocapture makes print! and eprintln! reach them, and panic if the code still uses them.
+        const CHILD: &str = "COLLIE_TEST_HUNG_UP_TERMINAL";
+        if std::env::var_os(CHILD).is_none() {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::pair_start_cancels_the_session_when_the_terminal_stops_taking_output",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            let stderr = String::from_utf8_lossy(&child.stderr);
+            assert!(child.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+            return;
+        }
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
+        // The terminal hangs up, or the --json reader goes away, before the first QR or before a
+        // replacement QR in the wait loop.
+        for (during_wait, flag) in [
+            (false, None),
+            (true, None),
+            (false, Some("--json")),
+            (true, Some("--json")),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let dirs = dirs_for_test(d.path());
+            let listener = UnixListener::bind(dirs.socket()).unwrap();
+            let (hang_up, hung_up) = mpsc::channel();
+            if !during_wait {
+                hang_up.send(HungUp::new()).unwrap();
+            }
+            let server = thread::spawn(move || {
+                let reply = |stream: &mut UnixStream, detail: Value| {
+                    send(
+                        stream,
+                        Reply {
+                            ok: true,
+                            detail: Some(detail),
+                            ..Reply::default()
+                        },
+                    )
+                };
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::Status));
+                send(&mut stream, ok_status());
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::PairingCreate { .. }));
+                reply(
+                    &mut stream,
+                    json!({"payload_json":"{}","offer":{"session_id":"s-1","expires_at":pairing::unix_now()+50}}),
+                );
+                if during_wait {
+                    let (mut stream, request) = receive(&listener);
+                    assert!(matches!(request, Request::PairingStatus { .. }));
+                    hang_up.send(HungUp::new()).unwrap();
+                    reply(
+                        &mut stream,
+                        json!({"state":"active","signal":{"offer_seq":1,"payload_json":"{}"}}),
+                    );
+                }
+                let (mut stream, request) = receive(&listener);
+                match request {
+                    Request::PairingCancel { session_id } => assert_eq!(session_id, "s-1"),
+                    other => panic!("expected a session cancel, got {other:?}"),
+                }
+                reply(&mut stream, json!({"state":"cancelled"}));
+            });
+            let args = ["pair", "start"].into_iter().chain(flag);
+            let result = run_with_dirs(args.map(str::to_owned).collect(), &dirs);
+            // Restores the real stdout and stderr, so that a failure below can be reported.
+            drop(hung_up.try_recv());
+            result.unwrap();
+            server.join().unwrap();
+        }
     }
 
     #[test]
@@ -1797,7 +2139,7 @@ mod tests {
     }
 
     #[test]
-    fn authenticated_pairing_routes_forward_all_four_commands_and_exact_submit_bytes() {
+    fn authenticated_pairing_routes_forward_every_command_and_exact_submit_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(dir.path());
         let listener = UnixListener::bind(dirs.socket()).unwrap();
@@ -1828,7 +2170,7 @@ mod tests {
         };
         assert_eq!(dispatch_http(&oversized, &dirs, "expected").0, 400);
         let server = thread::spawn(move || {
-            for expected in 0..5 {
+            for expected in 0..6 {
                 let (mut stream, request) = receive(&listener);
                 match (expected, request) {
                     (
@@ -1847,11 +2189,13 @@ mod tests {
                         Request::PairingCreate {
                             host_label,
                             ttl_seconds,
+                            request_id,
                             ..
                         },
                     ) => {
                         assert_eq!(host_label, "Default Pack");
                         assert_eq!(ttl_seconds, 300);
+                        assert_eq!(request_id.as_deref(), Some("create-1"));
                     }
                     (2, Request::PairingStatus { session_id }) => {
                         assert_eq!(session_id, "session-1")
@@ -1861,6 +2205,9 @@ mod tests {
                     }
                     (4, Request::PairingSubmit { request_base64 }) => {
                         assert_eq!(BASE64.decode(request_base64).unwrap(), exact)
+                    }
+                    (5, Request::PairingCancelCreate { request_id }) => {
+                        assert_eq!(request_id, "create-1")
                     }
                     other => panic!("unexpected API request: {other:?}"),
                 }
@@ -1884,10 +2231,14 @@ mod tests {
                 "/api/pairing_create",
                 json!({"hostLabel":"Test Pack","ttlSeconds":45}),
             ),
-            ("/api/pairing_create", json!({"hostLabel":"Default Pack"})),
+            (
+                "/api/pairing_create",
+                json!({"hostLabel":"Default Pack","requestId":"create-1"}),
+            ),
             ("/api/pairing_status", json!({"sessionId":"session-1"})),
             ("/api/pairing_cancel", json!({"sessionId":"session-1"})),
             ("/api/pairing_submit", json!({"requestBase64":encoded})),
+            ("/api/pairing_cancel", json!({"requestId":"create-1"})),
         ];
         for (path, body) in calls {
             let request = HttpRequest {

@@ -14,6 +14,8 @@ interface PackSupervisorApi {
     companion object {
         const val DEFAULT_TIMEOUT_MS = 5_000
         const val LONG_TIMEOUT_MS = 25_000
+        /** Pairing create can wait 20 s for Signal, then create an offline offer and cancel. */
+        const val PAIRING_CREATE_TIMEOUT_MS = 40_000
     }
 }
 

@@ -271,21 +271,19 @@ mod tests {
         let config = d.path().join("custom config.toml");
         fs::write(&config, format!("vapid_privkey = \"{PRIVATE}\"\n")).unwrap();
         let server = d.path().join("colliesocket");
-        fs::write(
+        crate::test_script(
             &server,
-            format!(
-                "#!/bin/sh\n[ \"$1\" = -c ] && [ -f \"$2\" ] && [ \"$3\" = vapid ] && [ \"$4\" = test ] && [ \"$5\" = https://phone-link.invalid ] || exit 2\nprintf 'vapid t=signature,k={PUBLIC}\\n'\n"
+            &format!(
+                "[ \"$1\" = -c ] && [ -f \"$2\" ] && [ \"$3\" = vapid ] && [ \"$4\" = test ] && [ \"$5\" = https://phone-link.invalid ] || exit 2\nprintf 'vapid t=signature,k={PUBLIC}\\n'"
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        );
         assert_eq!(
             configured_phone_link(&server, &config).unwrap().link,
             airgapped_link(PUBLIC),
             "no Pack-generated key file is needed for an existing server key"
         );
 
-        fs::write(&server, format!("#!/bin/sh\necho '{PRIVATE}'\nexit 1\n")).unwrap();
+        crate::test_script(&server, &format!("echo '{PRIVATE}'\nexit 1"));
         let error = configured_phone_link(&server, &config).unwrap_err();
         assert!(error.contains("configuration"));
         assert!(!error.contains(PRIVATE));
@@ -295,8 +293,7 @@ mod tests {
     fn a_stalled_key_query_times_out() {
         let d = tempfile::tempdir().unwrap();
         let server = d.path().join("colliesocket");
-        fs::write(&server, "#!/bin/sh\nexec sleep 30\n").unwrap();
-        fs::set_permissions(&server, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_script(&server, "exec sleep 30");
         let started = Instant::now();
         let error = configured_public_key(
             &server,
@@ -304,7 +301,7 @@ mod tests {
             Duration::from_millis(30),
         )
         .unwrap_err();
-        assert!(error.contains("in time"));
+        assert!(error.contains("in time"), "{error}");
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 

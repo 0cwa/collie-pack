@@ -230,13 +230,17 @@ fn report_paired(device: &Value) {
 
 /// Cancel after Ctrl-C and report what happened: Signal may have delivered the request first.
 fn cancel_interrupted_pairing(dirs: &Dirs, session_id: &str) -> Result<(), String> {
-    let reply = client::request(
+    report_interrupted_pairing(
         dirs,
-        &Request::PairingCancel {
+        Request::PairingCancel {
             session_id: session_id.to_owned(),
         },
-        Duration::from_secs(20),
     )
+}
+
+/// Send `cancel` (a session or a create cancel) and report whether Signal paired the phone first.
+fn report_interrupted_pairing(dirs: &Dirs, cancel: Request) -> Result<(), String> {
+    let reply = client::request(dirs, &cancel, Duration::from_secs(20))
     .and_then(reply_detail::<Value>)
     .map_err(|e| {
         format!("Pack could not confirm the pairing was cancelled ({e}). The QR may work until it expires.")
@@ -313,30 +317,53 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 return Err("--ttl must be between 1 and 600 seconds".into());
             }
             PAIRING_INTERRUPTED.store(false, std::sync::atomic::Ordering::SeqCst);
-            unsafe {
-                libc::signal(
-                    libc::SIGINT,
-                    pairing_interrupt as *const () as libc::sighandler_t,
-                );
+            // Closing the terminal cancels the QR like Ctrl-C does.
+            for signal in [libc::SIGINT, libc::SIGHUP] {
+                unsafe {
+                    libc::signal(signal, pairing_interrupt as *const () as libc::sighandler_t);
+                }
             }
             ensure_supervisor(dirs)?;
             if PAIRING_INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
                 eprintln!("Pairing cancelled.");
                 return Ok(());
             }
-            let reply = client::request(
-                dirs,
-                &Request::PairingCreate {
-                    host_label: host,
-                    ttl_seconds: ttl,
-                    intent,
-                    account_id,
-                    listen,
-                    submit_url,
-                    request_id: None,
-                },
-                PAIRING_CREATE_TIMEOUT,
-            )?;
+            // Pack may wait for Signal's first offer: run the create on a worker so Ctrl-C can cancel it by ID.
+            let request_id = make_token()?;
+            let create = Request::PairingCreate {
+                host_label: host,
+                ttl_seconds: ttl,
+                intent,
+                account_id,
+                listen,
+                submit_url,
+                request_id: Some(request_id.clone()),
+            };
+            let (created, reply) = mpsc::channel();
+            let worker_dirs = dirs.clone();
+            thread::spawn(move || {
+                let _ = created.send(client::request(
+                    &worker_dirs,
+                    &create,
+                    PAIRING_CREATE_TIMEOUT,
+                ));
+            });
+            let reply = loop {
+                match reply.recv_timeout(Duration::from_millis(100)) {
+                    Ok(reply) => break reply?,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if PAIRING_INTERRUPTED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                            return report_interrupted_pairing(
+                                dirs,
+                                Request::PairingCancelCreate { request_id },
+                            );
+                        }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
+                        return Err("pairing create stopped without a reply".into())
+                    }
+                }
+            };
             let detail: Value = reply_detail(reply)?;
             let offer = detail
                 .get("payload_json")
@@ -1477,6 +1504,9 @@ mod tests {
         }
     }
 
+    /// Tests that run `pair start` share the process-wide Ctrl-C flag, so they take turns.
+    static PAIR_START: Mutex<()> = Mutex::new(());
+
     fn dirs_for_test(root: &Path) -> Dirs {
         let dirs = Dirs::new(root.join("data"), root.join("runtime"));
         fs::create_dir_all(&dirs.runtime).unwrap();
@@ -1606,6 +1636,7 @@ mod tests {
 
     #[test]
     fn pair_cli_start_status_submit_and_cancel_use_the_supervisor() {
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
         let d = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(d.path());
         let request_file = d.path().join("sealed-request.json");
@@ -1721,6 +1752,46 @@ mod tests {
         assert!(matches!(requests[4], Request::PairingStatus { .. }));
         assert!(matches!(requests[5], Request::PairingSubmit { .. }));
         assert!(matches!(requests[6], Request::PairingCancel { .. }));
+    }
+
+    #[test]
+    fn pair_start_ctrl_c_cancels_a_create_still_waiting_for_signal() {
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, request) = receive(&listener);
+            assert!(matches!(request, Request::Status));
+            send(&mut stream, ok_status());
+            // Hold the create open, as Pack does while it waits for Signal's first offer.
+            let (_create, request) = receive(&listener);
+            let Request::PairingCreate {
+                request_id: Some(created),
+                ..
+            } = request
+            else {
+                panic!("expected a pairing create with a request ID, got {request:?}");
+            };
+            PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
+            let (mut stream, request) = receive(&listener);
+            match request {
+                Request::PairingCancelCreate { request_id } => assert_eq!(request_id, created),
+                other => panic!("expected a create cancel, got {other:?}"),
+            }
+            send(
+                &mut stream,
+                Reply {
+                    ok: true,
+                    detail: Some(json!({"request_id": created, "state": "not_active"})),
+                    ..Reply::default()
+                },
+            );
+        });
+        let started = Instant::now();
+        run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        server.join().unwrap();
     }
 
     #[test]

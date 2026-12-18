@@ -106,6 +106,9 @@ if (!desktopTransport) {
       result = await refreshHosting({ force: true, expectedEpoch: attemptEpoch });
       if (attemptId !== webAuthAttemptId) return;
     }
+    // A 401 bumps webAuthEpoch, so the check above comes back 'stale'. The token is gone now,
+    // so refreshing again renders the rejection without sending a request.
+    if (webAuthRejected) result = await refreshHosting({ force: true });
     webAuthVerifying = false;
     $('web-auth-submit').disabled = false;
     if (result === 'ok') {

@@ -358,9 +358,12 @@ try {
   // The slow reply keeps the retried check in flight: the earlier rejection must not still be showing.
   assert.deepEqual(await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='delayed-token'; document.querySelector('#web-auth-form').requestSubmit(); [document.querySelector('#background-state').textContent, document.querySelector('#start-stop').hidden]"),
     ['Checking background services…', true], 'a pending retry kept the old rejection or offered service controls for an unverified token');
-  await waitFor(() => evaluate("document.querySelector('#background-state').textContent.includes('token was rejected')"
-    + " && document.querySelector('#pair-new').disabled && !sessionStorage.getItem('collie-pack-token') && !document.querySelector('#web-auth').hidden"),
-    'an invalid token did not show a recovery message and keep pairing unavailable');
+  // Only the rejected sign-in itself updates the form; the 2 s status tick would fix #background-state alone.
+  await waitFor(() => evaluate("document.querySelector('#web-auth-error').textContent.includes('token was rejected')"),
+    'a rejected token left the sign-in form pending');
+  assert.deepEqual(await evaluate("[document.querySelector('#web-token-input').value, document.querySelector('#background-state').textContent.includes('token was rejected'),"
+    + " document.querySelector('#pair-new').disabled, sessionStorage.getItem('collie-pack-token'), document.querySelector('#web-auth').hidden]"),
+    ['', true, true, null, false], 'an invalid token did not show a recovery message and keep pairing unavailable');
   dialog = null;
   await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');

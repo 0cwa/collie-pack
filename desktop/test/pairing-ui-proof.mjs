@@ -355,7 +355,9 @@ try {
   await evaluate("sessionStorage.setItem('collie-pack-token', 'wrong-token'); location.reload()");
   await waitFor(() => evaluate("document.readyState === 'complete' && !!document.querySelector('#web-sign-in')"), 'page did not reload for persisted-token rejection');
   await waitFor(() => evaluate("document.querySelector('#web-sign-in').hidden === false && !sessionStorage.getItem('collie-pack-token')"), 'a persisted rejected token was not cleared');
-  await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='wrong-token'; document.querySelector('#web-auth-form').requestSubmit()");
+  // The slow reply keeps the retried check in flight: the earlier rejection must not still be showing.
+  assert.deepEqual(await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='delayed-token'; document.querySelector('#web-auth-form').requestSubmit(); [document.querySelector('#background-state').textContent, document.querySelector('#start-stop').hidden]"),
+    ['Checking background services…', true], 'a pending retry kept the old rejection or offered service controls for an unverified token');
   await waitFor(() => evaluate("document.querySelector('#background-state').textContent.includes('token was rejected')"
     + " && document.querySelector('#pair-new').disabled && !sessionStorage.getItem('collie-pack-token') && !document.querySelector('#web-auth').hidden"),
     'an invalid token did not show a recovery message and keep pairing unavailable');

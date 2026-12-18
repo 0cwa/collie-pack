@@ -659,6 +659,19 @@ try {
   assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
+  // "New QR" loses the same race: show the pairing and do not create a replacement QR.
+  consumedSession = undefined;
+  await evaluate(`pairingSession=${JSON.stringify({ ...offer, intent: 'pair_bridge' })}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M12 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
+  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'New QR');
+  const createsBeforeImportedNewQr = apiCalls.filter(route => route === 'pairing_create').length;
+  const cancelsBeforeImportedNewQr = apiCalls.filter(route => route === 'pairing_cancel').length;
+  cancelReportsImport = true;
+  await click('#pair-new');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeImportedNewQr
+    && evaluate('!pairingBusy'), 'New QR did not finish after cancelling the current QR');
+  assert.equal(apiCalls.filter(route => route === 'pairing_create').length, createsBeforeImportedNewQr, 'New QR must not replace a QR whose cancel found an imported device');
+  assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Phone paired.*Encrypted CollieSocket/);
+  assert.equal(await evaluate("pairingSession === null && document.querySelector('#pair-box').hidden"), true);
   extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Primary · Active/);

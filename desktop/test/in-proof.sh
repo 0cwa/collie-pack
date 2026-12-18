@@ -184,17 +184,51 @@ pair_listener_closed || fail "pairing listener was running before the user selec
 open_view 3
 shot "6-devices-before-pairing"
 xdotool key --clearmodifiers Tab Return
-waitfor 20 pair_listener_open || fail "Pair phone did not start a temporary LAN listener"
-PAIR_ADDRESS=$(pair_listener)
-PAIR_HTTP=$(curl --noproxy '*' -sS -m 5 -o /dev/null -w '%{http_code}' "http://$PAIR_ADDRESS/pairing/v1/submit")
-[[ "$PAIR_HTTP" == 404 ]] || fail "the pairing endpoint did not reject a request without a sealed payload"
+# Pairing goes over Signal. Signal is unreachable here, so Pack falls back to an offline QR, never to a LAN port.
+# A QR makes the area below the pairing buttons much darker than text alone does.
+pair_qr_shown() {
+  import -display "$DISPLAY" -window root -crop 520x360+20+520 +repage png:- |
+    convert png:- -colorspace Gray -threshold 35% -format '%[fx:1-mean>0.08]' info: | grep -qx 1
+}
+pair_qr_hidden() { ! pair_qr_shown; }
+pair_qr_hidden || fail "a pairing QR was shown before the user selected Pair phone"
+waitfor 60 pair_qr_shown || { shot "6-devices-pairing"; fail "Pair phone did not show a QR"; }
+pair_listener_closed || fail "Pair phone opened a LAN listener without an explicit listen address"
 shot "6-devices-pairing"
 # Re-enter Devices to focus the heading, then pass New QR to reach Cancel.
 open_view 2
 open_view 3
+pair_qr_shown || fail "the QR was gone before Cancel"
 xdotool key --clearmodifiers Tab Tab Return
-waitfor 15 pair_listener_closed || fail "Cancel did not close the temporary pairing listener"
-note "Pair phone opened the LAN pairing listener; Cancel closed it"
+waitfor 15 pair_qr_hidden || { shot "6-devices-cancelled"; fail "Cancel did not remove the QR"; }
+shot "6-devices-cancelled"
+note "Pair phone showed a QR without opening a LAN listener; Cancel removed it"
+pack_request() { # pack_request <JSON request>: send one request to the supervisor and print its reply.
+  python3 - "$XDG_RUNTIME_DIR/app/$APP/supervisor.sock" "$1" <<'PY'
+import json
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+    connection.settimeout(60)
+    connection.connect(sys.argv[1])
+    connection.sendall((json.dumps(json.loads(sys.argv[2])) + "\n").encode())
+    with connection.makefile("rb") as reply:
+        result = json.loads(reply.readline())
+if not result["ok"]:
+    raise SystemExit(f"the supervisor rejected the request: {result.get('error')}")
+print(json.dumps(result))
+PY
+}
+OFFER=$(pack_request "{\"cmd\":\"pairing_create\",\"host_label\":\"Pack proof\",\"ttl_seconds\":300,\"account_id\":null,\"listen\":\"$PAIR_IP:0\"}")
+PAIR_SESSION=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1])["detail"]; assert d["transport"] == "lan", d["transport"]; print(d["offer"]["session_id"])' "$OFFER")
+waitfor 20 pair_listener_open || fail "an explicit listen address did not open the LAN listener"
+PAIR_ADDRESS=$(pair_listener)
+PAIR_HTTP=$(curl --noproxy '*' -sS -m 5 -o /dev/null -w '%{http_code}' "http://$PAIR_ADDRESS/pairing/v1/submit")
+[[ "$PAIR_HTTP" == 404 ]] || fail "the pairing endpoint did not reject a request without a sealed payload"
+pack_request "{\"cmd\":\"pairing_cancel\",\"session_id\":\"$PAIR_SESSION\"}" >/dev/null
+waitfor 15 pair_listener_closed || fail "Cancel did not close the LAN pairing listener"
+note "an explicit listen address opened the LAN pairing listener; Cancel closed it"
 
 say "P5b. stage legacy v2 and canonical v3 fixtures for CLI compatibility"
 python3 - "$FIX_V2" "$FIX_V3" <<'PY'

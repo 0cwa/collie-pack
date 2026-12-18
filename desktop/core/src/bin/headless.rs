@@ -113,7 +113,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
             let link: PhoneLink = reply_detail(reply)?;
             println!("{}", link.link);
-            terminal_qr(&link.link)?;
+            println!("{}", qr_text(&link.link)?);
             Ok(())
         }
         "enroll" => {
@@ -215,6 +215,14 @@ impl SignalSeen {
             self.error = true;
             code.to_owned()
         })
+    }
+}
+
+/// Write a `pair start` line without panicking on a hung-up terminal.
+/// With `interrupt`, a failed write counts as Ctrl-C: nobody can follow this pairing any more.
+fn pair_line(mut out: impl Write, interrupt: bool, line: std::fmt::Arguments) {
+    if writeln!(out, "{line}").is_err() && interrupt {
+        PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
     }
 }
 
@@ -393,22 +401,30 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             if as_json {
                 println!("{offer}");
             } else {
-                terminal_qr(offer)?;
-                println!("Offer JSON: {offer}");
-                let o = detail.get("offer").ok_or("pairing offer missing")?;
-                println!("Session: {}", o["session_id"].as_str().unwrap_or("unknown"));
-                println!("Expires: {}", o["expires_at"].as_i64().unwrap_or_default());
+                let qr = qr_text(offer)?;
+                pair_line(std::io::stdout(), true, format_args!("{qr}"));
+                pair_line(
+                    std::io::stdout(),
+                    true,
+                    format_args!(
+                        "Offer JSON: {offer}\nSession: {session_id}\nExpires: {expires_at}"
+                    ),
+                );
             }
+            // Stderr carries only notes with --json, so losing it must not cancel a script's pairing.
+            let note = |line: std::fmt::Arguments| pair_line(std::io::stderr(), !as_json, line);
             if let Some(code) = detail["signal_error"].as_str() {
-                eprintln!("Signal delivery is unavailable ({code}).");
+                note(format_args!("Signal delivery is unavailable ({code})."));
             }
             if detail["transport"] == "signal"
                 || serde_json::from_str::<Value>(offer)
                     .is_ok_and(|payload| payload["submit_url"].is_string())
             {
-                eprintln!("Waiting for phone to scan and approve… If Collie IM cannot send it, use pair submit with its shared request.");
+                note(format_args!("Waiting for phone to scan and approve… If Collie IM cannot send it, use pair submit with its shared request."));
             } else {
-                eprintln!("Scan the offer and use pair submit to import the sealed request.");
+                note(format_args!(
+                    "Scan the offer and use pair submit to import the sealed request."
+                ));
             }
             let mut signal_seen = SignalSeen::from(&detail["signal"]);
             let mut unfinished_polls = 0;
@@ -433,24 +449,28 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                 if let Some(qr) = signal_seen.update(signal) {
                     if as_json {
                         println!("{qr}");
-                    } else if signal["error"].is_string() {
-                        eprintln!("Signal delivery stopped. This QR works with pair submit and the request shared from Collie IM:");
-                        terminal_qr(&qr)?;
-                        println!("Offer JSON: {qr}");
                     } else {
-                        eprintln!("Signal moved this QR to a new address. Scan the new code:");
-                        terminal_qr(&qr)?;
-                        println!("Offer JSON: {qr}");
+                        note(format_args!(
+                            "{}",
+                            if signal["error"].is_string() {
+                                "Signal delivery stopped. This QR works with pair submit and the request shared from Collie IM:"
+                            } else {
+                                "Signal moved this QR to a new address. Scan the new code:"
+                            }
+                        ));
+                        let code = qr_text(&qr)?;
+                        pair_line(std::io::stdout(), true, format_args!("{code}"));
+                        pair_line(std::io::stdout(), true, format_args!("Offer JSON: {qr}"));
                     }
                 }
                 if let Some(code) = signal_seen.rejected(signal) {
-                    eprintln!("CollieSocket rejected a pairing request from Signal ({code}). The QR stays active.");
+                    note(format_args!("CollieSocket rejected a pairing request from Signal ({code}). The QR stays active."));
                 }
                 if let Some(code) = (state == "active")
                     .then(|| signal_seen.error(signal))
                     .flatten()
                 {
-                    eprintln!("Signal delivery stopped ({code}). Use pair submit with the request shared from Collie IM.");
+                    note(format_args!("Signal delivery stopped ({code}). Use pair submit with the request shared from Collie IM."));
                 }
                 // Wait briefly for Pack to record a Signal-delivered enrollment before reporting it.
                 if state == "consumed"
@@ -471,11 +491,11 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                         thread::sleep(Duration::from_millis(500))
                     }
                     "active" | "expired" => {
-                        eprintln!("Pairing offer expired.");
+                        note(format_args!("Pairing offer expired."));
                         return Ok(());
                     }
                     other => {
-                        eprintln!("Pairing session {other}.");
+                        note(format_args!("Pairing session {other}."));
                         return Ok(());
                     }
                 }
@@ -817,24 +837,26 @@ fn reply_detail<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, Strin
         .map_err(|e| e.to_string())
 }
 
-fn terminal_qr(text: &str) -> Result<(), String> {
+/// The QR code as terminal rows, without a final newline.
+fn qr_text(text: &str) -> Result<String, String> {
     let qr = QrCode::encode_text(text, QrCodeEcc::Medium)
         .map_err(|e| format!("QR encoding failed: {e:?}"))?;
     let quiet = 2;
-    for y in -quiet..qr.size() + quiet {
-        for x in -quiet..qr.size() + quiet {
-            print!(
-                "{}",
-                if x >= 0 && y >= 0 && x < qr.size() && y < qr.size() && qr.get_module(x, y) {
-                    "██"
-                } else {
-                    "  "
-                }
-            );
-        }
-        println!();
-    }
-    Ok(())
+    let rows: Vec<String> = (-quiet..qr.size() + quiet)
+        .map(|y| {
+            (-quiet..qr.size() + quiet)
+                .map(|x| {
+                    // get_module is false outside the code, which draws the quiet zone.
+                    if qr.get_module(x, y) {
+                        "██"
+                    } else {
+                        "  "
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    Ok(rows.join("\n"))
 }
 
 fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
@@ -1456,7 +1478,10 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         net::{IpAddr, Ipv4Addr},
-        os::unix::net::{UnixListener, UnixStream},
+        os::{
+            fd::AsRawFd,
+            unix::net::{UnixListener, UnixStream},
+        },
         path::PathBuf,
         sync::{
             atomic::{AtomicBool, Ordering},
@@ -1822,6 +1847,109 @@ mod tests {
             let started = Instant::now();
             run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
             assert!(started.elapsed() < Duration::from_secs(5));
+            server.join().unwrap();
+        }
+    }
+
+    /// Stdout and stderr with no reader, as after a closed terminal, until dropped.
+    struct HungUp([libc::c_int; 2]);
+
+    impl HungUp {
+        fn new() -> Self {
+            let (broken, peer) = UnixStream::pair().unwrap();
+            drop(peer);
+            let saved = [1, 2].map(|fd| {
+                let saved = unsafe { libc::dup(fd) };
+                assert!(saved >= 0);
+                assert_eq!(unsafe { libc::dup2(broken.as_raw_fd(), fd) }, fd);
+                saved
+            });
+            Self(saved)
+        }
+    }
+
+    impl Drop for HungUp {
+        fn drop(&mut self) {
+            for (saved, fd) in self.0.into_iter().zip([1, 2]) {
+                unsafe {
+                    libc::dup2(saved, fd);
+                    libc::close(saved);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pair_start_cancels_the_session_when_the_terminal_stops_taking_output() {
+        // A child test process, so that swapping its stdout and stderr touches no other test.
+        // --nocapture makes print! and eprintln! reach them, and panic if the code still uses them.
+        const CHILD: &str = "COLLIE_TEST_HUNG_UP_TERMINAL";
+        if std::env::var_os(CHILD).is_none() {
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::pair_start_cancels_the_session_when_the_terminal_stops_taking_output",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            let stderr = String::from_utf8_lossy(&child.stderr);
+            assert!(child.status.success(), "{stdout}{stderr}");
+            assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
+            return;
+        }
+        let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
+        // The terminal hangs up before the first QR, or before a replacement QR in the wait loop.
+        for during_wait in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let dirs = dirs_for_test(d.path());
+            let listener = UnixListener::bind(dirs.socket()).unwrap();
+            let (hang_up, hung_up) = mpsc::channel();
+            if !during_wait {
+                hang_up.send(HungUp::new()).unwrap();
+            }
+            let server = thread::spawn(move || {
+                let reply = |stream: &mut UnixStream, detail: Value| {
+                    send(
+                        stream,
+                        Reply {
+                            ok: true,
+                            detail: Some(detail),
+                            ..Reply::default()
+                        },
+                    )
+                };
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::Status));
+                send(&mut stream, ok_status());
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::PairingCreate { .. }));
+                reply(
+                    &mut stream,
+                    json!({"payload_json":"{}","offer":{"session_id":"s-1","expires_at":pairing::unix_now()+50}}),
+                );
+                if during_wait {
+                    let (mut stream, request) = receive(&listener);
+                    assert!(matches!(request, Request::PairingStatus { .. }));
+                    hang_up.send(HungUp::new()).unwrap();
+                    reply(
+                        &mut stream,
+                        json!({"state":"active","signal":{"offer_seq":1,"payload_json":"{}"}}),
+                    );
+                }
+                let (mut stream, request) = receive(&listener);
+                match request {
+                    Request::PairingCancel { session_id } => assert_eq!(session_id, "s-1"),
+                    other => panic!("expected a session cancel, got {other:?}"),
+                }
+                reply(&mut stream, json!({"state":"cancelled"}));
+            });
+            let result = run_with_dirs(vec!["pair".into(), "start".into()], &dirs);
+            // Restores the real stdout and stderr, so that a failure below can be reported.
+            drop(hung_up.try_recv());
+            result.unwrap();
             server.join().unwrap();
         }
     }

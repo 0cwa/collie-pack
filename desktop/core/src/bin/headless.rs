@@ -56,7 +56,8 @@ Usage:\n\
 
 fn main() {
     if let Err(error) = run(std::env::args().skip(1).collect()) {
-        eprintln!("collie-pack-headless: {error}");
+        // Not eprintln!, which panics once the terminal has hung up.
+        let _ = writeln!(std::io::stderr(), "collie-pack-headless: {error}");
         std::process::exit(1);
     }
 }
@@ -217,14 +218,21 @@ impl SignalSeen {
     }
 }
 
+/// Ignores write errors: the terminal may already be gone (SIGHUP), and the outcome still stands.
 fn report_paired(device: &Value) {
     if let Some(mode @ ("encrypted_v3" | "encrypted_v4")) = device["mode"].as_str() {
         let origin = device["endpoint_origin"]
             .as_str()
             .unwrap_or("origin unverified");
-        eprintln!("Phone paired! Verified {mode} enrollment · {origin}.");
+        let _ = writeln!(
+            std::io::stderr(),
+            "Phone paired! Verified {mode} enrollment · {origin}."
+        );
     } else {
-        eprintln!("Phone paired! Device status could not yet be verified.");
+        let _ = writeln!(
+            std::io::stderr(),
+            "Phone paired! Device status could not yet be verified."
+        );
     }
 }
 
@@ -248,7 +256,7 @@ fn report_interrupted_pairing(dirs: &Dirs, cancel: Request) -> Result<(), String
     if reply["state"] == "consumed" {
         report_paired(&reply["enrollment"]);
     } else {
-        eprintln!("Pairing cancelled.");
+        let _ = writeln!(std::io::stderr(), "Pairing cancelled.");
     }
     Ok(())
 }
@@ -325,7 +333,7 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             }
             ensure_supervisor(dirs)?;
             if PAIRING_INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst) {
-                eprintln!("Pairing cancelled.");
+                let _ = writeln!(std::io::stderr(), "Pairing cancelled.");
                 return Ok(());
             }
             // Pack may wait for Signal's first offer: run the create on a worker so Ctrl-C can cancel it by ID.
@@ -1756,42 +1764,66 @@ mod tests {
 
     #[test]
     fn pair_start_ctrl_c_cancels_a_create_still_waiting_for_signal() {
+        // The command runs in a child test process whose stderr has no reader, as after a
+        // closed terminal: reporting the outcome must not panic.
+        const CHILD: &str = "COLLIE_TEST_CLOSED_STDERR";
+        if std::env::var_os(CHILD).is_none() {
+            let (stderr, peer) = UnixStream::pair().unwrap();
+            drop(peer);
+            let child = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::pair_start_ctrl_c_cancels_a_create_still_waiting_for_signal",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .stderr(Stdio::from(std::os::fd::OwnedFd::from(stderr)))
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&child.stdout);
+            assert!(child.status.success(), "{stdout}");
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
         let _turn = PAIR_START.lock().unwrap_or_else(|e| e.into_inner());
-        let d = tempfile::tempdir().unwrap();
-        let dirs = dirs_for_test(d.path());
-        let listener = UnixListener::bind(dirs.socket()).unwrap();
-        let server = thread::spawn(move || {
-            let (mut stream, request) = receive(&listener);
-            assert!(matches!(request, Request::Status));
-            send(&mut stream, ok_status());
-            // Hold the create open, as Pack does while it waits for Signal's first offer.
-            let (_create, request) = receive(&listener);
-            let Request::PairingCreate {
-                request_id: Some(created),
-                ..
-            } = request
-            else {
-                panic!("expected a pairing create with a request ID, got {request:?}");
-            };
-            PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
-            let (mut stream, request) = receive(&listener);
-            match request {
-                Request::PairingCancelCreate { request_id } => assert_eq!(request_id, created),
-                other => panic!("expected a create cancel, got {other:?}"),
-            }
-            send(
-                &mut stream,
-                Reply {
-                    ok: true,
-                    detail: Some(json!({"request_id": created, "state": "not_active"})),
-                    ..Reply::default()
-                },
-            );
-        });
-        let started = Instant::now();
-        run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5));
-        server.join().unwrap();
+        // "consumed": Signal paired the phone before the cancel arrived.
+        for state in ["not_active", "consumed"] {
+            let d = tempfile::tempdir().unwrap();
+            let dirs = dirs_for_test(d.path());
+            let listener = UnixListener::bind(dirs.socket()).unwrap();
+            let server = thread::spawn(move || {
+                let (mut stream, request) = receive(&listener);
+                assert!(matches!(request, Request::Status));
+                send(&mut stream, ok_status());
+                // Hold the create open, as Pack does while it waits for Signal's first offer.
+                let (_create, request) = receive(&listener);
+                let Request::PairingCreate {
+                    request_id: Some(created),
+                    ..
+                } = request
+                else {
+                    panic!("expected a pairing create with a request ID, got {request:?}");
+                };
+                PAIRING_INTERRUPTED.store(true, Ordering::SeqCst);
+                let (mut stream, request) = receive(&listener);
+                match request {
+                    Request::PairingCancelCreate { request_id } => assert_eq!(request_id, created),
+                    other => panic!("expected a create cancel, got {other:?}"),
+                }
+                send(
+                    &mut stream,
+                    Reply {
+                        ok: true,
+                        detail: Some(json!({"request_id": created, "state": state})),
+                        ..Reply::default()
+                    },
+                );
+            });
+            let started = Instant::now();
+            run_with_dirs(vec!["pair".into(), "start".into()], &dirs).unwrap();
+            assert!(started.elapsed() < Duration::from_secs(5));
+            server.join().unwrap();
+        }
     }
 
     #[test]

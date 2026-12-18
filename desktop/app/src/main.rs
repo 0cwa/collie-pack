@@ -704,18 +704,19 @@ fn window() {
                 // A QR must not outlive its window: cancel the session and its Signal listener.
                 let app = handle.state::<App>();
                 let pairing = std::mem::take(&mut *app.pairing.lock().unwrap());
-                if let Some(session_id) = pairing.session {
-                    let _ = client::request(
-                        &app.dirs,
-                        &Request::PairingCancel { session_id },
-                        Duration::from_secs(10),
-                    );
-                }
                 // A create still waiting for Signal: the supervisor stops it, or cancels what it made.
+                // Send this first: a session cancel would wait behind that create's Signal wait.
                 if let Some(request_id) = pairing.creating {
                     let _ = client::request(
                         &app.dirs,
                         &Request::PairingCancelCreate { request_id },
+                        Duration::from_secs(10),
+                    );
+                }
+                if let Some(session_id) = pairing.session {
+                    let _ = client::request(
+                        &app.dirs,
+                        &Request::PairingCancel { session_id },
                         Duration::from_secs(10),
                     );
                 }

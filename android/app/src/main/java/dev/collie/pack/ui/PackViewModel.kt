@@ -692,14 +692,18 @@ class PackViewModel(
         val session = _uiState.value.activePairing
         val creating = pairingCreating
         if (session == null && creating == null) return null
+        // Locals only: the detached job must not keep this cleared ViewModel alive.
+        val client = api
+        val sessionId = session?.sessionId
         // viewModelScope is already cancelled; this one ends when the bounded requests do.
         return CoroutineScope(Dispatchers.IO).launch {
-            if (session != null) {
-                api.send(PackRequest.PairingCancel(session.sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
-            }
             // Pack stops that create or cancels what it made; a newer QR from another client stays.
+            // First, because a session cancel waits behind a create that is still waiting for Signal.
             if (creating != null) {
-                api.send(PackRequest.PairingCancelCreate(creating), PackSupervisorApi.LONG_TIMEOUT_MS)
+                client.send(PackRequest.PairingCancelCreate(creating), PackSupervisorApi.LONG_TIMEOUT_MS)
+            }
+            if (sessionId != null) {
+                client.send(PackRequest.PairingCancel(sessionId), PackSupervisorApi.LONG_TIMEOUT_MS)
             }
         }
     }

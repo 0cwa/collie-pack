@@ -275,6 +275,31 @@ class PackViewModelTest {
         )
     }
 
+    @Test
+    fun closingDuringAReplacementCreateCancelsTheCreateBeforeTheShownQr() = runTest {
+        val fakeApi = FakeSupervisorApi()
+        val vm = startSignalPairing(fakeApi)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.activePairing)
+        fakeApi.createGate = CompletableDeferred()
+        vm.startPairing(PairingIntent.PAIR_BRIDGE)
+        advanceUntilIdle()
+        val replacement = synchronized(fakeApi.sentRequests) {
+            fakeApi.sentRequests.filterIsInstance<PackRequest.PairingCreate>().last()
+        }
+
+        vm.cancelPairingOnClose()!!.join()
+        val cancels = synchronized(fakeApi.sentRequests) { fakeApi.sentRequests.toList() }
+        // Pack holds a session cancel behind a create waiting for Signal, so the create goes first.
+        assertEquals(
+            listOf(
+                PackRequest.PairingCancelCreate(replacement.requestId!!),
+                PackRequest.PairingCancel("sess-1234"),
+            ),
+            cancels.filter { it is PackRequest.PairingCancel || it is PackRequest.PairingCancelCreate },
+        )
+    }
+
     private suspend fun startSignalPairing(api: FakeSupervisorApi): PackViewModel {
         api.pairingStatus = signalStatus()
         api.createDetail = JSONObject()

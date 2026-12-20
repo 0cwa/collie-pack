@@ -63,7 +63,7 @@ try {
         Start-Sleep -Milliseconds 500
     } until ((Get-Date) -gt $deadline)
     if (!$status.whistle.responding -or !$status.barkup.service.responding -or !$status.devices_verified) {
-        throw 'Bundled relay, push provider or backup service failed readiness'
+        throw "Relay devices verified=$($status.devices_verified), Whistle ready=$($status.whistle.responding) state=$($status.whistle.state), Barkup ready=$($status.barkup.service.responding) state=$($status.barkup.service.state)"
     }
     Invoke-Pack @{cmd='barkup_pair_create'} | Out-Null
 } finally {

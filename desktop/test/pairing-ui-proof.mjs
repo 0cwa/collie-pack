@@ -695,6 +695,10 @@ try {
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
   await click('#pair-page a');
   await waitFor(() => evaluate("!document.querySelector('#account-home').hidden"), 'account list did not reopen');
+  assert.ok(await evaluate(`[...document.querySelectorAll('main a[href^="#"], button')].every(el => {
+    const css = getComputedStyle(el);
+    return css.textDecorationLine === 'none' && parseFloat(css.borderTopWidth) > 0;
+  })`), 'in-app navigation and actions use buttons, not underlined text');
   await screenshot('accounts');
   await click('#add-account');
   await waitFor(() => evaluate("!selectedAccount && location.hash === '#enroll/add'"), 'primary flow did not reopen');
@@ -807,6 +811,9 @@ try {
   assert.equal(await evaluate("pairingSession === null && document.querySelector('#pair-box').hidden"), true);
   consumedSession = consumedBeforeImportedCancel;
   linkedPaired = linkedBeforeImportedCancel;
+  // Model a fresh active QR. A status poll must not see the previous QR's terminal state.
+  offer = { ...offer, session_id: 'fresh-route-recovery', expires_at: Math.floor(Date.now() / 1000) + 300 };
+  signalState = null;
   const routesBeforeFailedCancellation = apiCalls.filter(route => route === 'set_route').length;
   await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M10 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
   nextPairingError = { route: 'pairing_cancel', error: 'synthetic cancellation failure' };
@@ -818,7 +825,7 @@ try {
   await click('nav a[href="#enroll"]');
   await waitFor(() => evaluate("!document.querySelector('#account-home').hidden"), 'account list did not open for recovery');
   await click('#add-account');
-  await waitFor(() => evaluate("!document.querySelector('#pair-page').hidden"), 'pairing page did not open for recovery');
+  await waitFor(() => evaluate("!document.querySelector('#pair-page').hidden && !document.querySelector('#pair-cancel').disabled"), 'pairing page did not open for recovery');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled') && document.querySelector('#pair-box').hidden"), 'the active QR could not be explicitly cancelled after route-change failure');
   await evaluate("location.hash='#remote'");

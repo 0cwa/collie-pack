@@ -20,3 +20,4 @@
 - Use disposable fixtures. Never publish real account IDs, hostnames, tokens, pairing QR codes, backup keys or personal notifications. Keep images out of product commits. Check the rendered PR description before handoff.
 - Exercise the affected flow, including cancellation, reconnect and stale state where applicable. Test desktop and headless behavior when editing shared UI. Verify existing installations keep their settings and new network exposure requires explicit consent.
 - Name the exact checks, test counts, skipped cases and untested platforms in the PR. Update the suite spec when behavior changes and verify pinned sidecar versions together.
+- Style in-app navigation and actions as buttons. Reserve underlined text links for external destinations, including on hover.

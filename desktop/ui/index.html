@@ -124,7 +124,7 @@
         <div><dt>Public route</dt><dd id="remote-tunnel"></dd></div>
         <div><dt>Allowed push servers</dt><dd id="remote-policy"></dd></div>
         <div data-public-provider hidden><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
-        <div data-public-provider hidden><dt>Subscriber password</dt><dd><code id="phone-password">••••••</code> <button id="phone-password-show" type="button" class="link" aria-label="Show subscriber password">Show</button></dd></div>
+        <div data-public-provider hidden><dt>Subscriber password</dt><dd><code id="phone-password">••••••</code> <button id="phone-password-show" type="button" class="secondary" aria-label="Show subscriber password">Show</button></dd></div>
       </dl>
       <p class="note" data-public-provider hidden>In ntfy on your phone, add this username and password under <strong>Manage users</strong> for the server URL above.</p>
       <p class="row"><button id="remote-check" type="button">Check public URL</button> <button id="remote-change" type="button" class="secondary">Edit settings</button> <button id="remote-clear" type="button" class="secondary">Turn off public server</button></p>
@@ -212,7 +212,7 @@
         <label id="setup-managed-option"><input id="setup-provider-managed" type="radio" name="setup-provider" value="managed"> Host your own push server with Collie Pack (requires a tunnel or HTTPS proxy)</label>
       </fieldset>
       <div id="setup-remote-slot" hidden></div>
-      <p id="setup-policy-warning" class="callout warning" hidden>CollieSocket currently allows only Pack’s configured public server. To use an external distributor, change that policy in <a href="#remote">Push Server &amp; Public Access</a>.</p>
+      <p id="setup-policy-warning" class="callout warning" hidden>CollieSocket currently allows only Pack’s configured public server. To use an external distributor, change that policy in settings. <a href="#remote">Push server settings</a></p>
     </section>
     <section id="setup-panel-ntfy" class="setup-panel" aria-labelledby="setup-ntfy-title" hidden>
       <h3 id="setup-ntfy-title" tabindex="-1">2. Configure your UnifiedPush distributor</h3>
@@ -221,7 +221,7 @@
         <dl class="facts">
           <div><dt>Server URL</dt><dd><code id="setup-ntfy-url"></code> <button id="setup-copy-url" type="button" class="secondary">Copy URL</button></dd></div>
           <div><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
-          <div><dt>Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="link">Show</button></dd></div>
+          <div><dt>Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="secondary">Show</button></dd></div>
         </dl>
         <p class="note">A public URL check observes Pack’s configured path and subscriber protection. It does not test distributor credentials or phone delivery.</p>
       </div>
@@ -276,7 +276,7 @@
     <div id="pairing-workspace">
       <section class="pairing" aria-label="Pair devices">
         <p id="pair-readiness">Checking background services…</p>
-        <p id="pair-provider-setup" hidden>In your push distributor on your phone (such as ntfy or Collie Fetch), add <code id="pair-push-origin"></code> and enter the subscriber credentials from <a href="#remote">Push Server &amp; Public Access</a>.</p>
+        <p id="pair-provider-setup" hidden>In your push distributor on your phone (such as ntfy or Collie Fetch), add <code id="pair-push-origin"></code> and enter the subscriber credentials. <a href="#remote">Push server settings</a></p>
         <p class="row"><button id="pair-new" type="button" aria-describedby="pair-readiness" disabled>Show account QR</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel QR</button></p>
         <p id="pair-other" hidden>A QR for a different pairing is still open. Creating a code here will cancel that QR.</p>
         <div id="pair-feedback">

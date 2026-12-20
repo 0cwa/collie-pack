@@ -1,0 +1,34 @@
+name: UI evidence
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, edited, ready_for_review]
+permissions:
+  pull-requests: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require an embedded image for UI changes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request
+          pr = json.load(open(os.environ["GITHUB_EVENT_PATH"]))["pull_request"]
+          paths = ("desktop/ui/", "android/app/src/main/java/dev/collie/pack/ui/", "android/app/src/main/res/")
+          endpoint = os.environ["GITHUB_API_URL"] + "/repos/" + os.environ["GITHUB_REPOSITORY"] + "/pulls/" + str(pr["number"]) + "/files"
+          for page in range(1, 31):
+              request = urllib.request.Request(f"{endpoint}?per_page=100&page={page}", headers={"Authorization": "Bearer " + os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  files = json.load(response)
+              if any(f.get(field, "").startswith(paths) for f in files for field in ("filename", "previous_filename")):
+                  body = re.sub(r"<!--.*?-->", "", pr["body"] or "", flags=re.S)
+                  if not re.search(r'!\[[^\]]*\]\(https://[^\s)]+\)|<img\b[^>]*\bsrc=["\x27]https://[^"\x27]+["\x27]', body, re.I):
+                      raise SystemExit("Embed a sanitized screenshot in this PR description. Editing the description reruns this check.")
+                  print("Image reference found. Review the rendered image for relevance and privacy.")
+                  break
+              if len(files) < 100:
+                  break
+          else:
+              raise SystemExit("The changed file list exceeded GitHub's review limit.")
+          PY

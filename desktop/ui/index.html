@@ -29,7 +29,7 @@
 <nav aria-label="Collie Pack views">
   <a href="#hosting" aria-current="page">Overview</a>
   <a href="#remote">Push Server &amp; Public Access</a>
-  <a href="#enroll">Devices</a>
+  <a href="#enroll">Accounts &amp; devices</a>
   <a href="#kup" data-capability="desktop" data-kde>Desktop Push &amp; System</a>
 </nav>
 <main>
@@ -41,42 +41,41 @@
       <p class="row"><a id="start-phone-setup" class="button-link" href="#setup/pushes">Set up a phone</a></p>
     </article>
     <article id="paired-help" class="service" hidden>
-      <h3>Phone notifications</h3>
-      <p>Your paired phones are managed below. To check delivery, open <strong>Test my push</strong> in Collie IM.</p>
-      <p class="row"><a href="#enroll">Manage devices</a> <a href="#setup/test">Delivery test help</a></p>
+      <h3>Check notification delivery</h3>
+      <p>To check delivery, open <strong>Test my push</strong> in Collie IM.</p>
+      <p class="row"><a href="#enroll">Manage accounts</a> <a href="#setup/test">Delivery test help</a></p>
     </article>
     <ol class="route" aria-label="How notifications reach your phone">
       <li><strong>Signal</strong><span>Reports new activity</span></li>
-      <li><strong>CollieSocket</strong><span>Sends a notification signal</span></li>
+      <li><strong>CollieSocket relay</strong><span>This computer tells the push server to wake your phone</span></li>
       <li><strong>Push server</strong><span>Passes it to your phone’s distributor</span><span class="route-state" id="provider-route">Checking…</span></li>
       <li><strong>Phone</strong><span>Collie IM fetches messages from Signal</span></li>
     </ol>
-    <p class="note route-note">To check whether a notification reaches your phone, open <strong>Test my push</strong> in Collie IM’s UnifiedPush settings.</p>
     <p id="provider-warning" class="callout warning" role="status" hidden></p>
     <div class="services">
       <article class="service">
         <h3>Phone notifications</h3>
         <p id="phone-server-config" class="note">Push server configuration is not verified.</p>
-        <p id="phone-whistle-status" role="status">Checking…</p>
-        <p id="colliesocket" role="status">Checking…</p>
+        <p>Push server · <span id="phone-whistle-status" role="status">Checking…</span></p>
+        <p>CollieSocket relay · <span id="colliesocket" role="status">Checking…</span></p>
         <p id="relay-mode" class="badge" hidden></p>
         <p id="relay-endpoints-label" class="note endpoint-label" hidden>Active phone push servers:</p>
         <ul id="relay-endpoints" class="endpoint-list" aria-labelledby="relay-endpoints-label" hidden></ul>
-        <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#enroll">Manage devices</a> <a href="#remote">Push server settings</a></p>
+        <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#remote">Push server settings</a></p>
         <details>
           <summary>How push privacy works</summary>
           <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake-ups without message text. Reconnect manually if your push address changes.</p>
         </details>
       </article>
-      <article class="service" data-capability="desktop" data-kde>
-        <h3>KDE notifications</h3>
-        <p id="kde-whistle-status" role="status">Checking…</p>
-        <p class="row"><a href="#kup">KDE push settings</a></p>
-      </article>
       <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
         <h3 id="barkup-title">Encrypted backups <small>Collie Barkup</small></h3>
         <p id="barkup-status" role="status">Checking…</p>
         <p class="note" id="barkup-help">Allow your phone to back up over your private network or Tailscale. Use one account per backup folder.</p>
+        <div id="barkup-access" hidden>
+          <label><input id="barkup-tunnel" type="checkbox" disabled aria-describedby="barkup-tunnel-help"> Allow backups away from home</label>
+          <p class="note" id="barkup-tunnel-help"></p>
+          <a id="barkup-route" href="#remote" hidden>Set up public access</a>
+        </div>
         <figure class="phone-link" id="barkup-phone-box" hidden>
           <svg id="barkup-qr" role="img" aria-label="One-time backup pairing code"></svg>
           <figcaption>Scan in Collie IM’s backup settings. Only share with your own phone. Expires in <span id="barkup-phone-expiry" class="timer"></span>.</figcaption>
@@ -98,14 +97,19 @@
           </div>
         </details>
       </article>
+      <article class="service" data-capability="desktop" data-kde>
+        <h3>KDE notifications</h3>
+        <p id="kde-whistle-status" role="status">Checking…</p>
+        <p class="row"><a href="#kup">KDE push settings</a></p>
+      </article>
+      <article class="service background-services">
+        <h3>Background services</h3>
+        <p id="background-state" class="note background-state">Checking background services…</p>
+        <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button> <a href="#kup" data-capability="desktop" data-kde>Start-at-login settings</a></p>
+        <p id="services-message" role="status" hidden></p>
+        <div data-slot="diagnostics" hidden></div>
+      </article>
     </div>
-    <article class="service background-services">
-      <h3>Background services</h3>
-      <p id="background-state" class="note background-state">Checking background services…</p>
-      <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button> <a href="#kup" data-capability="desktop" data-kde>Start-at-login settings</a></p>
-      <p id="services-message" role="status" hidden></p>
-      <div data-slot="diagnostics" hidden></div>
-    </article>
   </section>
 
   <section id="remote" aria-labelledby="remote-title" hidden>
@@ -196,7 +200,7 @@
     </ol>
     <div id="setup-recovery" class="callout warning" role="status" tabindex="-1" hidden>
       <p id="setup-recovery-text"></p>
-      <p class="row"><button id="setup-retry" class="secondary" type="button" hidden>Retry status</button> <button id="setup-sign-in" class="secondary" type="button" hidden>Sign in</button> <a id="setup-overview" href="#hosting">Open Overview</a> <a href="#enroll">Open Devices</a> <a href="#remote">Push server settings</a></p>
+      <p class="row"><button id="setup-retry" class="secondary" type="button" hidden>Retry status</button> <button id="setup-sign-in" class="secondary" type="button" hidden>Sign in</button> <a id="setup-overview" href="#hosting">Open Overview</a> <a href="#enroll">Accounts &amp; devices</a> <a href="#remote">Push server settings</a></p>
     </div>
     <p id="setup-live-status" class="note" role="status" hidden></p>
     <section id="setup-panel-pushes" class="setup-panel" aria-labelledby="setup-pushes-title" hidden>
@@ -228,8 +232,8 @@
       <p id="setup-ntfy-msg" role="status" hidden></p>
     </section>
     <section id="setup-panel-pair" class="setup-panel" aria-labelledby="setup-pair-title" hidden>
-      <h3 id="setup-pair-title" tabindex="-1">3. Pair Collie IM</h3>
-      <p>In Collie IM open <strong>Settings → Notifications → Configure UnifiedPush → Notification relay</strong>, scan the QR, then tap <strong>Pair</strong>. Use <strong>Add device</strong> for another linked receiver.</p>
+      <h3 id="setup-pair-title" tabindex="-1">3. Add account</h3>
+      <p>On your primary phone, open Collie IM and go to <strong>Settings → Notifications → Configure UnifiedPush → Notification relay</strong>, scan the QR, then tap <strong>Pair</strong>.</p>
       <p id="setup-pair-external-url" class="note" hidden>Use this external push server in your distributor: <code id="setup-pair-external-url-value"></code></p>
       <p>Pairing gives this relay linked-device access to your Signal account. Review the trust confirmation on Android before accepting. CollieSocket encrypts notification signals; your push provider is a separate service.</p>
       <div id="setup-pairing-slot"></div>
@@ -238,7 +242,7 @@
       <h3 id="setup-test-title" tabindex="-1">4. Test notification delivery</h3>
       <p id="setup-observed-state"></p>
       <p>In Collie IM, open UnifiedPush settings and select <strong>Test my push</strong>. Pack cannot observe whether the phone received the test.</p>
-      <p class="row"><a href="#enroll">View devices</a></p>
+      <p class="row"><a href="#enroll">Accounts &amp; devices</a></p>
       <p class="row"><a class="button-link" href="#hosting">Done</a></p>
     </section>
     <p class="row setup-actions"><button id="setup-back" class="secondary" type="button">Back</button> <button id="setup-next" type="button">Continue</button> <a id="setup-exit" class="button-link" href="#hosting">Exit setup</a></p>
@@ -255,36 +259,40 @@
   </section>
 
   <section id="enroll" aria-labelledby="enroll-title" hidden>
-    <h2 id="enroll-title" tabindex="-1">Devices</h2>
-    <div id="pairing-workspace">
-    <section class="pairing" aria-label="Pair devices">
-      <p id="pair-readiness">Checking background services…</p>
-      <p id="pair-provider-setup" hidden>In your push distributor on your phone (such as ntfy or Collie Fetch), add <code id="pair-push-origin"></code> and enter the subscriber credentials from <a href="#remote">Push Server &amp; Public Access</a>.</p>
-      <p class="row"><button id="pair-new" type="button" aria-describedby="pair-readiness" disabled>Pair phone</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel QR</button></p>
-      <div class="fields" id="pair-account-field" hidden><label>Account for linked device<select id="pair-account"></select></label></div>
-      <div id="pair-linked-row" hidden>
-        <p class="row"><button id="pair-linked" class="secondary" type="button" disabled>Add linked device</button></p>
-        <p class="note">Add another phone or tablet to your existing relay.</p>
-      </div>
-      <p class="note">Pairing a phone gives this relay linked-device access to your Signal account. Pair with a relay you trust.</p>
-      <p id="pair-msg" role="status" hidden></p>
-      <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br>Single-use QR · Expires in <span id="pair-countdown" class="timer"></span></figcaption></figure>
-      <p id="pair-route-help" class="note" hidden></p>
-      <details id="pair-fallback" hidden>
-        <summary>Paste pairing request</summary>
-        <p class="note">Choose <strong>Share pairing request</strong> in Collie IM and paste the text here before this QR code expires.</p>
-        <label>Pairing request<textarea id="pair-request" rows="4" autocomplete="off" spellcheck="false"></textarea></label>
-        <p class="row"><button id="pair-submit" type="button" class="secondary" disabled>Submit pairing request</button></p>
-      </details>
-      <p id="pair-result" role="status" hidden></p>
-    </section>
-    <p class="row"><a href="#setup/pushes">Guided phone setup</a></p>
+    <h2 id="enroll-title" tabindex="-1">Accounts &amp; devices</h2>
+    <div id="account-home">
+      <p class="lede">CollieSocket is the notification relay on this computer. It watches for activity on each Signal account and sends a wake-up to your devices.</p>
+      <p class="row"><a class="button-link" href="#enroll/add" id="add-account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
+      <h3>Authorized devices</h3>
+      <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
+      <p id="devices-empty" role="status">Checking authorized devices…</p>
+      <div id="devices-list" hidden></div>
+      <p id="devices-result" role="status" hidden></p>
     </div>
-    <h3>Authorized devices</h3>
-    <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
-    <p id="devices-empty" role="status">Checking authorized devices…</p>
-    <ul id="devices-list" class="device-list" hidden></ul>
-    <p id="devices-result" role="status" hidden></p>
+    <div id="pair-page" hidden>
+      <a href="#enroll">← Accounts &amp; devices</a>
+      <p id="pair-intro" class="lede"></p>
+    </div>
+    <div id="pairing-workspace">
+      <section class="pairing" aria-label="Pair devices">
+        <p id="pair-readiness">Checking background services…</p>
+        <p id="pair-provider-setup" hidden>In your push distributor on your phone (such as ntfy or Collie Fetch), add <code id="pair-push-origin"></code> and enter the subscriber credentials from <a href="#remote">Push Server &amp; Public Access</a>.</p>
+        <p class="row"><button id="pair-new" type="button" aria-describedby="pair-readiness" disabled>Show account QR</button> <button id="pair-cancel" class="secondary" type="button" hidden>Cancel QR</button></p>
+        <p id="pair-other" hidden>A QR for a different pairing is still open. Creating a code here will cancel that QR.</p>
+        <div id="pair-feedback">
+          <p id="pair-msg" role="status" hidden></p>
+          <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br>Single-use QR · Expires in <span id="pair-countdown" class="timer"></span></figcaption></figure>
+          <p id="pair-route-help" class="note" hidden></p>
+          <details id="pair-fallback" hidden>
+            <summary>Paste pairing request</summary>
+            <p class="note">Choose <strong>Share pairing request</strong> in Collie IM and paste the text here before this QR code expires.</p>
+            <label>Pairing request<textarea id="pair-request" rows="4" autocomplete="off" spellcheck="false"></textarea></label>
+            <p class="row"><button id="pair-submit" type="button" class="secondary" disabled>Submit pairing request</button></p>
+          </details>
+          <p id="pair-result" role="status" hidden></p>
+        </div>
+      </section>
+    </div>
   </section>
 
   <section id="kup" aria-labelledby="kup-title" data-capability="desktop" data-kde hidden>

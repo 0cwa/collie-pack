@@ -10,6 +10,7 @@
 //! * A URL the user already serves (own relay, port forward, LAN). Where TLS ends is up to them.
 //!
 //! A route never changes its public URL by itself: a name collision fails rather than picking another name.
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -19,6 +20,36 @@ use std::{
 };
 
 const MAX_OBSERVATION_BYTES: usize = 16 * 1024;
+
+// cloudflared decodes a base64 JSON credential before starting a named tunnel.
+// Check the shape locally, without logging any fields or contacting the provider.
+fn valid_cloudflare_token(value: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Token {
+        a: String,
+        t: String,
+        s: String,
+    }
+    if value.len() > 4096 {
+        return false;
+    }
+    let Some(token) = STANDARD
+        .decode(value)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Token>(&bytes).ok())
+    else {
+        return false;
+    };
+    !token.a.trim().is_empty()
+        && token.t.len() == 36
+        && token.t.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+        && STANDARD
+            .decode(token.s)
+            .is_ok_and(|bytes| !bytes.is_empty())
+}
 
 fn default_ssh_port() -> u16 {
     22
@@ -326,7 +357,7 @@ impl Files {
         if let Route::Cloudflare { .. } = route {
             match cloudflare_token.map(str::trim).filter(|t| !t.is_empty()) {
                 Some(t) => {
-                    if t.len() > 4096 || !t.bytes().all(|b| b.is_ascii_graphic()) {
+                    if !valid_cloudflare_token(t) {
                         return Err(
                             "That does not look like a Cloudflare tunnel token. Paste the token without spaces."
                                 .into(),
@@ -384,7 +415,7 @@ impl Files {
     fn read_cloudflare_token(&self) -> Result<String, String> {
         fs::read_to_string(self.cloudflare_token())
             .ok()
-            .filter(|t| !t.is_empty() && t.len() <= 4096 && t.bytes().all(|b| b.is_ascii_graphic()))
+            .filter(|t| valid_cloudflare_token(t))
             .ok_or_else(|| "The saved Cloudflare tunnel token is missing or invalid. Edit settings and paste the token again.".into())
     }
 
@@ -921,6 +952,10 @@ mod tests {
         (d, f)
     }
 
+    fn test_credential() -> String {
+        STANDARD
+            .encode(br#"{"a":"test","t":"12345678-1234-1234-1234-123456789abc","s":"dGVzdA=="}"#)
+    }
     #[test]
     fn routes_validate_and_give_stable_urls() {
         let t = Route::Tuns {
@@ -1030,11 +1065,23 @@ mod tests {
                 EndpointPolicy::SelfHostedOnly
             )
             .is_err());
-        f.save(&cf, Some(" eyJhIjoiYiJ9 "), EndpointPolicy::SelfHostedOnly)
-            .unwrap();
+        for invalid in ["printable-garbage", "eyJhIjoiYiJ9"] {
+            write_private(&f.cloudflare_token(), invalid.as_bytes()).unwrap();
+            assert!(f.save(&cf, None, EndpointPolicy::SelfHostedOnly).is_err());
+            assert!(f
+                .save(&cf, Some(invalid), EndpointPolicy::SelfHostedOnly)
+                .is_err());
+        }
+        let credential = test_credential();
+        f.save(
+            &cf,
+            Some(&format!(" {credential} ")),
+            EndpointPolicy::SelfHostedOnly,
+        )
+        .unwrap();
         assert_eq!(
             fs::read_to_string(f.cloudflare_token()).unwrap(),
-            "eyJhIjoiYiJ9"
+            credential
         );
         f.save(&cf, None, EndpointPolicy::SelfHostedOnly).unwrap();
         assert_eq!(
@@ -1125,14 +1172,15 @@ mod tests {
         let cf = Route::Cloudflare {
             hostname: "push.example.org".into(),
         };
-        f.save(&cf, Some("tok"), EndpointPolicy::SelfHostedOnly)
+        let credential = test_credential();
+        f.save(&cf, Some(&credential), EndpointPolicy::SelfHostedOnly)
             .unwrap();
         let c = tunnel_command(&cf, &f, Path::new("ssh"), Path::new("cf"), 18081)
             .unwrap()
             .unwrap();
         assert_eq!(c.args, ["tunnel", "--no-autoupdate", "run"]);
-        assert_eq!(c.envs, [("TUNNEL_TOKEN".to_string(), "tok".to_string())]);
-        assert!(!c.args.iter().any(|a| a.contains("tok")));
+        assert_eq!(c.envs, [("TUNNEL_TOKEN".to_string(), credential.clone())]);
+        assert!(!c.args.iter().any(|a| a.contains(&credential)));
 
         let funnel = Route::Funnel {
             hostname: "box.t.ts.net".into(),

@@ -1493,6 +1493,11 @@ impl Supervisor {
                 return Reply::err("The saved public route changed after confirmation. Refresh status and confirm the current route.");
             }
         }
+        if let Some(b) = &self.barkup {
+            if let Err(e) = b.restrict_to(None) {
+                return Reply::err(e);
+            }
+        }
         if let Err(e) = self.dirs.remote().clear() {
             let effective = self.dirs.remote().load();
             if effective != services.saved_route {
@@ -1500,15 +1505,6 @@ impl Supervisor {
                 services.saved_route = effective.clone();
                 services.route_error = Some("Route files changed but cleanup did not finish. Review settings and try again.".into());
                 services.remote = None;
-                if let Some(b) = &self.barkup {
-                    let origin = effective.as_ref().map(|config| config.route.public_url());
-                    if let Err(error) = b.restrict_to(origin.as_deref()) {
-                        log(
-                            &self.dirs,
-                            &format!("Public route changed. Check private backups: {error}"),
-                        );
-                    }
-                }
                 self.update_relay_policy(&mut services, effective.as_ref());
             }
             return Reply::err(e);
@@ -1517,14 +1513,6 @@ impl Supervisor {
         services.saved_route = None;
         services.route_error = None;
         services.remote = None;
-        if let Some(b) = &self.barkup {
-            if let Err(e) = b.restrict_to(None) {
-                log(
-                    &self.dirs,
-                    &format!("Public route removed. Check private backups: {e}"),
-                );
-            }
-        }
         self.update_relay_policy(&mut services, None);
         self.invalidate_devices();
         drop(services);
@@ -1801,6 +1789,13 @@ impl Supervisor {
                     return Reply::err(
                         "Pack’s SSH key for this tunnel is missing. Open Push Server & Public Access and try again.",
                     );
+                }
+                // A failed earlier write must never revive consent when an old URL returns.
+                if let Some(b) = &self.barkup {
+                    let current = services.saved_route.as_ref().map(|c| c.route.public_url());
+                    if let Err(e) = b.restrict_to(current.as_deref()) {
+                        return Reply::err(e);
+                    }
                 }
                 if let Err(e) = files.save(&route, cloudflare_token.as_deref(), endpoint_policy) {
                     return Reply::err(e);

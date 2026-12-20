@@ -80,16 +80,22 @@ impl Barkup {
         Ok(())
     }
 
+    // A route may be removed only once the consent change is durable.
+    // Restarting private service is best-effort and must never prevent removal.
     pub fn restrict_to(&self, origin: Option<&str>) -> Result<(), String> {
-        if self
-            .tunnel_origin()
-            .is_some_and(|saved| Some(saved.as_str()) != origin)
+        let flag = match fs::read_to_string(&self.flag) {
+            Ok(flag) => flag,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("Could not check remote backup access: {e}")),
+        };
+        if flag
+            .strip_prefix("tunnel ")
+            .is_some_and(|saved| Some(saved) != origin)
         {
-            // Revoke first, even if the private service cannot restart.
-            self.stop();
             fs::write(&self.flag, b"phone")
                 .map_err(|e| format!("Could not revoke remote backups: {e}"))?;
-            self.set_enabled(true, true, None)?;
+            self.stop();
+            let _ = self.set_enabled(true, true, None);
         }
         Ok(())
     }
@@ -398,7 +404,13 @@ mod tests {
         assert!(!serde_json::to_string(&status)
             .unwrap()
             .contains("only-for-sidecars"));
+        service.restrict_to(Some(origin)).unwrap();
+        assert_eq!(service.tunnel_origin().as_deref(), Some(origin));
+        service.restrict_to(None).unwrap();
+        assert_eq!(fs::read(&service.flag).unwrap(), b"phone");
         service.set_enabled(false, false, None).unwrap();
+        fs::create_dir(&service.flag).unwrap();
+        assert!(service.restrict_to(None).is_err());
         assert!(service.tunnel_origin().is_none());
     }
 

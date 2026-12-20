@@ -9,8 +9,9 @@ cross-repository execution rules.
 | `collie-pack` | Tauri desktop app, Android spare-phone host app (`android/`), sidecar lifecycle, UnifiedPush setup, packaging and combined integration work |
 | `colliesocket` | Signal-facing sender, enrollment, server, encrypted-push contract and canonical fixtures |
 | `collie-whistle` | Push provider and its conformance tests |
+| `collie-barkup` | Encrypted V2 backup sidecar and the [backup/v1 service contract](https://github.com/0cwa/collie-barkup/tree/main/contracts/backup/v1) |
 | `collieim-android` | Android app source, upstream merges and app-owned build/release workflows |
-| `collie-fetch` | Separate Android distributor; six modules (`:core`, `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`) implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path switching (JVM-tested); Pack QR setup, real-phone Doze/battery/process-death acceptance and public/F-Droid release remain (use ntfy for daily use until then) |
+| `collie-fetch` | Separate Android distributor |
 | `collie-release-engineering` | Native inputs, distribution feeds and shared release tooling |
 
 ## Cross-repository execution
@@ -21,8 +22,8 @@ cross-repository execution rules.
   changes pin the Socket commit and verify copied contract files against a hash
   manifest, adding that check where it is missing.
 - The provider and distributor treat push payloads as opaque bytes. Pack runs
-  CollieSocket and Collie Whistle as independent sidecars; neither depends on
-  Pack.
+  CollieSocket, Collie Whistle and Collie Barkup as independent sidecars.
+  None may depend on Pack.
 - Signal and Molly upgrades land as real upstream merges in app PRs, following
   the [development cycle](https://github.com/0cwa/collie-release-engineering/blob/main/docs/DEVELOPMENT-CYCLE.md).
   Record dependencies and the tested source in the relevant pull request.

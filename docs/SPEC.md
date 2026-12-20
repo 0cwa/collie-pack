@@ -1,268 +1,216 @@
 # Collie Pack spec
 
-Collie Pack was previously called Collie Fetch. That name now
-means the Android distributor below, so older records using it refer to Pack.
+## Product goals
 
-Collie Pack is one install that gives Collie self-hosted push notifications.
-A normal desktop install requires no VPN on the phone, Docker, root, or always-on Linux box.
+One install gives Collie users self-hosted push notifications and optional
+encrypted backups. A normal desktop install needs no phone VPN, Docker, root
+or always-on Linux box. Older records call Pack “Collie Fetch”. That name
+now refers to the Android distributor.
 
-## Parts
+This plan takes precedence over [earlier designs](../provenance/architecture/README.md).
+See [repository responsibilities and sidecar pins](REPOSITORY_BOUNDARIES.md)
+and [implementation notes and earlier checks](IMPLEMENTATION_NOTES.md).
 
-Repository ownership and cross-repository rules live in
-[Repository responsibilities](REPOSITORY_BOUNDARIES.md).
+## Architecture
 
 | Part | Job | State |
 | --- | --- | --- |
 | CollieSocket | Watches a linked Signal device, sends encrypted wakes, accepts endpoint updates | Encrypted push v1–v4, ordered imports and per-receiver revocation |
-| Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
-| Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy for daily use; Collie Fetch's six modules (`:core`, `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`) are implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path switching (JVM-tested); Pack QR setup, real-phone Doze/battery/process-death acceptance and public/F-Droid release remain |
+| Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented. See the [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
+| Distributor | Maintains the phone connection and delivers pushes to apps | Use ntfy for daily use while Collie Fetch awaits phone acceptance and release |
+| Collie Barkup | Stores encrypted V2 archives | Local service with opt-in private HTTPS |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
 | Pack desktop | Tauri desktop host with native sidecars on Linux, macOS and Windows | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
 
-**Wake path.** Signal → CollieSocket → push server → phone distributor → Collie IM.
-CollieSocket encrypts wakes with RFC 8291. The push server (Whistle or ntfy)
-and the distributor (ntfy today, Collie Fetch later) handle opaque ciphertext.
-Collie IM's connector decrypts locally. Operators can still see metadata such
-as IP addresses, timing and topics. Keyed v2–v4 enrollments also support
-authenticated endpoint updates over Signal. Legacy unkeyed MollySocket mode
-uses plaintext wakes and has no authenticated endpoint-update path.
+Signal → CollieSocket → push server → phone distributor → Collie IM.
+CollieSocket connects outbound and exposes readiness on loopback. Only
+Whistle may use Pack's public push routes. Each sidecar runs independently.
 
-**Network boundary.** CollieSocket is an outbound-only Signal relay, with
-loopback readiness for local supervision. It needs no inbound port or tunnel.
-Collie Whistle is the optional inbound UnifiedPush server and the only Pack
-service a public tunnel or reverse proxy exposes.
+## Push notifications
 
-**Settings and fallback.** Configure the server URL and subscriber credentials
-in the phone distributor before pairing. Collie IM owns the
-relay link and the only active fallback today, automatic Signal WebSocket.
-Pack hosts services and pairs phones. Multi-provider push failover is
-deferred to Collie Fetch.
+### Pairing
 
-## Reaching the provider
+Configure the URL and subscriber credentials in the distributor before
+pairing. Pack guides users through provider choice, ntfy configuration,
+pairing and Collie IM's push test. Saved routes and verified devices
+determine where setup starts. The phone chooses its endpoint. Pack cannot
+enforce the user's choice or consent to later changes.
 
-Provider routes are subject to the configured destination policy:
+- Scan a single-use `pair_bridge` QR. CollieSocket's `pairing listen-signal`
+  receives the sealed request through Signal without an inbound port.
+  A local submit listener requires explicit `--listen`.
+- If Signal delivery fails, Devices accepts sealed text while the QR is
+  active. Require HTTPS outside trusted local networks. Compose retains
+  local container exec pairing and the CLI supports file recovery.
+- Desktop and headless hosts show v4 receiver status and allow individual
+  revocation. A single-use `add_receiver` offer includes the bridge device ID
+  in the transport wrapper. A v3 primary can keep its enrollment.
 
-- **Public ntfy:** guided phone setup with a disclosure of operator-visible metadata; nothing exposed at home. The phone supplies the endpoint. Pack does not enforce the phone’s selection or consent to later endpoint updates.
-- **SSH reverse tunnel:** the [hosted guide](../hosted/README.md#use-your-own-ssh-relay)
-  supplies a user service for self-hosted sish, with SNI passthrough so TLS ends at
-  the provider machine. Pack desktop drives tuns.sh (hosted sish) itself, with TLS ending at tuns.sh.
-- **Cloudflare Tunnel:** Pack desktop runs the bundled `cloudflared` with the user's tunnel token,
-  labelled as a setup where TLS ends at Cloudflare.
-- **Tailscale Funnel:** the user runs `tailscale funnel` outside the sandbox; TLS ends on their computer.
+### Delivery and recovery
 
-Your own server, LAN, port forwarding or an existing tunnel work by entering a URL.
-Pack publishes only token-guarded Whistle on port 18081. The optional KDE
-provider stays on loopback on port 18080. The public origin and `up=1` are
-required by the relay when Pack hosts public Whistle, unless the operator
-explicitly allows external destinations. See [Push Server & Public Access](../desktop/README.md#push-server--public-access).
+For encrypted enrollments, CollieSocket uses RFC 8291. The provider and
+distributor see ciphertext. Operators can observe IP addresses, timing and
+topics. Collie IM keeps the full endpoint keys and rejects plaintext or
+failed decryption. Never infer `urgent` or `test` from substrings.
+Validate schema, instance, version, epoch, expiry and
+replay before side effects. Preserve ordered v3 import intents, exact replay
+handling, durable transition recovery and receiver-level observer admission.
 
-Rules:
+Legacy MollySocket is a separate per-enrollment choice. It sends plaintext
+wakes without message text and requires manual endpoint changes.
 
-- A tunnel name collision fails. It never generates a replacement URL.
-- Keep the same HTTPS hostname across reconnects. Reconnecting that route
-  leaves the phone's enrollment unchanged.
-- Never silently switch between TLS ending at home and at a provider.
-- The headless Docker/Podman Compose route targets Raspberry Pi (ARM64) and
-  AMD64, with outbound-only CollieSocket, optional Collie Whistle or ntfy, and
-  optional exposure profiles. The normal desktop install keeps its native and
-  Flatpak paths.
-- The headless administration UI serves HTTP on loopback only. Remote access
-  goes through a local TLS reverse proxy or secure tunnel and still requires the
-  web session token.
-- The optional [Collie Barkup profile](../compose/README.md#optional-collie-barkup)
-  serves encrypted V2 backups on loopback and stores backup data and device
-  state in its own volume. It uses a separate network from Whistle's routes.
+While locked, the v1 receiver and v2 update path drop encrypted wakes and
+catch up on unlock. Seal endpoint changes outside the passphrase store and
+resume on unlock. A “may have messages” notice requires successful decryption.
+Making push keys readable while locked requires separate key-storage and
+contract review.
 
-## Provider
+Collie IM owns the relay link and automatic Signal WebSocket fallback.
+It applies a two-minute urgent-message miss rule, checks the path every
+60 seconds and switches to WebSocket with a warning after two failures.
+**Test my push**
+sends an endpoint update at a fresh epoch and waits for `subscription_updated`. A missing confirmation
+cannot identify which hop failed. Show the check as unavailable for unkeyed
+servers. A dedicated control ping returning a test push remains planned.
 
-Collie Whistle's protocol scope and conformance tests live in the
-[Collie Whistle spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md).
-Pack builds it as an independent executable sidecar; each route owns its
-[sidecar pins](REPOSITORY_BOUNDARIES.md#pack-sidecar-pins).
+### Endpoint updates over Signal
 
-## Endpoint updates over Signal
-
+Keyed v2–v4 enrollments support authenticated changes.
 The [v2 contract](https://github.com/0cwa/colliesocket/tree/main/contracts/encrypted-push/v2)
 owns control framing, authentication, event negotiation, epoch and retry rules.
 The [v3 contract](https://github.com/0cwa/colliesocket/tree/main/contracts/encrypted-push/v3)
 adds explicitly negotiated import intent and event identity. Preserve the
-compatibility rules for existing v1/v2 enrollments; adding v3 fields to an older
+compatibility rules for existing v1/v2 enrollments. Adding v3 fields to an older
 protocol does not upgrade it. Server migration and enrollment steps belong in
 the [Socket operator guide](https://github.com/0cwa/colliesocket/blob/main/docs/encrypted-push-v2.md).
 
 The phone sends the endpoint update to its own Signal account. Only CollieSocket's
-per-device copy contains the authenticated control blob; other linked devices
+per-device copy contains the authenticated control blob. Other linked devices
 receive a normal sync message. This needs no public enrollment port. The server
 commits an accepted update before acknowledging Signal. Only the matching
 encrypted confirmation received through the new subscription completes the
-phone's pending update; a successful Signal send or provider 2xx does not.
+phone's pending update.
 
-A second route (the same blob as a push to a mailbox CollieSocket subscribes to)
-is added only if testing shows the locked-phone gap matters.
+Consider a push mailbox carrying the same blob only if testing shows a
+locked-phone delivery gap.
 
-Local sidecar interoperability evidence is recorded in
-[Pack PR #12](https://github.com/0cwa/collie-pack/pull/12) and
-[PR #22](https://github.com/0cwa/collie-pack/pull/22), including keyed v2/v3 imports
-and exact synthetic ciphertext delivery to an isolated KDE test app. Use the
-[route's build script](REPOSITORY_BOUNDARIES.md#pack-sidecar-pins) for current pins.
+## Encrypted backups
 
-## Collie IM receiver
+**Current.** Barkup stores V2 archives exclusively. `backup/v1` identifies
+the service protocol. Collie IM creates
+encrypted snapshots from phone history and available attachments. It reuses
+matching media already on the server and resumes interrupted uploads.
+CollieSocket credentials play no role in backups. The phone client requires
+HTTPS. The local-only code works on the computer itself. [Phone mode](../desktop/README.md#back-up-a-phone) adds private HTTPS on TCP 18083 for one trusted account.
 
-- Keep the full endpoint keys. Reject anything that did not decrypt.
-- Validate against the schema instead of the `urgent`/`test` substring checks.
-- Check instance, version, epoch, expiry and replay before any side effect.
-- Preserve ordered v3 import intents, exact replay handling, durable transition recovery and receiver-level observer admission.
-- Store new endpoints that arrive while locked.
-- Keep working with stock MollySocket, chosen per enrollment. An encrypted
-  enrollment never accepts plaintext wakes.
+### Phone backups in Collie IM TrailBlazer Beta
 
-Implementation review is recorded in [Collie IM PR #108](https://github.com/0cwa/collieim-android/pull/108).
-The synthetic receiver proof in [PR #132](https://github.com/0cwa/collieim-android/pull/132)
-covered status, wake receipt, altered ciphertext and exact replay through stock
-ntfy over USB loopback. It does not establish the remaining acceptance below.
+- Choose **Back up to my computer** on the primary phone and scan Pack's
+  one-time QR. Verify the paired computer on LAN or optional private
+  Tailscale without manual URL, certificate or token entry. Never fall back
+  to public Funnel or Whistle. Keep the recovery key on the phone and
+  prompt the user to save a separate copy.
+- Keep one due backup per destination. Support overnight windows, charging
+  only and running after local backups. Local work takes priority. Pause
+  uploads between chunks and release resources. An offline destination
+  must never delay local work.
+- Default to unmetered connections. For a VPN marked metered, allow an
+  explicit exception only over verified unmetered Wi-Fi. Keep traffic on
+  the VPN and pause on cellular or uncertain routes under this exception.
+  Recheck network, time and charging changes and local backup completion.
+  Resume the same archive when eligible.
+- Show the computer, verified route, activity or wait reason, missing media
+  and last successful backup. Show no percentage while checking files.
+  Count each selected encrypted media file once. Split bytes into already
+  present, newly confirmed and remaining. Show incremental progress separately.
+  Reconcile server offsets after retries. Update success only after snapshot
+  confirmation.
 
-**Locked phones:** the current v1 receiver and endpoint-update v2 keep the contract's
-locked-wake gate, dropping encrypted wakes and catching up on unlock. Endpoint changes
-are sealed outside the passphrase store and resumed on unlock. Restoring "may have
-messages" only for pushes that really decrypted remains an unfinished requirement.
-Making the push key readable while locked needs a separate reviewed key-storage and
-contract change; endpoint-update v2 does not implement it. Audited
-`unifiedpush-connector` 3.3.6 stores default WebPush P-256 keys in
-credential-encrypted SQLite (`databases/unifiedpush-connector`, `privkey` AES-GCM
-wrapped with AndroidKeyStore alias `"UnifiedPush"`, `auth` plaintext Base64),
-unreadable Before First Unlock and readable After First Unlock including while
-screen- or passphrase-locked.
+## Hosting
 
-**CollieSocket failure:** Collie IM #96 implements the two-minute urgent-message miss
-rule and a 60-second path check, switching to automatic WebSocket mode after two
-failures and showing a warning. Its "test my push" button uses an endpoint update at
-a fresh epoch and waits for `subscription_updated`; the current contract has no
-control-ping message that returns a `test` push. That dedicated ping remains an
-unfinished protocol requirement. Report only the hop the phone can establish: no
-confirmation cannot distinguish CollieSocket from the provider. Stock/unkeyed servers
-show the check as unavailable, not failed. Background WebSocket recovery still needs
-the acceptance below.
+### Push routes
 
-## Desktop integration
+Apply the configured destination policy to every route.
 
-Pack shows KDE's current provider and can switch it to local Whistle in one
-explicit action with a saved restore point. It ships no D-Bus distributor of its own. A contentless
-"new Signal activity" notice is optional and off by default. Flatpak comes first.
-Overview separates phone notifications, KDE notifications, encrypted backups and
-background services. A verified unpaired user can follow a transient four-step
-phone setup through provider choice, ntfy, pairing and the Collie IM push test;
-saved route state and verified device status determine the entry point. Provider
-readiness does not establish phone delivery.
+| Route | Exposure and TLS |
+| --- | --- |
+| Public ntfy | Disclose visible metadata during setup. Nothing exposed at home. |
+| Desktop tuns.sh | Pack runs SSH. TLS ends at tuns.sh. |
+| [Self-hosted sish](../hosted/README.md#use-your-own-ssh-relay) | The user service forwards SNI. TLS ends at the provider machine. |
+| Cloudflare Tunnel | Pack runs bundled `cloudflared` with the user's token. Disclose TLS termination at Cloudflare. |
+| Tailscale Funnel | Users run `tailscale funnel` outside the sandbox. TLS ends on their computer. |
+| Own HTTPS URL | Existing server, LAN, port forwarding or tunnel. |
 
-The [desktop guide](../desktop/README.md) owns lifecycle, local provider,
-KUnifiedPush setup, pairing, packaging and test instructions. The separate
-supervisor keeps hosting after the window closes and owns the KDE system tray
-icon that reopens the window. It can start at login through the Background
-portal. Phone enrollment uses public ntfy, an independently
-reachable HTTPS provider, or [Push Server & Public Access](../desktop/README.md#push-server--public-access),
-which adds a token-guarded provider on `127.0.0.1:18081` behind tuns.sh,
-Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address. Live tunnel and
-phone acceptance remain unproven. Independent sidecars do not require an
-embeddable CollieSocket API.
-Overview offers Collie Barkup as a desktop sidecar, off by default and bound
-to `127.0.0.1:18082`. Pack shows the path to its private backup folder and keeps
+[Desktop public routes](../desktop/README.md#push-server--public-access)
+target token-guarded Whistle on `127.0.0.1:18081`. KDE stays on loopback
+port 18080. Enforce the public origin and `up=1` unless the operator allows
+external destinations. Reject name collisions. Preserve hostname and enrollment
+on reconnect. Never silently change where TLS ends.
+
+### Desktop
+
+The [desktop guide](../desktop/README.md) covers setup, lifecycle and packaging.
+Flatpak comes first. Overview separates phone notifications, KDE notifications,
+backups and background services. The supervisor survives window closure,
+owns the KDE tray icon that reopens the window and supports login startup via
+the Background portal. Pack can switch KDE's displayed provider to local
+Whistle in one explicit action with a saved restore point. It ships no D-Bus
+distributor. A contentless “new Signal activity” notice defaults to off.
+
+Overview offers Collie Barkup as a desktop sidecar, off by default. Local
+HTTP stays on `127.0.0.1:18082` in both modes. Pack shows the path to its private backup folder and keeps
 archive data and pairing state under separate directories in its own data
 area. Disabling the sidecar stops the listener and retains those files. The
-ten-minute, single-use backup/v1 offer is for clients on this computer.
+local code and phone QR are separate, single-use offers valid for ten minutes.
 Native package builds target Linux x86-64 AppImage, macOS Apple silicon and Intel DMGs and Windows x86-64 NSIS. KDE push integration is Linux-specific.
 
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
-## Current priorities
+### Other hosts
 
-1. Phase 1 — enrollment introspection and desktop/hosted endpoint and token policy.
-2. Phase 2 — Pack's four Services/Devices views and Collie IM UX cleanup.
-3. Phase 3 — headless Compose, CLI and shared web UI implemented. Seven config
-   variants passed. Equivalent pinned AMD64 test images passed relay-only,
-   authenticated optional Whistle and pairing through container replacement.
-   The exact wrappers stopped at the host policy for the Docker Hub Rust image.
-   Equivalent upstream inputs ran natively on ARM64. Full ARM64 Compose and
-   wrapper runs remain unverified.
-4. Phase 4a — single-use `pair_bridge` QR pairing is the primary desktop flow.
-   The phone sends the sealed request through Signal (CollieSocket's
-   `pairing listen-signal`), so Pack opens no inbound port; a local submit
-   listener needs an explicit `--listen`. While the QR is active, the shared
-   Devices view can accept sealed text from the phone when Signal delivery fails. HTTPS is required
-   when exposed outside a trusted local network. Compose keeps its local
-   container exec flow and file-based recovery stays in the CLI.
-5. Phase 4b — Pack exposes CollieSocket v4 receiver status and per-device
-   revocation. Desktop and headless add single-use `add_receiver` offers with the
-   bridge device ID in the transport wrapper. A v3 primary can keep its enrollment.
-6. Real-phone acceptance — linked-device QR pairing, live Signal wakes,
-   per-receiver revocation, tunnel reconnect and Doze/idle.
-7. Phase 5 — native Kotlin Collie Fetch distributor: six modules (`:core`,
-   `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`)
-   implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path
-   switching (JVM-tested). Pack QR setup, real-phone Doze/battery/process-death
-   acceptance and public/F-Droid release remain; use ntfy for daily use until
-   then.
-8. Pack for Android (`android/`, `dev.collie.pack`): spare-phone hosting with no
-   root and no Docker. A `:host` `specialUse` foreground service supervises
-   `libcollie_pack_headless.so`, which supervises independent 16 KB-aligned PIE
-   sidecars (`libcolliesocket.so`, token-gated `libcollie_whistle.so`,
-   pure-Rust `libpack_tunnel.so`, and `libcloudflared.so`) via inherited
-   loopback listener FDs (`WHISTLE_LISTEN_FD`, `READY_LISTEN_FD`). A pure
-   Jetpack Compose UI talks `proto.rs` over `LocalSocket` (`supervisor.sock`,
-   mode `0600`) with zero loopback HTTP admin server. Two-emulator API 35 proof
-   verified Recents-swipe survival, unplugged forced-Doze delivery over HTTPS,
-   and clean Stop teardown; multi-hour physical spare-phone soak remains.
+- [Headless Compose](../compose/README.md#optional-collie-barkup) targets
+  ARM64 Raspberry Pi and AMD64 with Docker or Podman, optional Whistle or
+  ntfy and optional exposure profiles. Keep HTTP administration on loopback.
+  Remote access requires a TLS proxy or secure tunnel plus the session token.
+  Barkup uses loopback, a separate network from Whistle and its own volume
+  for archives and device state.
+- The [hosted Linux guide](../hosted/README.md) covers persistent unprivileged
+  user services, DNS, TLS, proxy and subscriber authentication. No Docker,
+  phone VPN, root for application installation or always-on local computer
+  is required. [Optional Barkup](../hosted/README.md#optional-collie-barkup)
+  has private storage and loopback pairing.
+- Pack for Android hosts independent sidecars on a spare phone without root
+  or Docker. The foreground supervisor uses a private local socket for
+  administration and exposes no HTTP admin server.
 
-## Testing
+## Acceptance requirements
 
-1. Existing CollieSocket tests against a fake provider.
-2. Inject a push into Collie IM on an emulator or phone.
-3. Fake Signal websocket, compiled out of release builds.
-4. Real ntfy, then a second independent distributor. Check binary payloads survive,
-   and measure latency and recovery against targets set beforehand.
-5. A real account last, numberless if that is possible.
+Start with fake-provider tests, injected phone pushes and a fake Signal
+WebSocket compiled out of release builds. Test real ntfy and a second
+independent distributor for binary fidelity, latency and recovery against
+predefined targets. Use a real account last, numberless if possible.
+Provider readiness and HTTP success alone cannot establish phone delivery.
 
-A provider 2xx means the provider accepted the message, not that the phone got it.
+### Outstanding checks
 
-## Later
+- Live linked-device pairing, Signal wakes, per-receiver revocation, public
+  and hosted delivery, tunnel reconnect and background WebSocket recovery.
+  Test desktop tuns.sh with TLS ending there and self-hosted sish with SNI
+  passthrough separately.
+- Physical phone Doze, battery, lock, process death and hour-scale recovery.
+  Collie Fetch still needs Pack QR setup, real-phone acceptance and public
+  and F-Droid releases. Run a multi-hour spare-phone hosting test.
+- Downstream account isolation, backup and SQLCipher process-kill recovery,
+  and restoring messages and an older attachment to a fresh phone using the
+  saved key without the original phone.
+- Full ARM64 Compose and wrapper runs.
+
+## Future work and exclusions
 
 - Parallel wake senders: a second CollieSocket as its own linked device.
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the
   [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).
 
-## Not doing
-
-- A P2P push mesh.
-- A distributor inside Collie IM.
-- CollieSocket sending messages back over Signal.
-
-## Remaining acceptance
-
-The initial Flatpak and SNI experiments are recorded in
-[Pack PR #8](https://github.com/0cwa/collie-pack/pull/8). Still unproven:
-
-- Live Signal-account delivery, public phone reachability and delivery after tunnel reconnect.
-- Doze, battery use, locked-phone behavior and hour-scale background delivery/recovery.
-- Ordinary downstream account isolation and backup/SQLCipher process-kill recovery.
-- Starting and recovering WebSocket mode from the background on current Android.
-- tuns.sh compatibility with the required SNI passthrough behavior.
-
-Earlier design records are in [provenance/architecture](../provenance/architecture/README.md).
-Where they differ, this spec wins.
-
-## Hosted server route
-
-The [hosted guide](../hosted/README.md) owns the user-operated Linux server
-installation, service lifecycle, HTTPS proxy, subscriber authentication and
-configured-origin/`up=1` endpoint policy. It runs independent sender/provider
-sidecars as unprivileged user services. This route needs persistent services,
-DNS, TLS and proxy administration; it requires no phone VPN, Docker, root for
-the application install or always-on local computer.
-
-The hosted installer also offers [Collie Barkup](../hosted/README.md#optional-collie-barkup)
-as a separate user service with private persistent storage and loopback
-backup/v1 pairing.
-
-Local TLS and fake-Signal evidence is recorded in
-[Pack PR #20](https://github.com/0cwa/collie-pack/pull/20). Phone delivery through
-the hosted route remains unproven.
+Exclude P2P push meshes, an embedded distributor in Collie IM and outbound
+Signal messages from CollieSocket.

@@ -35,5 +35,5 @@ zbus = { version = "5", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
-collie-windows-private-files = { git = "https://github.com/0cwa/colliesocket", rev = "81361844f593a01df608669bbeb72ca3c365b872" }
+collie-windows-private-files = { git = "https://github.com/0cwa/colliesocket", rev = "80d1702c83a0b01f9090cf478fe3d2f6410603cf" }
 windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }

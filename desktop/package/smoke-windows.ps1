@@ -63,6 +63,16 @@ try {
         Start-Sleep -Milliseconds 500
     } until ((Get-Date) -gt $deadline)
     if (!$status.whistle.responding -or !$status.barkup.service.responding -or !$status.devices_verified) {
+        if (!$status.devices_verified) {
+            $config = Join-Path $stateRoot 'colliesocket/config.toml'
+            $relayOutput = & "$install/colliesocket.exe" -c $config enrollment status 2>&1
+            $relayExit = $LASTEXITCODE
+            $reason = 'unclassified'
+            foreach ($code in 'unsafe_secret_file', 'invalid_configuration', 'invalid_secret_file', 'state_unavailable', 'unsafe_state_path') {
+                if ($relayOutput -match $code) { $reason = $code; break }
+            }
+            Write-Host "Direct relay status exit=$relayExit reason=$reason"
+        }
         throw "Relay devices verified=$($status.devices_verified), Whistle ready=$($status.whistle.responding) state=$($status.whistle.state), Barkup ready=$($status.barkup.service.responding) state=$($status.barkup.service.state)"
     }
     Invoke-Pack @{cmd='barkup_pair_create'} | Out-Null

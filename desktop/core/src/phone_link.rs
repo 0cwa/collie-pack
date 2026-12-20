@@ -72,10 +72,11 @@ pub fn ensure_key(path: &Path) -> Result<String, String> {
     {
         let tmp = path.with_extension("tmp");
         let _ = fs::remove_file(&tmp);
-        let mut f = crate::private::file_options()
-            .create_new(true)
-            .open(&tmp)
-            .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        #[cfg(windows)]
+        let opened = collie_windows_private_files::create_new_file(&tmp);
+        #[cfg(unix)]
+        let opened = crate::private::file_options().create_new(true).open(&tmp);
+        let mut f = opened.map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
         f.write_all(private.as_bytes())
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;

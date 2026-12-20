@@ -609,7 +609,7 @@ dependencies = [
 [[package]]
 name = "collie-windows-private-files"
 version = "0.1.0"
-source = "git+https://github.com/0cwa/colliesocket?rev=81361844f593a01df608669bbeb72ca3c365b872#81361844f593a01df608669bbeb72ca3c365b872"
+source = "git+https://github.com/0cwa/colliesocket?rev=80d1702c83a0b01f9090cf478fe3d2f6410603cf#80d1702c83a0b01f9090cf478fe3d2f6410603cf"
 dependencies = [
  "windows-sys 0.61.2",
 ]

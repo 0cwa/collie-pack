@@ -21,6 +21,9 @@ case "$system/$arch" in
     asset=cloudflared-darwin-amd64.tgz
     digest=02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848 ;;
   MINGW*/x86_64|MSYS*/x86_64)
+    # OpenSSL for MSVC needs native Perl. Git Bash puts its minimal Perl first.
+    export OPENSSL_SRC_PERL="${OPENSSL_SRC_PERL:-C:/Strawberry/perl/bin/perl.exe}"
+    "$OPENSSL_SRC_PERL" -MLocale::Maketext::Simple -e 'die "Expected native Windows Perl" unless $^O eq "MSWin32"'
     suffix=.exe
     asset=cloudflared-windows-amd64.exe
     digest=2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343 ;;

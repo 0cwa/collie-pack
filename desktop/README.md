@@ -200,7 +200,9 @@ Run the command below from `desktop/` with the four native executables
 `colliesocket`, `collie-whistle`, `collie-barkup` and `cloudflared` in one
 directory. On Windows they have the `.exe` extension. The workflow records
 the target architecture. The sidecar builder uses pinned source revisions and
-checks the Cloudflare release digest. Run it with Bash (Git Bash on Windows).
+checks the Cloudflare release digest. Run it with Bash (Git Bash on Windows). The Windows build uses Strawberry Perl for
+OpenSSL. Set `OPENSSL_SRC_PERL` if native Perl is installed outside
+`C:/Strawberry/perl/bin`.
 
 ```sh
 bash package/sidecars.sh /path/to/sidecar-bin /path/to/build-work

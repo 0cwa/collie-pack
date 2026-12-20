@@ -8,19 +8,32 @@ on:
 permissions:
   contents: read
 jobs:
-  appimage:
-    runs-on: ubuntu-24.04
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: Linux-x86_64
+            extension: AppImage
+            bundle: appimage
+          - os: macos-15
+            artifact: macOS-arm64
+            extension: dmg
+            bundle: dmg
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install build dependencies
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2t64 libssl-dev
-          npm install --global @tauri-apps/cli@2.13.1
+      - run: npm install --global @tauri-apps/cli@2.13.1
       - name: Build pinned sidecars
         run: |
           set -euo pipefail
@@ -33,21 +46,40 @@ jobs:
             git init -q "$src"
             git -C "$src" fetch --quiet --depth=1 "https://github.com/0cwa/$repo.git" "$rev"
             git -C "$src" checkout --quiet --detach "$rev"
-            CARGO_TARGET_DIR="$RUNNER_TEMP/build" cargo build --manifest-path "$src/Cargo.toml" --locked --release --bin "$binary"
+            features=()
+            if [[ "$RUNNER_OS" == macOS && "$repo" == colliesocket ]]; then
+              features=(--features openssl/vendored)
+            fi
+            CARGO_TARGET_DIR="$RUNNER_TEMP/build" cargo build --manifest-path "$src/Cargo.toml" --locked --release --bin "$binary" "${features[@]}"
             install -m755 "$RUNNER_TEMP/build/release/$binary" "$RUNNER_TEMP/bin/$repo"
           done
+      - name: Stage Linux connector
+        if: runner.os == 'Linux'
+        run: |
           manifest=desktop/flatpak/dev.collie.Pack.yml
           url=$(sed -n 's/^ *url: //p' "$manifest")
           digest=$(sed -n 's/^ *sha256: //p' "$manifest")
           curl --fail --location "$url" --output "$RUNNER_TEMP/bin/cloudflared"
           echo "$digest  $RUNNER_TEMP/bin/cloudflared" | sha256sum --check
           chmod +x "$RUNNER_TEMP/bin/cloudflared"
-      - name: Build AppImage and check packaged executables
+      - name: Stage macOS connector
+        if: runner.os == 'macOS'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fL https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-darwin-arm64.tgz -o connector.tgz
+          echo "3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd  connector.tgz" | shasum -a 256 -c -
+          tar -xzf connector.tgz -C bin cloudflared
+      - name: Build native package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: python3 desktop/package/build.py "$RUNNER_TEMP/bin" --cli tauri
+      - name: Check packaged Linux executables
+        if: runner.os == 'Linux'
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
         run: |
-          python3 desktop/package/appimage.py "$RUNNER_TEMP/bin" --cli tauri
           image=$(realpath desktop/target/release/bundle/appimage/*.AppImage)
           cd "$RUNNER_TEMP"
           "$image" --appimage-extract >/dev/null
@@ -55,8 +87,17 @@ jobs:
             test -x "squashfs-root/usr/bin/$bin"
           done
           python3 "$GITHUB_WORKSPACE/desktop/package/smoke.py" "$image"
+      - name: Check installed macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/pack-dmg"
+          hdiutil attach desktop/target/release/bundle/dmg/*.dmg -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          contents="$mount/Collie Pack.app/Contents"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")
+          python3 desktop/package/smoke.py "$contents/MacOS/$executable"
       - uses: actions/upload-artifact@v4
         with:
-          name: Collie-Pack-Linux-x86_64
-          path: desktop/target/release/bundle/appimage/*.AppImage
+          name: Collie-Pack-${{ matrix.artifact }}
+          path: desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
           if-no-files-found: error

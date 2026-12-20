@@ -30,7 +30,7 @@
   <a href="#hosting" aria-current="page">Overview</a>
   <a href="#remote">Push Server &amp; Public Access</a>
   <a href="#enroll">Devices</a>
-  <a href="#kup" data-capability="desktop">Desktop Push &amp; System</a>
+  <a href="#kup" data-capability="desktop" data-kde>Desktop Push &amp; System</a>
 </nav>
 <main>
   <section id="hosting" aria-labelledby="hosting-title">
@@ -68,7 +68,7 @@
           <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake signals and requires manual push server updates.</p>
         </details>
       </article>
-      <article class="service" data-capability="desktop">
+      <article class="service" data-capability="desktop" data-kde>
         <h3>KDE notifications</h3>
         <p id="kde-whistle-status" role="status">Checking…</p>
         <p class="row"><a href="#kup">KDE push settings</a></p>
@@ -93,7 +93,7 @@
     <article class="service background-services">
       <h3>Background services</h3>
       <p id="background-state" class="note background-state">Checking background services…</p>
-      <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button> <a href="#kup" data-capability="desktop">Start-at-login settings</a></p>
+      <p class="row"><button class="secondary" id="start-stop" type="button" hidden></button> <a href="#kup" data-capability="desktop" data-kde>Start-at-login settings</a></p>
       <p id="services-message" role="status" hidden></p>
       <div data-slot="diagnostics" hidden></div>
     </article>
@@ -278,7 +278,7 @@
     <p id="devices-result" role="status" hidden></p>
   </section>
 
-  <section id="kup" aria-labelledby="kup-title" data-capability="desktop" hidden>
+  <section id="kup" aria-labelledby="kup-title" data-capability="desktop" data-kde hidden>
     <h2 id="kup-title" tabindex="-1">Desktop Push &amp; System</h2>
     <h3>KDE push notifications</h3>
     <p class="note">Use Pack as the push server for KDE apps on this computer.</p>

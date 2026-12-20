@@ -1,6 +1,10 @@
 'use strict';
 
 const desktopTransport = !!window.__TAURI__;
+const kdeDesktop = desktopTransport && !/Mac|Win/i.test(navigator.platform);
+if (!kdeDesktop) {
+  for (const node of document.querySelectorAll('[data-kde]')) node.hidden = true;
+}
 let webToken = null;
 let webAuthRejected = false;
 let webAuthEpoch = 0;
@@ -245,7 +249,7 @@ $('confirm-cancel').addEventListener('click', () => finishConfirm(false));
 $('confirm-ok').addEventListener('click', () => finishConfirm(true));
 $('confirm-dialog').addEventListener('cancel', (event) => { event.preventDefault(); finishConfirm(false); });
 $('confirm-dialog').addEventListener('click', (event) => { if (event.target === $('confirm-dialog')) finishConfirm(false); });
-const views = desktopTransport ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
+const views = kdeDesktop ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
 let setupStep = 'pushes';
 let setupProviderChoice = null;
@@ -683,7 +687,7 @@ function showHosting(st) {
     : st ? (hostingStatusUncertain
       ? `Showing last known status from ${Math.max(1, Math.floor((Date.now() - hostingStatusAt) / 1000))} seconds ago; the latest check failed, so the current service state is unknown.`
       : desktopTransport
-      ? 'Hosting continues when you close this window. Reopen Pack from the system tray.'
+      ? (kdeDesktop ? 'Hosting continues when you close this window. Reopen Pack from the system tray.' : 'Hosting continues when you close this window. Reopen Collie Pack to manage it.')
       : 'Background services are running. Closing this browser tab leaves hosting active.')
     : (desktopTransport
       ? 'Background services are stopped for this session. Start them here, or reopen Pack to start them again (start at login also starts them on your next login if enabled).'
@@ -1077,7 +1081,7 @@ $('bg-ask').addEventListener('click', async ({ currentTarget }) => {
   catch { /* Refresh the desktop's reported result. */ }
   finally {
     currentTarget.disabled = false;
-    if (desktopTransport) refreshBackground();
+    if (kdeDesktop) refreshBackground();
   }
 });
 
@@ -1804,6 +1808,8 @@ function tick() {
   refreshPairing();
   if (desktopTransport) {
     updateBarkupClock();
+  }
+  if (kdeDesktop) {
     refreshKup();
     if (!$('bg-ask').disabled) refreshBackground();
   }

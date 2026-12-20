@@ -172,6 +172,7 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
     // Die with the supervisor if it is killed, but never with the window: the window is not our parent.
     unsafe {
         cmd.pre_exec(move || {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             for &fd in &child_fds {
                 let flags = libc::fcntl(fd, libc::F_GETFD);

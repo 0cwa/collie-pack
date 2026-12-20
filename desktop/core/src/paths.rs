@@ -37,10 +37,20 @@ impl Dirs {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let data_home = match std::env::var_os("XDG_DATA_HOME") {
             Some(d) if !d.is_empty() => PathBuf::from(d),
+            _ if cfg!(target_os = "macos") => home
+                .ok_or("HOME is not set")?
+                .join("Library/Application Support"),
             _ => home.ok_or("HOME is not set")?.join(".local/share"),
         };
-        let runtime_home =
-            std::env::var_os("XDG_RUNTIME_DIR").ok_or("XDG_RUNTIME_DIR is not set")?;
+        let runtime_home = std::env::var_os("XDG_RUNTIME_DIR")
+            .or_else(|| {
+                if cfg!(target_os = "macos") {
+                    Some(std::env::temp_dir().into_os_string())
+                } else {
+                    None
+                }
+            })
+            .ok_or("XDG_RUNTIME_DIR is not set")?;
         Ok(Dirs::new(
             data_home.join("collie-pack"),
             Path::new(&runtime_home).join("app").join(APP_ID),

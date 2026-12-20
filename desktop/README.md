@@ -192,7 +192,7 @@ Linux installation you support. Use the three executables from
 matching Flatpak manifest pin.
 
 ```sh
-python3 package/appimage.py /path/to/sidecar-bin
+python3 package/build.py /path/to/sidecar-bin
 ```
 
 The build writes the executable image to the Cargo target directory under

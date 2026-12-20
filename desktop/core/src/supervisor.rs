@@ -164,7 +164,30 @@ fn whistle_ready(port: u16) -> bool {
         .unwrap_or(false)
 }
 
-fn owns_listener(pid: u32, port: u16) -> bool {
+#[cfg(target_os = "macos")]
+pub(crate) fn owns_listener(pid: u32, port: u16) -> bool {
+    let endpoint = format!("127.0.0.1:{port}");
+    std::process::Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-iTCP",
+            "-sTCP:LISTEN",
+            "-Fn",
+        ])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.strip_prefix('n') == Some(endpoint.as_str()))
+        })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn owns_listener(pid: u32, port: u16) -> bool {
     let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
         return false;
     };
@@ -2258,7 +2281,7 @@ fn run_impl(
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
     #[cfg(feature = "desktop")]
-    if desktop_integration {
+    if desktop_integration && cfg!(target_os = "linux") {
         // Existing installs may already point KDE at Pack. Follow that setting until explicitly toggled.
         let weak = Arc::downgrade(&sup);
         thread::spawn(move || {

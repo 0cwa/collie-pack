@@ -3,7 +3,7 @@ use crate::{
     paths::{Bins, Dirs, BARKUP_PORT},
     proto::{BarkupOffer, BarkupStatus, SidecarStatus},
     sidecar::{Sidecar, Spec},
-    supervisor::{BACKOFF, MAX_BACKOFF},
+    supervisor::{owns_listener, BACKOFF, MAX_BACKOFF},
 };
 use std::{
     fs::{self, DirBuilder, OpenOptions},
@@ -42,8 +42,9 @@ impl Barkup {
 
     fn sidecar_status(service: &Sidecar) -> SidecarStatus {
         let pid = service.snapshot().0;
-        let responding =
-            pid.is_some_and(|pid| owns_listener(pid) && http_ready() && owns_listener(pid));
+        let responding = pid.is_some_and(|pid| {
+            owns_listener(pid, BARKUP_PORT) && http_ready() && owns_listener(pid, BARKUP_PORT)
+        });
         let mut status = service.status(responding);
         status.responding &= status.pid == pid;
         status
@@ -197,35 +198,6 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
         }
         Err(error) => Err(error),
     }
-}
-
-// Match the listener inode to a file descriptor of the current supervised child.
-// Pack shares the host network namespace, so another process can already own 18082.
-fn owns_listener(pid: u32) -> bool {
-    let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
-        return false;
-    };
-    let address = format!(
-        "{:08X}:{BARKUP_PORT:04X}",
-        u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
-    );
-    let inode = tcp.lines().skip(1).find_map(|line| {
-        let mut fields = line.split_whitespace().skip(1);
-        let local = fields.next()?;
-        let state = fields.nth(1)?;
-        if local == address && state == "0A" {
-            fields.nth(5)
-        } else {
-            None
-        }
-    });
-    let Some(inode) = inode else { return false };
-    let socket = PathBuf::from(format!("socket:[{inode}]"));
-    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|mut files| {
-        files.any(|file| {
-            file.is_ok_and(|file| fs::read_link(file.path()).is_ok_and(|target| target == socket))
-        })
-    })
 }
 
 fn http_ready() -> bool {

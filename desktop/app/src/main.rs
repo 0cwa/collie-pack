@@ -6,7 +6,7 @@
 use pack_core::{
     client,
     kup::{self, Current, Kup},
-    paths::{whistle_url, Bins, Dirs, Settings, APP_ID},
+    paths::{whistle_url, Bins, Dirs, Settings},
     portal,
     proto::{Request, Status},
     remote::{Check, EndpointPolicy, Route},
@@ -15,6 +15,7 @@ use pack_core::{
 use serde::{Deserialize, Serialize};
 use std::{sync::Mutex, time::Duration};
 
+#[cfg(target_os = "linux")]
 mod tray;
 
 fn main() {
@@ -33,12 +34,10 @@ fn daemon() {
         eprintln!("{e}");
         std::process::exit(1)
     });
-    match supervisor::run_with_ready_callback(
-        dirs,
-        Bins::locate(),
-        Settings::default(),
-        tray::start,
-    ) {
+    match supervisor::run_with_ready_callback(dirs, Bins::locate(), Settings::default(), || {
+        #[cfg(target_os = "linux")]
+        tray::start();
+    }) {
         Ok(()) => {}
         Err(supervisor::Error::AlreadyRunning) => eprintln!("the supervisor is already running"),
         Err(e) => {
@@ -648,7 +647,8 @@ fn request_background(app: tauri::State<App>) {
 
 fn window() {
     // GTK uses the program name for the Wayland window's application ID.
-    glib::set_prgname(Some(APP_ID));
+    #[cfg(target_os = "linux")]
+    glib::set_prgname(Some(pack_core::paths::APP_ID));
     let dirs = Dirs::from_env().unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1)
@@ -674,7 +674,7 @@ fn window() {
                 if let Err(e) = client::ensure_supervisor(&app.dirs) {
                     eprintln!("{e}");
                 }
-                if first_run {
+                if first_run && cfg!(target_os = "linux") {
                     ask_background(&app);
                 }
             });

@@ -11,7 +11,7 @@ use std::{
     fs,
     io::{Read, Write},
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -119,7 +119,7 @@ fn configured_public_key(
     config: &Path,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut child = Command::new(colliesocket)
+    let mut child = crate::process::command(colliesocket)
         .arg("-c")
         .arg(config)
         .args(["vapid", "test", "https://phone-link.invalid"])

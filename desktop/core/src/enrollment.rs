@@ -58,7 +58,7 @@ pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> O
         enrollments: Vec<Device>,
     }
     let (status, out, _) = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args(["enrollment", "status"])
@@ -135,7 +135,7 @@ pub(crate) fn revoke(
     receiver: &str,
 ) -> Result<serde_json::Value, String> {
     let (status, out, _) = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args([
@@ -245,7 +245,7 @@ pub(crate) fn import_with_env(
     env: &[(String, String)],
 ) -> (Result<serde_json::Value, String>, Option<String>) {
     let result = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args(["enrollment", "import", "--file"])

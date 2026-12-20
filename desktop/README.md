@@ -182,19 +182,34 @@ requires the GNOME 49 runtime from Flathub.
 
 `agent-heavy -- test/reachable/proof.sh <pinned-provider-binary> <provider-conformance-dir> <new-scratch-dir>` starts the pinned provider and a test-only TLS proxy on loopback. It requires Python 3, OpenSSL, curl and socat. It checks certificate validation, the provider's recorded JSON, SSE and WebSocket conformance scenarios, and cache loss on provider restart. The directory must not exist; remove it after the test. This does not test Pack's sender, a phone, a real certificate, public ntfy, or an internet-facing deployment. The proxy has no authentication or rate limiting and is not deployment guidance.
 
-### Linux AppImage
+### Native desktop packages
 
-On a Linux build host with the Tauri 2 CLI, WebKitGTK 4.1 development
-packages and the AppImage build dependencies, run the following from
-`desktop/`. Build all inputs on a distribution compatible with the oldest
-Linux installation you support. Use the three executables from
-`test/build-sidecars.sh` and the executable named `cloudflared` from the
-matching Flatpak manifest pin.
+The **Native desktop packages** workflow builds the app and pinned sidecars on
+each operating system and uploads a development package from each successful
+job. Apple Developer ID notarization and Windows Authenticode signing are
+separate release steps.
+
+| Runner | Download | Per-user data |
+| --- | --- | --- |
+| Linux x86-64 | AppImage | `$XDG_DATA_HOME/collie-pack` or `~/.local/share/collie-pack` |
+| macOS Apple silicon and Intel | DMG containing Collie Pack.app | `~/Library/Application Support/collie-pack` |
+| Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\Collie Pack` |
+
+For a local build, install the Tauri 2 CLI and native build prerequisites.
+Run the command below from `desktop/` with the four native executables
+`colliesocket`, `collie-whistle`, `collie-barkup` and `cloudflared` in one
+directory. On Windows they have the `.exe` extension. The workflow records
+the target architecture. The sidecar builder uses pinned source revisions and
+checks the Cloudflare release digest. Run it with Bash (Git Bash on Windows).
 
 ```sh
+bash package/sidecars.sh /path/to/sidecar-bin /path/to/build-work
 python3 package/build.py /path/to/sidecar-bin
 ```
 
-The build writes the executable image to the Cargo target directory under
-`release/bundle/appimage/`. Put it in a permanent location before launching
-it so the supervisor and login entry can find it.
+The Cargo target directory contains the package under `release/bundle/appimage/`,
+`release/bundle/dmg/` or `release/bundle/nsis/`. Move the Linux AppImage to
+a permanent location before opening it. On macOS, drag the app into Applications
+before opening it. On Windows, run the installer as the user who will host Pack.
+KUnifiedPush, the KDE tray item and the background portal apply to Linux.
+On macOS and Windows, reopen Collie Pack to manage background services.

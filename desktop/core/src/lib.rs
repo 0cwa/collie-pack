@@ -21,6 +21,7 @@ pub mod phone_link;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod portal;
 mod private;
+mod process;
 pub mod proto;
 pub mod remote;
 pub mod sidecar;

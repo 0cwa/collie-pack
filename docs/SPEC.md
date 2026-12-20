@@ -17,7 +17,7 @@ Repository ownership and cross-repository rules live in
 | Collie Whistle | Standalone ntfy-compatible push provider | Provider and conformance tests implemented; [provider spec](https://github.com/0cwa/collie-whistle/blob/main/docs/SPEC.md) |
 | Distributor | Holds the phone's connection and hands pushes to apps | Use ntfy for daily use; Collie Fetch's six modules (`:core`, `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`) are implemented and wired with HTTPS/Keystore hardening and TLS SPKI-pinned path switching (JVM-tested); Pack QR setup, real-phone Doze/battery/process-death acceptance and public/F-Droid release remain |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
-| Pack desktop | Linux/KDE Tauri app and independent sidecar supervision | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
+| Pack desktop | Tauri desktop host with native sidecars on Linux, macOS and Windows | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
 
 **Wake path.** Signal → CollieSocket → push server → phone distributor → Collie IM.
 CollieSocket encrypts wakes with RFC 8291. The push server (Whistle or ntfy)
@@ -169,6 +169,8 @@ to `127.0.0.1:18082`. Pack shows the path to its private backup folder and keeps
 archive data and pairing state under separate directories in its own data
 area. Disabling the sidecar stops the listener and retains those files. The
 ten-minute, single-use backup/v1 offer is for clients on this computer.
+Native package builds target Linux x86-64 AppImage, macOS Apple silicon and Intel DMGs and Windows x86-64 NSIS. KDE push integration is Linux-specific.
+
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 
 ## Current priorities
@@ -227,7 +229,6 @@ A provider 2xx means the provider accepted the message, not that the phone got i
 - Remote pause, quiet hours and revoke, as control messages.
 - Path switching, iroh and third-party failover belong to Collie Fetch. See the
   [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).
-- Windows and macOS.
 
 ## Not doing
 

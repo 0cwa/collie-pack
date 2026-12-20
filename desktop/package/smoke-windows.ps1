@@ -45,6 +45,7 @@ try {
     if (!$status.whistle.responding -or !$status.barkup.service.responding -or !$status.devices_verified) {
         throw 'Bundled relay, push provider or backup service failed readiness'
     }
+    Invoke-Pack @{cmd='barkup_pair_create'} | Out-Null
 } finally {
     if (!$window.HasExited) { $window.Kill() }
     Invoke-Pack @{cmd='stop'} | Out-Null

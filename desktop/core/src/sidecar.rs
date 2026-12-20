@@ -142,13 +142,9 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .create(true)
         .append(true)
         .open(&spec.log)?;
-    let mut cmd = Command::new(&spec.program);
+    let mut cmd = crate::process::command(&spec.program);
     if spec.clear_env {
-        cmd.env_clear();
-        #[cfg(windows)]
-        if let Some(root) = std::env::var_os("SystemRoot") {
-            cmd.env("SystemRoot", root);
-        }
+        crate::process::clear_environment(&mut cmd);
     }
     cmd.args(&spec.args)
         // A provider gets a subscriber token only from its explicit sidecar configuration.
@@ -162,12 +158,10 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
 
 #[cfg(windows)]
 fn spawn_with_listeners(mut cmd: Command, spec: &Spec) -> std::io::Result<Child> {
-    use std::os::windows::process::CommandExt;
     if !spec.inherited_fds.is_empty() {
         return Err(std::io::Error::other("listener inheritance is Unix-only"));
     }
-    cmd.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-        .spawn()
+    cmd.spawn()
 }
 
 #[cfg(unix)]

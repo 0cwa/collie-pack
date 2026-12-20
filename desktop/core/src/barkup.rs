@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
     path::PathBuf,
-    process::{Command, Stdio},
+    process::Stdio,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -141,9 +141,9 @@ impl Barkup {
             );
         }
         let url = format!("http://127.0.0.1:{BARKUP_PORT}");
-        let mut child = Command::new(&self.binary)
+        let mut command = crate::process::command(&self.binary);
+        let mut child = crate::process::clear_environment(&mut command)
             .args(["pair", "create", "--url", &url])
-            .env_clear()
             .envs(self.environment()?)
             .stdin(Stdio::null())
             .stderr(Stdio::null())

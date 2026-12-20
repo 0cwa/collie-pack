@@ -7,7 +7,7 @@ use crate::{
 };
 use std::{
     io::{BufRead, BufReader, Write},
-    process::{Command, Stdio},
+    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -64,24 +64,25 @@ pub fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
 
 /// Re-enter the AppImage launcher so a detached process owns its own mount.
 pub fn launcher() -> std::io::Result<std::path::PathBuf> {
-    if let Some(image) = std::env::var_os("APPIMAGE") {
+    let exe = std::env::current_exe()?;
+    #[cfg(target_os = "linux")]
+    if let (Some(image), Some(app_dir)) = (std::env::var_os("APPIMAGE"), std::env::var_os("APPDIR"))
+    {
         let path = std::path::PathBuf::from(image);
-        if path.is_absolute() && std::env::var_os("APPDIR").is_some() {
+        if path.is_absolute() && exe.starts_with(std::path::Path::new(&app_dir).join("usr/bin")) {
             return Ok(path);
         }
     }
-    std::env::current_exe()
+    Ok(exe)
 }
 
 fn spawn_detached() -> Result<(), String> {
     let exe = launcher().map_err(|e| e.to_string())?;
-    let mut cmd = Command::new(exe);
+    let mut cmd = crate::process::command(exe);
     cmd.arg("daemon")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000); // CREATE_NO_WINDOW
     #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {

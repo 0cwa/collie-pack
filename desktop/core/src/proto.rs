@@ -83,6 +83,8 @@ pub enum Request {
         enabled: bool,
         #[serde(default)]
         phone: bool,
+        #[serde(default)]
+        tunnel: bool,
     },
     BarkupPairCreate,
     BarkupPhonePair,
@@ -142,6 +144,8 @@ pub struct Status {
 pub struct BarkupStatus {
     #[serde(default)]
     pub phone: bool,
+    #[serde(default)]
+    pub tunnel: bool,
     pub enabled: bool,
     pub available: bool,
     pub data_dir: std::path::PathBuf,
@@ -156,6 +160,8 @@ pub struct BarkupOffer {
     pub routes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub certificate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<String>,
     pub collie_barkup_pairing: u8,
     pub url: String,
     pub token: String,

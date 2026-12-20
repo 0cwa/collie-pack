@@ -36,7 +36,10 @@ pairing and Collie IM's push test. Saved routes and verified devices
 determine where setup starts. The phone chooses its endpoint. Pack cannot
 enforce the user's choice or consent to later changes.
 
-- Scan a single-use `pair_bridge` QR. CollieSocket's `pairing listen-signal`
+- Each primary phone adds its own account with a single-use `pair_bridge` QR.
+  Group receivers by account. Bind each linked-device QR to the selected
+  account even when only one is available. Push instance names and the
+  computer hostname do not identify a phone. CollieSocket's `pairing listen-signal`
   receives the sealed request through Signal without an inbound port.
   A local submit listener requires explicit `--listen`.
 - If Signal delivery fails, Devices accepts sealed text while the QR is
@@ -107,8 +110,12 @@ HTTPS. The local-only code works on the computer itself. [Phone mode](../desktop
 
 - Choose **Back up to my computer** on the primary phone and scan Pack's
   one-time QR. Verify the paired computer on LAN or optional private
-  Tailscale without manual URL, certificate or token entry. Never fall back
-  to public Funnel or Whistle. Keep the recovery key on the phone and
+  Tailscale without manual URL, certificate or token entry. Public backup access is off by default. With explicit consent, try the
+  configured push hostname only after private routes fail to connect. Carry
+  pinned Barkup TLS inside a binary WebSocket at `/.well-known/collie-barkup/v1`.
+  Whistle forwards opaque bytes to an authenticated loopback listener on
+  18084. Keep push and backup credentials separate. Changing or removing
+  the public origin cancels consent. Keep the recovery key on the phone and
   prompt the user to save a separate copy.
 - Keep one due backup per destination. Support overnight windows, charging
   only and running after local backups. Local work takes priority. Pause

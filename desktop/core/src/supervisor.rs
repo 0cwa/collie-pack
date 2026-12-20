@@ -530,6 +530,7 @@ fn start_remote(
     bins: &Bins,
     settings: &Settings,
     config: PublicConfig,
+    barkup: Option<&Barkup>,
 ) -> Result<RemoteRun, String> {
     let PublicConfig { route, .. } = config;
     let files = dirs.remote();
@@ -565,18 +566,22 @@ fn start_remote(
     } else {
         vec![]
     };
+    let mut provider_env = vec![
+        (
+            "WHISTLE_LISTEN".into(),
+            format!("127.0.0.1:{}", settings.public_whistle_port),
+        ),
+        ("WHISTLE_TOKEN".into(), token),
+    ];
+    if let Some(barkup) = barkup {
+        barkup.configure_provider(&mut provider_env, route.public_url())?;
+    }
     let provider = Sidecar::new(
         Spec {
             program: bins.whistle.clone(),
             clear_env: false,
             args: vec![],
-            envs: vec![
-                (
-                    "WHISTLE_LISTEN".into(),
-                    format!("127.0.0.1:{}", settings.public_whistle_port),
-                ),
-                ("WHISTLE_TOKEN".into(), token),
-            ],
+            envs: provider_env,
             inherited_fds,
             log: dirs.logs().join("whistle-public.log"),
             backoff: BACKOFF,
@@ -1503,6 +1508,14 @@ impl Supervisor {
         services.saved_route = None;
         services.route_error = None;
         services.remote = None;
+        if let Some(b) = &self.barkup {
+            if let Err(e) = b.restrict_to(None) {
+                log(
+                    &self.dirs,
+                    &format!("Public route removed. Check private backups: {e}"),
+                );
+            }
+        }
         self.update_relay_policy(&mut services, None);
         self.invalidate_devices();
         drop(services);
@@ -1791,13 +1804,27 @@ impl Supervisor {
                 services.route_error = None;
                 // Stop the old tunnel before the new one takes the port.
                 services.remote = None;
+                if let Some(b) = &self.barkup {
+                    if let Err(e) = b.restrict_to(Some(&route.public_url())) {
+                        log(
+                            &self.dirs,
+                            &format!("Public route changed. Check private backups: {e}"),
+                        );
+                    }
+                }
                 let config = PublicConfig {
                     route,
                     endpoint_policy,
                 };
                 self.update_relay_policy(&mut services, Some(&config));
                 self.invalidate_devices();
-                match start_remote(&self.dirs, &self.bins, &self.settings, config) {
+                match start_remote(
+                    &self.dirs,
+                    &self.bins,
+                    &self.settings,
+                    config,
+                    self.barkup.as_ref(),
+                ) {
                     Ok(r) => services.remote = Some(r),
                     Err(e) => {
                         services.route_error = Some(e.clone());
@@ -1873,7 +1900,11 @@ impl Supervisor {
                 self.whistle.set_wanted(enabled);
                 self.status_reply()
             }
-            Request::SetBarkup { enabled, phone } => {
+            Request::SetBarkup {
+                enabled,
+                phone,
+                tunnel,
+            } => {
                 let Some(barkup) = &self.barkup else {
                     return Reply::err("Collie Barkup is available only in the Pack desktop app.");
                 };
@@ -1883,10 +1914,22 @@ impl Supervisor {
                         "Background services are stopping. Wait a moment and try again.",
                     );
                 }
-                match barkup.set_enabled(enabled, phone) {
-                    Ok(()) => self.status_reply(),
-                    Err(error) => Reply::err(error),
+                let services = self.services.lock().unwrap();
+                let origin = if tunnel {
+                    let Some(remote) = services.remote.as_ref().filter(|_| enabled && phone) else {
+                        return Reply::err(
+                            "Enable phone access and configure public push access first.",
+                        );
+                    };
+                    Some(remote.route.public_url())
+                } else {
+                    None
+                };
+                if let Err(e) = barkup.set_enabled(enabled, phone, origin.as_deref()) {
+                    return Reply::err(e);
                 }
+                drop(services);
+                self.status_reply()
             }
             kind @ (Request::BarkupPairCreate | Request::BarkupPhonePair) => match self
                 .barkup
@@ -2273,26 +2316,31 @@ fn run_impl(
         !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
     );
     let mut route_error = None;
-    let remote = public.and_then(
-        |config| match start_remote(&dirs, &bins, &settings, config) {
+    let barkup = desktop_integration.then(|| {
+        let service = Barkup::new(&dirs, &bins);
+        if service.enabled() {
+            let origin = public.as_ref().map(|c| c.route.public_url());
+            let saved = service
+                .tunnel_origin()
+                .filter(|url| Some(url) == origin.as_ref());
+            if let Err(error) = service.set_enabled(true, service.phone_enabled(), saved.as_deref())
+            {
+                log(&dirs, &format!("Barkup not started: {error}"));
+            }
+        }
+        service
+    });
+    let remote = public.and_then(|config| {
+        match start_remote(&dirs, &bins, &settings, config, barkup.as_ref()) {
             Ok(r) => Some(r),
             Err(e) => {
                 log(&dirs, &format!("public route not started: {e}"));
                 route_error = Some(e);
                 None
             }
-        },
-    );
-    let route_revision = if saved_route.is_some() { 1 } else { 0 };
-    let barkup = desktop_integration.then(|| {
-        let service = Barkup::new(&dirs, &bins);
-        if service.enabled() {
-            if let Err(error) = service.set_enabled(true, service.phone_enabled()) {
-                log(&dirs, &format!("Barkup not started: {error}"));
-            }
         }
-        service
     });
+    let route_revision = if saved_route.is_some() { 1 } else { 0 };
     let sup = Arc::new(Supervisor {
         dirs: dirs.clone(),
         bins,

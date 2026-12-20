@@ -300,7 +300,7 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::rename(&tmp, path).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
-fn random_hex(n: usize) -> Result<String, String> {
+pub(crate) fn random_hex(n: usize) -> Result<String, String> {
     let mut b = vec![0u8; n];
     getrandom::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())

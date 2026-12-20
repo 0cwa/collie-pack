@@ -28,6 +28,14 @@ address. Pair again if all addresses change. No Funnel, public tunnel or
 manual certificate setup is needed. Keep the private Barkup state folder
 with the archive data when moving computers.
 
+For access away from home, configure public push access and enable **Allow
+backups away from home**. Scan a fresh phone QR to include that hostname.
+The phone tries private addresses first. Your proxy must allow WebSocket
+upgrades at `/.well-known/collie-barkup/v1`. The tunnel can see timing and
+traffic volume. An inner TLS connection verifies the paired computer and
+protects backup credentials. Leave port 18084 on loopback. Changing or
+removing the public hostname turns off remote backup access.
+
 **Start for local apps only** keeps HTTP on loopback port 18082 and enables
 no phone listener. Existing local-only installs stay local-only.
 

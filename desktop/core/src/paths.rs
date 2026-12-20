@@ -33,6 +33,14 @@ impl Dirs {
         }
     }
 
+    #[cfg(windows)]
+    pub fn from_env() -> Result<Self, String> {
+        let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+        let root = PathBuf::from(local).join("Collie Pack");
+        Ok(Dirs::new(&root, &root))
+    }
+
+    #[cfg(unix)]
     pub fn from_env() -> Result<Self, String> {
         let home = std::env::var_os("HOME").map(PathBuf::from);
         let data_home = match std::env::var_os("XDG_DATA_HOME") {
@@ -84,12 +92,19 @@ impl Dirs {
         } else if let Some(runtime) = env("XDG_RUNTIME_DIR").filter(|p| !p.is_empty()) {
             PathBuf::from(runtime).join("app").join(APP_ID)
         } else {
-            let uid = unsafe { libc::geteuid() };
-            let user_runtime = PathBuf::from(format!("/run/user/{uid}"));
-            if user_runtime.is_dir() {
-                user_runtime.join("app").join(APP_ID)
-            } else {
+            #[cfg(windows)]
+            {
                 data.join("runtime")
+            }
+            #[cfg(unix)]
+            {
+                let uid = unsafe { libc::geteuid() };
+                let user_runtime = PathBuf::from(format!("/run/user/{uid}"));
+                if user_runtime.is_dir() {
+                    user_runtime.join("app").join(APP_ID)
+                } else {
+                    data.join("runtime")
+                }
             }
         };
         Ok(Dirs::new(data, runtime))
@@ -212,15 +227,15 @@ impl Bins {
     ) -> Self {
         let mut env_path = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
         let dir = env_path("COLLIE_PACK_BIN_DIR").unwrap_or(fallback_dir);
+        let binary = |name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         let whistle =
-            env_path("COLLIE_PACK_BIN_WHISTLE").unwrap_or_else(|| dir.join("collie-whistle"));
+            env_path("COLLIE_PACK_BIN_WHISTLE").unwrap_or_else(|| binary("collie-whistle"));
         let colliesocket =
-            env_path("COLLIE_PACK_BIN_MOLLYSOCKET").unwrap_or_else(|| dir.join("colliesocket"));
-        let barkup =
-            env_path("COLLIE_PACK_BIN_BARKUP").unwrap_or_else(|| dir.join("collie-barkup"));
-        let tunnel = env_path("COLLIE_PACK_BIN_TUNNEL").unwrap_or_else(|| dir.join("pack-tunnel"));
+            env_path("COLLIE_PACK_BIN_MOLLYSOCKET").unwrap_or_else(|| binary("colliesocket"));
+        let barkup = env_path("COLLIE_PACK_BIN_BARKUP").unwrap_or_else(|| binary("collie-barkup"));
+        let tunnel = env_path("COLLIE_PACK_BIN_TUNNEL").unwrap_or_else(|| binary("pack-tunnel"));
         let cloudflared =
-            env_path("COLLIE_PACK_BIN_CLOUDFLARED").unwrap_or_else(|| dir.join("cloudflared"));
+            env_path("COLLIE_PACK_BIN_CLOUDFLARED").unwrap_or_else(|| binary("cloudflared"));
         Bins {
             whistle,
             colliesocket,

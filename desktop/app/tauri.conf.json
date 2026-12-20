@@ -11,5 +11,5 @@
     ],
     "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'" }
   },
-  "bundle": { "active": false, "icon": ["../ui/assets/collie-icon.png"] }
+  "bundle": { "active": false, "icon": ["../ui/assets/collie-icon.png", "icons/icon.ico"] }
 }

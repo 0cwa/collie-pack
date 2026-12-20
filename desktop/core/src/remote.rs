@@ -12,9 +12,8 @@
 //! A route never changes its public URL by itself: a name collision fails rather than picking another name.
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{ErrorKind, Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -284,18 +283,15 @@ impl Files {
 }
 
 fn private_dir(p: &Path) -> Result<(), String> {
-    fs::create_dir_all(p).map_err(|e| format!("cannot create {}: {e}", p.display()))?;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())
+    crate::private::directory(p).map_err(|e| e.to_string())
 }
 
 /// Replace `path` with `data`, mode 0600, atomically.
 pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     let _ = fs::remove_file(&tmp);
-    let mut f = OpenOptions::new()
-        .write(true)
+    let mut f = crate::private::file_options()
         .create_new(true)
-        .mode(0o600)
         .open(&tmp)
         .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
     f.write_all(data)
@@ -306,9 +302,7 @@ pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
 
 fn random_hex(n: usize) -> Result<String, String> {
     let mut b = vec![0u8; n];
-    fs::File::open("/dev/urandom")
-        .and_then(|mut f| f.read_exact(&mut b))
-        .map_err(|e| format!("cannot read random bytes: {e}"))?;
+    getrandom::fill(&mut b).map_err(|e| format!("cannot read random bytes: {e}"))?;
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
@@ -908,6 +902,7 @@ fn check_with_ca(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     fn files() -> (tempfile::TempDir, Files) {
         let d = tempfile::tempdir().unwrap();

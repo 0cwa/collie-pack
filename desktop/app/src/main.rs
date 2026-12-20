@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Collie Pack for Linux/KDE.
 //!
 //! * `collie-pack` (or `window`): the window. A client: it never owns a sidecar.
@@ -5,14 +6,20 @@
 //!   and at login by the autostart entry the Background portal writes.
 use pack_core::{
     client,
-    kup::{self, Current, Kup},
-    paths::{whistle_url, Bins, Dirs, Settings},
-    portal,
+    paths::{Bins, Dirs, Settings},
     proto::{Request, Status},
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
-use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use pack_core::{
+    kup::{self, Current, Kup},
+    paths::whistle_url,
+    portal,
+};
+#[cfg(target_os = "linux")]
+use serde::Deserialize;
+use serde::Serialize;
 use std::{sync::Mutex, time::Duration};
 
 #[cfg(target_os = "linux")]
@@ -47,6 +54,7 @@ fn daemon() {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Debug, Serialize, Deserialize, Clone)]
 struct BackgroundHistory {
     schema: u32,
@@ -55,6 +63,7 @@ struct BackgroundHistory {
     autostart: bool,
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Default, Serialize, Clone)]
 struct Background {
     asked: bool,
@@ -68,7 +77,9 @@ struct Background {
 
 struct App {
     dirs: Dirs,
+    #[cfg(target_os = "linux")]
     background: Mutex<Background>,
+    #[cfg(target_os = "linux")]
     kup_review: Mutex<(u32, Option<Current>)>,
     /// The pairing this window shows or is still creating, cancelled when the window exits.
     pairing: Mutex<WindowPairing>,
@@ -82,6 +93,7 @@ struct WindowPairing {
     creating: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn ask_background(app: &App) {
     let launcher = if std::env::var_os("APPIMAGE").is_some() {
         client::launcher().ok()
@@ -138,6 +150,7 @@ fn ask_background(app: &App) {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn save_background_history(
     path: &std::path::Path,
     history: &BackgroundHistory,
@@ -166,6 +179,7 @@ fn save_background_history(
     result.map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn load_background_history(path: &std::path::Path) -> Option<BackgroundHistory> {
     let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     if value.get("schema")?.as_u64()? != 1 {
@@ -174,6 +188,7 @@ fn load_background_history(path: &std::path::Path) -> Option<BackgroundHistory> 
     serde_json::from_value(value).ok()
 }
 
+#[cfg(target_os = "linux")]
 #[cfg(test)]
 mod background_history_tests {
     use super::*;
@@ -483,11 +498,11 @@ async fn logs_info(app: tauri::State<'_, App>) -> Result<pack_core::proto::LogsI
 }
 
 fn app_log_runtime() -> pack_core::proto::RuntimeKind {
+    #[cfg(target_os = "linux")]
     if portal::in_flatpak() {
-        pack_core::proto::RuntimeKind::Flatpak
-    } else {
-        pack_core::proto::RuntimeKind::NativeDesktop
+        return pack_core::proto::RuntimeKind::Flatpak;
     }
+    pack_core::proto::RuntimeKind::NativeDesktop
 }
 
 /// Pack's public SSH key, for the user to add to their pico.sh account (made on first request).
@@ -513,6 +528,7 @@ fn phone_login(app: tauri::State<App>) -> Option<PhoneLogin> {
     })
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Serialize)]
 struct KupView {
     state: &'static str,
@@ -522,6 +538,7 @@ struct KupView {
     message: Option<String>,
 }
 
+#[cfg(target_os = "linux")]
 fn kup_view(app: &App, r: Result<Current, kup::Error>, message: Option<String>) -> KupView {
     let mut review = app.kup_review.lock().unwrap();
     if review.1.as_ref() != r.as_ref().ok() {
@@ -553,15 +570,18 @@ fn kup_view(app: &App, r: Result<Current, kup::Error>, message: Option<String>) 
     v
 }
 
+#[cfg(target_os = "linux")]
 fn local_url() -> String {
     whistle_url(Settings::default().whistle_port)
 }
 
+#[cfg(target_os = "linux")]
 fn saved_provider(app: &App) -> std::path::PathBuf {
     app.dirs.data.join("previous-kde-provider.json")
 }
 
 /// Read-only: what KUnifiedPush uses now.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn kup_status(app: tauri::State<App>) -> KupView {
     kup_view(
@@ -572,6 +592,7 @@ fn kup_status(app: tauri::State<App>) -> KupView {
 }
 
 /// Compare with the settings displayed by the window without transferring credentials.
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
     let expected = {
@@ -617,6 +638,7 @@ fn kup_apply(app: tauri::State<App>, revision: u32) -> KupView {
     )
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn kup_restore(app: tauri::State<App>) -> KupView {
     let result = Kup::session().and_then(|k| k.restore(&local_url(), &saved_provider(&app)));
@@ -628,6 +650,7 @@ fn kup_restore(app: tauri::State<App>) -> KupView {
     kup_view(&app, result, message)
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn background_status(app: tauri::State<App>) -> Background {
     let mut b = app.background.lock().unwrap().clone();
@@ -640,6 +663,7 @@ fn background_status(app: tauri::State<App>) -> Background {
     b
 }
 
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn request_background(app: tauri::State<App>) {
     ask_background(&app);
@@ -653,15 +677,19 @@ fn window() {
         eprintln!("{e}");
         std::process::exit(1)
     });
+    #[cfg(target_os = "linux")]
     let first_run = !dirs.background_flag().exists();
+    #[cfg(target_os = "linux")]
     let last_answered = load_background_history(&dirs.background_result());
     tauri::Builder::default()
         .manage(App {
             dirs,
+            #[cfg(target_os = "linux")]
             background: Mutex::new(Background {
                 last_answered,
                 ..Background::default()
             }),
+            #[cfg(target_os = "linux")]
             kup_review: Mutex::new((0, None)),
             pairing: Mutex::default(),
         })
@@ -674,7 +702,8 @@ fn window() {
                 if let Err(e) = client::ensure_supervisor(&app.dirs) {
                     eprintln!("{e}");
                 }
-                if first_run && cfg!(target_os = "linux") {
+                #[cfg(target_os = "linux")]
+                if first_run {
                     ask_background(&app);
                 }
             });
@@ -684,10 +713,15 @@ fn window() {
             supervisor_status,
             start_hosting,
             stop_hosting,
+            #[cfg(target_os = "linux")]
             kup_status,
+            #[cfg(target_os = "linux")]
             kup_apply,
+            #[cfg(target_os = "linux")]
             kup_restore,
+            #[cfg(target_os = "linux")]
             background_status,
+            #[cfg(target_os = "linux")]
             request_background,
             pairing_create,
             enrollment_revoke,

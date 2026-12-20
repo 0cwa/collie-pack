@@ -1,5 +1,5 @@
 //! The window's side: talk to the supervisor, and start it when it is not running.
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", target_os = "linux"))]
 use crate::portal;
 use crate::{
     paths::Dirs,
@@ -7,10 +7,14 @@ use crate::{
 };
 use std::{
     io::{BufRead, BufReader, Write},
-    os::unix::{net::UnixStream, process::CommandExt},
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::{net::UnixStream, process::CommandExt};
+#[cfg(windows)]
+use uds_windows::UnixStream;
 
 pub fn request(dirs: &Dirs, req: &Request, timeout: Duration) -> Result<Reply, String> {
     let mut conn = UnixStream::connect(dirs.socket())
@@ -39,14 +43,14 @@ pub fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
     if status(dirs).is_ok() {
         return Ok(());
     }
-    #[cfg(feature = "desktop")]
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
     if portal::in_flatpak() {
         portal::spawn_in_new_instance(&["/app/bin/collie-pack", "daemon"])
             .map_err(|e| format!("Flatpak portal Spawn: {e}"))?;
     } else {
         spawn_detached()?;
     }
-    #[cfg(not(feature = "desktop"))]
+    #[cfg(not(all(feature = "desktop", target_os = "linux")))]
     spawn_detached()?;
     let deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < deadline {
@@ -76,6 +80,9 @@ fn spawn_detached() -> Result<(), String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000); // CREATE_NO_WINDOW
+    #[cfg(unix)]
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();

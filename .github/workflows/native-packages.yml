@@ -21,7 +21,14 @@ jobs:
             artifact: macOS-arm64
             extension: dmg
             bundle: dmg
+          - os: windows-2022
+            artifact: Windows-x86_64
+            extension: exe
+            bundle: nsis
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -36,22 +43,27 @@ jobs:
       - run: npm install --global @tauri-apps/cli@2.13.1
       - name: Build pinned sidecars
         run: |
-          set -euo pipefail
+          set -eo pipefail
           mkdir -p "$RUNNER_TEMP/bin"
           for entry in "collie-whistle WHISTLE collie-whistle" "colliesocket COLLIESOCKET mollysocket" "collie-barkup BARKUP collie-barkup"; do
             read -r repo key binary <<< "$entry"
             rev=$(sed -n "s/^${key}_COMMIT=//p" desktop/test/build-sidecars.sh)
             [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+            suffix=
+            if [[ "$RUNNER_OS" == Windows ]]; then
+              suffix=.exe
+              if [[ "$repo" == colliesocket ]]; then rev=4eba3ae2f3e7d841639370af22949a752afb34c1; fi
+            fi
             src="$RUNNER_TEMP/$repo"
             git init -q "$src"
             git -C "$src" fetch --quiet --depth=1 "https://github.com/0cwa/$repo.git" "$rev"
             git -C "$src" checkout --quiet --detach "$rev"
             features=()
-            if [[ "$RUNNER_OS" == macOS && "$repo" == colliesocket ]]; then
+            if [[ "$RUNNER_OS" != Linux && "$repo" == colliesocket ]]; then
               features=(--features openssl/vendored)
             fi
             CARGO_TARGET_DIR="$RUNNER_TEMP/build" cargo build --manifest-path "$src/Cargo.toml" --locked --release --bin "$binary" "${features[@]}"
-            install -m755 "$RUNNER_TEMP/build/release/$binary" "$RUNNER_TEMP/bin/$repo"
+            install -m755 "$RUNNER_TEMP/build/release/$binary$suffix" "$RUNNER_TEMP/bin/$repo$suffix"
           done
       - name: Stage Linux connector
         if: runner.os == 'Linux'
@@ -69,11 +81,17 @@ jobs:
           curl -fL https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-darwin-arm64.tgz -o connector.tgz
           echo "3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd  connector.tgz" | shasum -a 256 -c -
           tar -xzf connector.tgz -C bin cloudflared
+      - name: Stage Windows connector
+        if: runner.os == 'Windows'
+        run: |
+          cd "$RUNNER_TEMP/bin"
+          curl -fL https://github.com/cloudflare/cloudflared/releases/download/2026.10.7/cloudflared-windows-amd64.exe -o cloudflared.exe
+          echo "2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343  cloudflared.exe" | sha256sum --check
       - name: Build native package
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
           NO_STRIP: 'true'
-        run: python3 desktop/package/build.py "$RUNNER_TEMP/bin" --cli tauri
+        run: python desktop/package/build.py "$RUNNER_TEMP/bin" --cli tauri
       - name: Check packaged Linux executables
         if: runner.os == 'Linux'
         env:
@@ -96,6 +114,10 @@ jobs:
           contents="$mount/Collie Pack.app/Contents"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")
           python3 desktop/package/smoke.py "$contents/MacOS/$executable"
+      - name: Install and exercise Windows host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: desktop/package/smoke-windows.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Collie-Pack-${{ matrix.artifact }}

@@ -607,6 +607,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "collie-windows-private-files"
+version = "0.1.0"
+source = "git+https://github.com/0cwa/colliesocket?rev=4eba3ae2f3e7d841639370af22949a752afb34c1#4eba3ae2f3e7d841639370af22949a752afb34c1"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "combine"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3172,6 +3180,8 @@ name = "pack-core"
 version = "0.3.0"
 dependencies = [
  "base64 0.21.7",
+ "collie-windows-private-files",
+ "getrandom 0.4.3",
  "libc",
  "p256 0.13.2",
  "qrcodegen",
@@ -3181,8 +3191,10 @@ dependencies = [
  "sha2 0.10.9",
  "ssh-key 0.6.7",
  "tempfile",
+ "uds_windows",
  "ureq",
  "url",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

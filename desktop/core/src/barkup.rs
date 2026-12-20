@@ -6,11 +6,10 @@ use crate::{
     supervisor::{owns_listener, BACKOFF, MAX_BACKOFF},
 };
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs,
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     sync::Mutex,
     thread,
@@ -103,11 +102,9 @@ impl Barkup {
                 .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
         }
         let envs = self.environment()?;
-        OpenOptions::new()
-            .write(true)
+        crate::private::file_options()
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(&self.flag)
             .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
         *service = Some(Sidecar::new(
@@ -186,7 +183,12 @@ impl Barkup {
     }
 }
 
-fn private_directory(path: &Path) -> std::io::Result<()> {
+#[cfg(unix)]
+fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use std::{
+        fs::DirBuilder,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
     match DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -199,6 +201,9 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
         Err(error) => Err(error),
     }
 }
+
+#[cfg(windows)]
+use crate::private::directory as private_directory;
 
 fn http_ready() -> bool {
     let timeout = Duration::from_millis(350);

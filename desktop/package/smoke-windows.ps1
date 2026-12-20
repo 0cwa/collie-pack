@@ -1,0 +1,51 @@
+$ErrorActionPreference = 'Stop'
+$root = Join-Path $env:RUNNER_TEMP 'pack-smoke'
+$install = Join-Path $root 'install'
+$env:LOCALAPPDATA = Join-Path $root 'profile'
+New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+$installer = Get-Item desktop/target/release/bundle/nsis/*.exe
+$setup = Start-Process $installer.FullName -ArgumentList "/S /D=$install" -PassThru -Wait
+if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
+$bin = Join-Path $install 'collie-pack.exe'
+foreach ($name in 'colliesocket', 'collie-whistle', 'collie-barkup', 'cloudflared') {
+    if (!(Test-Path "$install/$name.exe")) { throw "Missing $name" }
+}
+$endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\Collie Pack\supervisor.sock")
+function Invoke-Pack($command) {
+    $socket = [System.Net.Sockets.Socket]::new('Unix', 'Stream', 'Unspecified')
+    try {
+        $socket.ReceiveTimeout = 15000
+        $socket.Connect($endpoint)
+        $stream = [System.Net.Sockets.NetworkStream]::new($socket)
+        $data = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $command -Compress) + [char]10)
+        $stream.Write($data, 0, $data.Length)
+        $result = [IO.StreamReader]::new($stream).ReadLine() | ConvertFrom-Json
+        if (!$result.ok) { throw "Pack command failed: $($result.error)" }
+        return $result
+    } finally { $socket.Dispose() }
+}
+$window = Start-Process $bin -PassThru
+try {
+    $deadline = (Get-Date).AddSeconds(90)
+    do {
+        if ($window.HasExited) { throw 'Pack window exited before supervisor startup' }
+        try { $status = (Invoke-Pack @{cmd='status'}).status } catch { Start-Sleep -Milliseconds 500 }
+    } until ($status -or (Get-Date) -gt $deadline)
+    if (!$status) { throw 'Supervisor did not answer the window launch' }
+    $window.Kill()
+    $window.WaitForExit()
+    Invoke-Pack @{cmd='set_local_provider';enabled=$true} | Out-Null
+    Invoke-Pack @{cmd='set_barkup';enabled=$true} | Out-Null
+    $deadline = (Get-Date).AddSeconds(45)
+    do {
+        $status = (Invoke-Pack @{cmd='status'}).status
+        if ($status.whistle.responding -and $status.barkup.service.responding -and $status.devices_verified) { break }
+        Start-Sleep -Milliseconds 500
+    } until ((Get-Date) -gt $deadline)
+    if (!$status.whistle.responding -or !$status.barkup.service.responding -or !$status.devices_verified) {
+        throw 'Bundled relay, push provider or backup service failed readiness'
+    }
+} finally {
+    if (!$window.HasExited) { $window.Kill() }
+    Invoke-Pack @{cmd='stop'} | Out-Null
+}

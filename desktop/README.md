@@ -181,3 +181,20 @@ requires the GNOME 49 runtime from Flathub.
 ### Local HTTPS protocol proof
 
 `agent-heavy -- test/reachable/proof.sh <pinned-provider-binary> <provider-conformance-dir> <new-scratch-dir>` starts the pinned provider and a test-only TLS proxy on loopback. It requires Python 3, OpenSSL, curl and socat. It checks certificate validation, the provider's recorded JSON, SSE and WebSocket conformance scenarios, and cache loss on provider restart. The directory must not exist; remove it after the test. This does not test Pack's sender, a phone, a real certificate, public ntfy, or an internet-facing deployment. The proxy has no authentication or rate limiting and is not deployment guidance.
+
+### Linux AppImage
+
+On a Linux build host with the Tauri 2 CLI, WebKitGTK 4.1 development
+packages and the AppImage build dependencies, run the following from
+`desktop/`. Build all inputs on a distribution compatible with the oldest
+Linux installation you support. Use the three executables from
+`test/build-sidecars.sh` and the executable named `cloudflared` from the
+matching Flatpak manifest pin.
+
+```sh
+python3 package/appimage.py /path/to/sidecar-bin
+```
+
+The build writes the executable image to the Cargo target directory under
+`release/bundle/appimage/`. Put it in a permanent location before launching
+it so the supervisor and login entry can find it.

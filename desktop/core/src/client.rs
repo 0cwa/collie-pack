@@ -58,8 +58,19 @@ pub fn ensure_supervisor(dirs: &Dirs) -> Result<(), String> {
     Err("the supervisor did not start".into())
 }
 
+/// Re-enter the AppImage launcher so a detached process owns its own mount.
+pub fn launcher() -> std::io::Result<std::path::PathBuf> {
+    if let Some(image) = std::env::var_os("APPIMAGE") {
+        let path = std::path::PathBuf::from(image);
+        if path.is_absolute() && std::env::var_os("APPDIR").is_some() {
+            return Ok(path);
+        }
+    }
+    std::env::current_exe()
+}
+
 fn spawn_detached() -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = launcher().map_err(|e| e.to_string())?;
     let mut cmd = Command::new(exe);
     cmd.arg("daemon")
         .stdin(Stdio::null())

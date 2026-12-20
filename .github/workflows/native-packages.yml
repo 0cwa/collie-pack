@@ -1,0 +1,62 @@
+name: Native desktop packages
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - desktop/**
+      - .github/workflows/native-packages.yml
+permissions:
+  contents: read
+jobs:
+  appimage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2t64 libssl-dev
+          npm install --global @tauri-apps/cli@2.13.1
+      - name: Build pinned sidecars
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          for entry in "collie-whistle WHISTLE collie-whistle" "colliesocket COLLIESOCKET mollysocket" "collie-barkup BARKUP collie-barkup"; do
+            read -r repo key binary <<< "$entry"
+            rev=$(sed -n "s/^${key}_COMMIT=//p" desktop/test/build-sidecars.sh)
+            [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
+            src="$RUNNER_TEMP/$repo"
+            git init -q "$src"
+            git -C "$src" fetch --quiet --depth=1 "https://github.com/0cwa/$repo.git" "$rev"
+            git -C "$src" checkout --quiet --detach "$rev"
+            CARGO_TARGET_DIR="$RUNNER_TEMP/build" cargo build --manifest-path "$src/Cargo.toml" --locked --release --bin "$binary"
+            install -m755 "$RUNNER_TEMP/build/release/$binary" "$RUNNER_TEMP/bin/$repo"
+          done
+          manifest=desktop/flatpak/dev.collie.Pack.yml
+          url=$(sed -n 's/^ *url: //p' "$manifest")
+          digest=$(sed -n 's/^ *sha256: //p' "$manifest")
+          curl --fail --location "$url" --output "$RUNNER_TEMP/bin/cloudflared"
+          echo "$digest  $RUNNER_TEMP/bin/cloudflared" | sha256sum --check
+          chmod +x "$RUNNER_TEMP/bin/cloudflared"
+      - name: Build AppImage and check packaged executables
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: |
+          python3 desktop/package/appimage.py "$RUNNER_TEMP/bin" --cli tauri
+          image=$(realpath desktop/target/release/bundle/appimage/*.AppImage)
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract >/dev/null
+          for bin in collie-pack colliesocket collie-whistle collie-barkup cloudflared; do
+            test -x "squashfs-root/usr/bin/$bin"
+          done
+          python3 "$GITHUB_WORKSPACE/desktop/package/smoke.py" "$image"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Collie-Pack-Linux-x86_64
+          path: desktop/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

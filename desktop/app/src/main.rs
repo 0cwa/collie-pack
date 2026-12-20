@@ -84,9 +84,18 @@ struct WindowPairing {
 }
 
 fn ask_background(app: &App) {
+    let launcher = if std::env::var_os("APPIMAGE").is_some() {
+        client::launcher().ok()
+    } else {
+        None
+    };
+    let command = launcher
+        .as_deref()
+        .and_then(std::path::Path::to_str)
+        .unwrap_or("collie-pack");
     let r = portal::request_background(
         "Keep Collie Pack’s background services running after you close the window, and start them automatically when you log in.",
-        &["collie-pack", "daemon"],
+        &[command, "daemon"],
     );
     let mut b = app.background.lock().unwrap();
     b.asked = true;

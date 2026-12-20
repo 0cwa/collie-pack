@@ -25,11 +25,14 @@ function Invoke-Pack($command) {
 }
 # Exercise the installed daemon directly first so startup errors reach CI.
 $daemonLog = Join-Path $root 'daemon.stderr'
+$stateRoot = Join-Path $env:LOCALAPPDATA 'dev.collie.Pack'
+Write-Host "State directory existed before startup: $(Test-Path $stateRoot)"
 $daemon = Start-Process $bin -ArgumentList daemon -RedirectStandardError $daemonLog -PassThru
 try {
     $deadline = (Get-Date).AddSeconds(30)
     do {
         if ($daemon.HasExited) {
+            if (Test-Path $stateRoot) { Write-Host "State directory security descriptor: $((Get-Acl $stateRoot).Sddl)" }
             throw "Installed daemon exited with $($daemon.ExitCode): $(Get-Content $daemonLog -Raw)"
         }
         try { $direct = (Invoke-Pack @{cmd='status'}).ok } catch { Start-Sleep -Milliseconds 250 }

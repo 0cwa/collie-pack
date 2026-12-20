@@ -39,9 +39,6 @@ for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET 
     # Use the same Windows ACL implementation as pack-core.
     rev=$(sed -n 's/^collie-windows-private-files = .*rev = "\([0-9a-f]*\)".*/\1/p' "$desktop/core/Cargo.toml")
   fi
-  if [[ -n "$suffix" && "$repo" == collie-barkup ]]; then
-    rev=13f7ed5204981049e8d2af13c51cb53b64773599
-  fi
   [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
   src="$sources/$repo"
   git init -q "$src"

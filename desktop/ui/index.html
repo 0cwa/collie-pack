@@ -65,7 +65,7 @@
         <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#enroll">Manage devices</a> <a href="#remote">Push server settings</a></p>
         <details>
           <summary>How push privacy works</summary>
-          <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake signals and requires manual push server updates.</p>
+          <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake-ups without message text. Reconnect manually if your push address changes.</p>
         </details>
       </article>
       <article class="service" data-capability="desktop" data-kde>
@@ -74,21 +74,30 @@
         <p class="row"><a href="#kup">KDE push settings</a></p>
       </article>
       <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
-      <h3 id="barkup-title">Encrypted backups <small>Collie Barkup on this computer</small></h3>
-      <p id="barkup-status" role="status">Checking…</p>
-      <p id="barkup-location" hidden>Backup folder: <code id="barkup-path"></code></p>
-      <p class="row">
-        <button id="barkup-toggle" class="secondary" type="button" disabled>Turn on Barkup</button>
-        <button id="barkup-pair" class="secondary" type="button" hidden disabled>Create local pairing offer</button>
-      </p>
-      <p id="barkup-message" role="status" hidden></p>
-      <div id="barkup-offer" hidden>
-        <p class="note">Keep this single-use offer private and paste it into a backup client on this computer.</p>
-        <label>Local pairing offer<textarea id="barkup-payload" rows="4" readonly autocomplete="off" spellcheck="false"></textarea></label>
-        <p class="row"><button id="barkup-copy" class="secondary" type="button">Copy offer</button>
-          <span>Expires in <span id="barkup-expiry" class="timer"></span></span></p>
-      </div>
-    </article>
+        <h3 id="barkup-title">Encrypted backups <small>Collie Barkup</small></h3>
+        <p id="barkup-status" role="status">Checking…</p>
+        <p class="note" id="barkup-help">Allow your phone to back up over your private network or Tailscale. Use one account per backup folder.</p>
+        <figure class="phone-link" id="barkup-phone-box" hidden>
+          <svg id="barkup-qr" role="img" aria-label="One-time backup pairing code"></svg>
+          <figcaption>Scan in Collie IM’s backup settings. Only share with your own phone. Expires in <span id="barkup-phone-expiry" class="timer"></span>.</figcaption>
+        </figure>
+        <p class="row">
+          <button id="barkup-phone" type="button" disabled>Enable phone backups</button>
+        <button id="barkup-toggle" class="secondary" type="button" disabled>Start for local apps only</button>
+        </p>
+        <p id="barkup-message" role="status" hidden></p>
+        <details id="barkup-details" hidden>
+          <summary>Backup folder and local setup</summary>
+          <p id="barkup-location" hidden>Backup folder: <code id="barkup-path"></code></p>
+          <button id="barkup-pair" class="secondary" type="button" hidden disabled>Connect a local app</button>
+          <div id="barkup-offer" hidden>
+            <p class="note">Paste this code into your backup app on this computer. Keep it private.</p>
+            <label>One-time code<textarea id="barkup-payload" rows="4" readonly autocomplete="off" spellcheck="false"></textarea></label>
+            <p class="row"><button id="barkup-copy" class="secondary" type="button">Copy code</button>
+              <span>Expires in <span id="barkup-expiry" class="timer"></span></span></p>
+          </div>
+        </details>
+      </article>
     </div>
     <article class="service background-services">
       <h3>Background services</h3>
@@ -272,7 +281,7 @@
     <p class="row"><a href="#setup/pushes">Guided phone setup</a></p>
     </div>
     <h3>Authorized devices</h3>
-    <p id="legacy-push-note" class="note" hidden>Legacy MollySocket devices receive unencrypted wake signals and require manual push server updates.</p>
+    <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
     <p id="devices-empty" role="status">Checking authorized devices…</p>
     <ul id="devices-list" class="device-list" hidden></ul>
     <p id="devices-result" role="status" hidden></p>

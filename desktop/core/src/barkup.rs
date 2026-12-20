@@ -39,6 +39,11 @@ impl Barkup {
         self.flag.exists()
     }
 
+    // Older installs used an empty flag and must stay loopback-only.
+    pub fn phone_enabled(&self) -> bool {
+        fs::read(&self.flag).is_ok_and(|bytes| bytes == b"phone")
+    }
+
     fn sidecar_status(service: &Sidecar) -> SidecarStatus {
         let pid = service.snapshot().0;
         let responding = pid.is_some_and(|pid| {
@@ -53,13 +58,14 @@ impl Barkup {
         let service = self.service.lock().unwrap();
         BarkupStatus {
             enabled: self.enabled(),
+            phone: self.phone_enabled(),
             available: self.binary.is_file(),
             data_dir: self.root.join("data"),
             service: service.as_ref().map(Self::sidecar_status),
         }
     }
 
-    fn environment(&self) -> Result<Vec<(String, String)>, String> {
+    fn environment(&self, phone: bool) -> Result<Vec<(String, String)>, String> {
         let path = |name| {
             self.root
                 .join(name)
@@ -69,14 +75,18 @@ impl Barkup {
                 .into_string()
                 .map_err(|_| "The backup folder path must use valid UTF-8 characters.".to_owned())
         };
-        Ok(vec![
+        let mut envs = vec![
             ("BARKUP_BIND".into(), format!("127.0.0.1:{BARKUP_PORT}")),
             ("BARKUP_DATA".into(), path("data")?),
             ("BARKUP_STATE_DIR".into(), path("state")?),
-        ])
+        ];
+        if phone {
+            envs.push(("BARKUP_PHONE_PORT".into(), "18083".into()));
+        }
+        Ok(envs)
     }
 
-    pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+    pub fn set_enabled(&self, enabled: bool, phone: bool) -> Result<(), String> {
         let mut service = self.service.lock().unwrap();
         if !enabled {
             match fs::remove_file(&self.flag) {
@@ -88,6 +98,9 @@ impl Barkup {
             return Ok(());
         }
         if service.is_some() {
+            if phone != self.phone_enabled() {
+                return Err("Stop the backup server before changing network access.".into());
+            }
             return Ok(());
         }
         if !self.binary.is_file() {
@@ -101,11 +114,12 @@ impl Barkup {
             private_directory(dir)
                 .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
         }
-        let envs = self.environment()?;
+        let envs = self.environment(phone)?;
         crate::private::file_options()
             .create(true)
-            .truncate(false)
+            .truncate(true)
             .open(&self.flag)
+            .and_then(|mut file| file.write_all(if phone { b"phone" } else { b"" }))
             .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
         *service = Some(Sidecar::new(
             Spec {
@@ -129,7 +143,7 @@ impl Barkup {
         *self.service.lock().unwrap() = None;
     }
 
-    pub fn pair(&self) -> Result<BarkupOffer, String> {
+    pub fn pair(&self, phone: bool) -> Result<BarkupOffer, String> {
         let service = self.service.lock().unwrap();
         if !service
             .as_ref()
@@ -141,10 +155,18 @@ impl Barkup {
             );
         }
         let url = format!("http://127.0.0.1:{BARKUP_PORT}");
+        if phone && !self.phone_enabled() {
+            return Err("Start the backup server with phone access first.".into());
+        }
         let mut command = crate::process::command(&self.binary);
+        command.args(["pair", "create"]);
+        if phone {
+            command.arg("--phone");
+        } else {
+            command.args(["--url", &url]);
+        }
         let mut child = crate::process::clear_environment(&mut command)
-            .args(["pair", "create", "--url", &url])
-            .envs(self.environment()?)
+            .envs(self.environment(phone)?)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
@@ -154,13 +176,14 @@ impl Barkup {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) if phone => return Err("Could not verify a private backup listener. Connect to your LAN or Tailscale and check that TCP port 18083 is free.".into()),
                 Ok(Some(_)) => return Err("Could not create a local Barkup pairing offer.".into()),
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(
-                        "Creating the local Barkup pairing offer timed out. Try again.".into(),
+                        "Creating the Barkup pairing offer timed out. Try again.".into(),
                     );
                 }
             }
@@ -176,7 +199,18 @@ impl Barkup {
             .map_err(|_| "Could not read the local Barkup pairing offer.")?;
         let offer: BarkupOffer = serde_json::from_slice(&output)
             .map_err(|_| "Collie Barkup returned an invalid pairing offer.")?;
-        if offer.collie_barkup_pairing != 1 || offer.url != url || offer.token.is_empty() {
+        let valid_route = if phone {
+            offer.routes.first() == Some(&offer.url)
+                && offer.routes.len() <= 8
+                && offer.routes.iter().all(|route| private_origin(route))
+                && offer
+                    .certificate
+                    .as_ref()
+                    .is_some_and(|cert| !cert.is_empty())
+        } else {
+            offer.url == url && offer.routes.is_empty() && offer.certificate.is_none()
+        };
+        if offer.collie_barkup_pairing != 1 || !valid_route || offer.token.is_empty() {
             return Err("Collie Barkup returned an invalid pairing offer.".into());
         }
         Ok(offer)
@@ -239,4 +273,32 @@ fn http_ready() -> bool {
         }
     }
     false
+}
+
+fn private_origin(origin: &str) -> bool {
+    origin
+        .strip_prefix("https://")
+        .and_then(|value| value.strip_suffix(":18083"))
+        .and_then(|value| value.parse::<Ipv4Addr>().ok())
+        .is_some_and(|ip| ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn phone_origins_are_private_and_exact() {
+        for origin in ["https://192.168.1.3:18083", "https://100.64.0.1:18083"] {
+            assert!(private_origin(origin));
+        }
+        for origin in [
+            "http://10.0.0.1:18083",
+            "https://100.128.0.1:18083",
+            "https://127.0.0.1:18083",
+            "https://10.0.0.1:443",
+            "https://10.0.0.1@evil.test:18083",
+        ] {
+            assert!(!private_origin(origin));
+        }
+    }
 }

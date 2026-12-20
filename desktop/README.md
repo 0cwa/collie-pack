@@ -6,6 +6,31 @@ A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.co
 
 Follow the path from Signal through CollieSocket and a push server to the phone. Overview groups **Phone notifications**, **KDE notifications**, **Encrypted backups**, and **Background services**. A verified unpaired install offers **Set up a phone**; existing devices remain available directly under **Devices**. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
 
+## Back up a phone
+
+In **Overview → Encrypted backups**, choose **Enable phone backups**, then
+**Pair a phone**. If the server is already running for local apps only, stop
+it first. Stopping keeps your backups. Use one trusted account per Pack
+backup folder. Every paired device can read encrypted snapshots and prune
+media in that folder.
+
+In Collie IM TrailBlazer Beta, open Barkup under backup settings, scan the
+QR and confirm. Save your recovery key separately. To restore on a replacement
+phone, create a fresh code on the same computer, choose **Restore from
+computer** during setup and use your saved key. A code is usable once for
+ten minutes. Hiding the QR clears the display without invalidating the code.
+
+Phone mode adds HTTPS on TCP 18083 on private IPv4 interfaces, including
+virtual adapters and Tailscale. Only allow the port on trusted networks.
+The QR identifies the specific computer and lists up to eight reachable
+addresses. Enable Tailscale on the computer before pairing to include its
+address. Pair again if all addresses change. No Funnel, public tunnel or
+manual certificate setup is needed. Keep the private Barkup state folder
+with the archive data when moving computers.
+
+**Start for local apps only** keeps HTTP on loopback port 18082 and enables
+no phone listener. Existing local-only installs stay local-only.
+
 ## Headless CLI and web UI
 
 Build the standalone Linux CLI without Tauri, GTK, KUnifiedPush D-Bus code, or Flatpak portal code:

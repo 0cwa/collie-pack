@@ -1873,7 +1873,7 @@ impl Supervisor {
                 self.whistle.set_wanted(enabled);
                 self.status_reply()
             }
-            Request::SetBarkup { enabled } => {
+            Request::SetBarkup { enabled, phone } => {
                 let Some(barkup) = &self.barkup else {
                     return Reply::err("Collie Barkup is available only in the Pack desktop app.");
                 };
@@ -1883,12 +1883,16 @@ impl Supervisor {
                         "Background services are stopping. Wait a moment and try again.",
                     );
                 }
-                match barkup.set_enabled(enabled) {
+                match barkup.set_enabled(enabled, phone) {
                     Ok(()) => self.status_reply(),
                     Err(error) => Reply::err(error),
                 }
             }
-            Request::BarkupPairCreate => match self.barkup.as_ref().map(Barkup::pair) {
+            kind @ (Request::BarkupPairCreate | Request::BarkupPhonePair) => match self
+                .barkup
+                .as_ref()
+                .map(|b| b.pair(matches!(kind, Request::BarkupPhonePair)))
+            {
                 Some(Ok(offer)) => Reply {
                     ok: true,
                     detail: serde_json::to_value(offer).ok(),
@@ -2283,7 +2287,7 @@ fn run_impl(
     let barkup = desktop_integration.then(|| {
         let service = Barkup::new(&dirs, &bins);
         if service.enabled() {
-            if let Err(error) = service.set_enabled(true) {
+            if let Err(error) = service.set_enabled(true, service.phone_enabled()) {
                 log(&dirs, &format!("Barkup not started: {error}"));
             }
         }

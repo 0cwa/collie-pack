@@ -238,7 +238,7 @@ fn run_json(
         .map_err(|_| "CollieSocket returned an invalid pairing response".into())
 }
 
-fn offer_path(offer: &str) -> Result<(i32, String), String> {
+pub fn offer_path(offer: &str) -> Result<(i32, String), String> {
     let qr = QrCode::encode_text(offer, QrCodeEcc::Medium)
         .map_err(|_| "pairing offer is too large for a QR code")?;
     let mut path = String::new();

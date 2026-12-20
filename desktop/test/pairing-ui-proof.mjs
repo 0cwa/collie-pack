@@ -213,9 +213,10 @@ const server = http.createServer(async (req, res) => {
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));
   if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
-    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true });
+    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true,
+      barkup: { available: true, enabled: true, phone: true, service: { responding: true, pid: 123 }, data_dir: '/example/backups' } });
     const syntheticBackground = JSON.stringify(backgroundStatus);
-    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__TAURI__={core:{invoke:async(command)=>{if(command==='supervisor_status')return ${syntheticStatus};if(command==='background_status')return window.__proofBackgroundStatus;if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__TAURI__={core:{invoke:async(command)=>{if(command==='supervisor_status')return ${syntheticStatus};if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
@@ -687,7 +688,7 @@ try {
   extraDevices = [legacy];
   await waitFor(async () => await relayMode() === 'Mixed encrypted and legacy push', 'active legacy and encrypted devices were not shown as mixed');
   assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Legacy phone\s+Legacy MollySocket/);
-  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /unencrypted wake signals.*manual/);
+  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /Collie encrypts wake-ups.*automatically.*Legacy MollySocket sends unencrypted wake-ups without message text.*manually/);
   extraDevices = [{ ...legacy, active: null }];
   await waitFor(async () => await relayMode() === 'Encrypted CollieSocket · Some devices unverified', 'uncertain activity was treated as confirmed legacy use');
   assert.equal(await evaluate("document.querySelector('#legacy-push-note').hidden"), true);
@@ -793,7 +794,7 @@ try {
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
   await click('#hosting details summary');
-  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted wake signals/);
+  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted wake-ups without message text/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   phoneProvider = 'unverified';
   await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('phone is set up to receive push')"), 'unverified push destination was not explained');
@@ -906,8 +907,8 @@ try {
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'stop confirmation did not open for confirmation');
   await click('#confirm-ok');
   await waitFor(() => evaluate("document.querySelector('#start-stop').disabled && document.querySelector('#start-stop').getAttribute('aria-busy') === 'true'"), 'stop operation did not expose pending state');
-  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore + 1, 'confirm must send exactly one stop request');
   await waitFor(() => evaluate("document.querySelector('#start-stop').textContent === 'Start background services' && document.querySelector('#background-state').textContent.includes('stopped for this session')"), 'status polling did not confirm services stopped');
+  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore + 1, 'confirm must send exactly one stop request');
   assert.match(await evaluate("document.querySelector('#services-message').textContent"), /stopped for this session/);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 2);
@@ -958,6 +959,19 @@ try {
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/?desktop-proof=1&viewport-proof=1#kup` });
   await waitFor(() => evaluate("document.readyState === 'complete' && hostingState === 'running' && hosting?.remote?.provider?.responding === true && hosting?.devices_verified === true"),
     'viewport proof did not establish a ready, verified phone setup state');
+  await evaluate("location.hash='#hosting'");
+  await waitFor(() => evaluate("view === 'hosting' && !document.querySelector('#barkup-pair').disabled"), 'local backup server was not ready');
+  assert.equal(await evaluate("document.querySelector('#barkup-details').open"), false);
+  await evaluate("document.querySelector('#barkup-details summary').click(); document.querySelector('#barkup-pair').click()");
+  await waitFor(() => evaluate("document.querySelector('#barkup-payload').value.includes('fixture-only')"), 'local code did not appear');
+  await evaluate("document.querySelector('#barkup-details summary').click()");
+  await waitFor(() => evaluate("document.querySelector('#barkup-payload').value === '' && document.querySelector('#barkup-offer').hidden"), 'closing setup retained the pairing code');
+  await evaluate("document.querySelector('#barkup-details').open=true; document.querySelector('#barkup-phone').click(); document.querySelector('#barkup-details').open=false");
+  await waitFor(() => evaluate("typeof window.finishPhoneQr === 'function'"), 'phone pairing was not requested');
+  await evaluate("window.finishPhoneQr()");
+  await waitFor(() => evaluate("!document.querySelector('#barkup-phone-box').hidden && !!document.querySelector('#barkup-qr path')"), 'phone backup QR did not appear');
+  await evaluate("document.querySelector('#barkup-phone').click()");
+  assert.equal(await evaluate("document.querySelector('#barkup-qr').childElementCount"), 0);
   await evaluate("setupPairingAccepted=true");
   const renderedHashes = ['#hosting', '#remote', '#enroll', '#kup', '#setup/pushes', '#setup/ntfy', '#setup/pair', '#setup/test'];
   await evaluate("setupProviderChoice='managed'");

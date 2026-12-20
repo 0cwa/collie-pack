@@ -711,6 +711,8 @@ let barkupRequest = 0;
 function clearBarkupOffer() {
   barkupRequest++;
   barkupExpiry = 0;
+  $('barkup-phone-box').hidden = true;
+  $('barkup-qr').replaceChildren();
   $('barkup-payload').value = '';
   $('barkup-offer').hidden = true;
 }
@@ -723,14 +725,20 @@ function showBarkup(st) {
     : !barkup ? ['Restart background services to manage Barkup.', '']
     : !barkup.available ? ['Unavailable — the Collie Barkup binary was not found in this install.', 'bad']
     : !barkup.enabled ? ['Off', '']
-    : ready ? ['Ready on this computer', 'ok']
+    : ready ? [barkup.phone ? 'Phone access configured' : 'Ready on this computer', 'ok']
     : !barkup.service ? ['Could not start — check local logs.', 'bad']
     : sidecarText(barkup.service);
   say($('barkup-status'), label, style);
+  $('barkup-details').hidden = !barkup;
   $('barkup-location').hidden = !barkup;
   $('barkup-path').textContent = barkup?.data_dir || '';
-  $('barkup-toggle').textContent = barkup?.enabled ? 'Turn off Barkup' : 'Turn on Barkup';
+  $('barkup-toggle').textContent = barkup?.enabled ? 'Stop backup server' : 'Start for local apps only';
+  $('barkup-help').hidden = !!barkup?.enabled && !barkup.phone;
+  $('barkup-phone').hidden = !!barkup?.enabled && !barkup.phone;
+  $('barkup-phone').textContent = !barkup?.enabled ? 'Enable phone backups'
+    : !$('barkup-phone-box').hidden ? 'Hide QR code' : 'Pair a phone';
   $('barkup-toggle').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !(barkup?.enabled || barkup?.available);
+  $('barkup-phone').disabled = $('barkup-toggle').disabled || (barkup?.enabled && (!ready || !$('barkup-offer').hidden));
   $('barkup-pair').hidden = !barkup?.enabled;
   if (!ready || (barkupPid !== undefined && barkupPid !== barkup?.service?.pid)) clearBarkupOffer();
   barkupPid = barkup?.service?.pid;
@@ -743,62 +751,87 @@ function updateBarkupClock() {
   if (remaining <= 0) {
     clearBarkupOffer();
     showBarkup(hosting);
-    feedback('barkup-message', 'This local pairing offer expired. Create a new offer when you’re ready to connect a backup client.');
+    feedback('barkup-message', 'Code expired. Create a new code to try again.');
     return;
   }
-  $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+  $('barkup-phone-expiry').textContent = $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
 }
 
+$('barkup-details').addEventListener('toggle', () => {
+  if (!$('barkup-details').open && (barkupPairing === 'local' || !$('barkup-offer').hidden)) {
+    feedback('barkup-message', '');
+    clearBarkupOffer();
+    showBarkup(hosting);
+  }
+});
 $('barkup-toggle').addEventListener('click', () => {
   if (hostingStatusUncertain) return;
   const turningOn = !hosting?.barkup?.enabled;
   clearBarkupOffer();
   hostAction('barkup', $('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: turningOn }, {
     success: turningOn
-      ? 'Collie Barkup turned on. Wait until it is ready before creating a local pairing offer.'
-      : 'Collie Barkup turned off. Existing backups in your backup folder were kept.',
+      ? 'Open local setup to connect a backup app.'
+      : 'Server stopped. Your backups are still on this computer.',
     failurePrefix: turningOn ? 'Could not turn on Collie Barkup' : 'Could not turn off Collie Barkup'
   });
 });
-$('barkup-pair').addEventListener('click', async () => {
+$('barkup-phone').addEventListener('click', async () => {
+  if (!hosting?.barkup?.enabled) {
+    await hostAction('barkup', $('barkup-phone'), 'barkup-message', 'set_barkup', { enabled: true, phone: true }, {
+      success: 'When ready, select Pair a phone to show a one-time QR code.'
+    });
+  } else if (!$('barkup-phone-box').hidden) {
+    clearBarkupOffer();
+    showBarkup(hosting);
+  } else {
+    await createBarkupCode(true);
+  }
+});
+$('barkup-pair').addEventListener('click', () => createBarkupCode(false));
+async function createBarkupCode(phone) {
   if (hostingStatusUncertain || pairingRetirementBusy || pendingActions.size > 0 || kupBusy) return;
-  barkupPairing = true;
+  barkupPairing = phone ? 'phone' : 'local';
   showBarkup(hosting);
   const request = ++barkupRequest;
-  feedback('barkup-message', 'Creating local pairing offer…');
+  feedback('barkup-message', 'Creating a one-time code…');
   try {
-    const offer = await invoke('barkup_pair_create');
+    const offer = await invoke(phone ? 'barkup_phone_pair' : 'barkup_pair_create');
     if (request !== barkupRequest || view !== 'hosting' || !hosting?.barkup?.service?.responding) return;
     const expiry = Date.parse(offer.expires_at);
     if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new Error('Invalid expiry');
     barkupExpiry = expiry;
-    $('barkup-payload').value = JSON.stringify(offer);
-    $('barkup-offer').hidden = false;
+    if (phone) {
+      drawPairingQr(offer.size, offer.path, $('barkup-qr'));
+      $('barkup-phone-box').hidden = false;
+    } else {
+      $('barkup-payload').value = JSON.stringify(offer);
+      $('barkup-offer').hidden = false;
+    }
     feedback('barkup-message', '');
     updateBarkupClock();
   } catch (error) {
     if (request === barkupRequest) {
       const detail = errorDetail(error);
       feedback('barkup-message', detail && detail !== 'Invalid expiry'
-        ? `Could not create a local pairing offer: ${detail}`
-        : 'Could not create a local pairing offer. Check that Barkup is ready and try again.', 'bad');
+        ? `Could not create a pairing code: ${detail}`
+        : 'Could not create a pairing code. Check that Barkup is ready and try again.', 'bad');
     }
   } finally {
     barkupPairing = false;
     showBarkup(hosting);
   }
-});
+}
 $('barkup-copy').addEventListener('click', async () => {
   updateBarkupClock();
   if (!barkupExpiry) return;
   const payload = $('barkup-payload');
   try {
     await navigator.clipboard.writeText(payload.value);
-    feedback('barkup-message', 'Local pairing offer copied. Paste it into your backup client on this computer.', 'ok');
+    feedback('barkup-message', 'Code copied.', 'ok');
   } catch {
     payload.focus();
     payload.select();
-    feedback('barkup-message', 'Clipboard access is unavailable. Press Ctrl+C to copy the selected pairing offer.');
+    feedback('barkup-message', 'Clipboard access is unavailable. Press Ctrl+C to copy the selected code.');
   }
 });
 
@@ -1417,8 +1450,7 @@ let pairingAccountOptionsKey = '';
 // What this page has already shown from the Signal listener of the current QR.
 let pairingSignal = null;
 let pairingFinishWaits = 0;
-function drawPairingQr(size, path) {
-  const svg = $('pair-qr');
+function drawPairingQr(size, path, svg = $('pair-qr')) {
   const quiet = 4;
   svg.setAttribute('viewBox', `${-quiet} ${-quiet} ${size + quiet * 2} ${size + quiet * 2}`);
   const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');

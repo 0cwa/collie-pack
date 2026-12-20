@@ -36,7 +36,7 @@ impl Dirs {
     #[cfg(windows)]
     pub fn from_env() -> Result<Self, String> {
         let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
-        let root = PathBuf::from(local).join("Collie Pack");
+        let root = PathBuf::from(local).join(APP_ID);
         Ok(Dirs::new(&root, &root))
     }
 

@@ -1,8 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:RUNNER_TEMP 'pack-smoke'
 $install = Join-Path $root 'install'
-$env:LOCALAPPDATA = Join-Path $root 'profile'
-New-Item -ItemType Directory -Force $env:LOCALAPPDATA | Out-Null
+New-Item -ItemType Directory -Force $root | Out-Null
 $installer = Get-Item desktop/target/release/bundle/nsis/*.exe
 $setup = Start-Process $installer.FullName -ArgumentList "/S /D=$install" -PassThru -Wait
 if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
@@ -10,7 +9,7 @@ $bin = Join-Path $install 'collie-pack.exe'
 foreach ($name in 'colliesocket', 'collie-whistle', 'collie-barkup', 'cloudflared') {
     if (!(Test-Path "$install/$name.exe")) { throw "Missing $name" }
 }
-$endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\Collie Pack\supervisor.sock")
+$endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\dev.collie.Pack\supervisor.sock")
 function Invoke-Pack($command) {
     $socket = [System.Net.Sockets.Socket]::new('Unix', 'Stream', 'Unspecified')
     try {

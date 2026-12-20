@@ -22,4 +22,11 @@ pub fn directory(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-pub use collie_windows_private_files::create_private_dir as directory;
+pub fn directory(path: &std::path::Path) -> std::io::Result<()> {
+    collie_windows_private_files::create_private_dir(path).map_err(|error| {
+        std::io::Error::new(
+            error.kind(),
+            format!("private directory {}: {error}", path.display()),
+        )
+    })
+}

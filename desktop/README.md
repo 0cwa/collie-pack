@@ -193,7 +193,7 @@ separate release steps.
 | --- | --- | --- |
 | Linux x86-64 | AppImage | `$XDG_DATA_HOME/collie-pack` or `~/.local/share/collie-pack` |
 | macOS Apple silicon and Intel | DMG containing Collie Pack.app | `~/Library/Application Support/collie-pack` |
-| Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\Collie Pack` |
+| Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\dev.collie.Pack` |
 
 For a local build, install the Tauri 2 CLI and native build prerequisites.
 Run the command below from `desktop/` with the four native executables

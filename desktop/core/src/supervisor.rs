@@ -1500,6 +1500,15 @@ impl Supervisor {
                 services.saved_route = effective.clone();
                 services.route_error = Some("Route files changed but cleanup did not finish. Review settings and try again.".into());
                 services.remote = None;
+                if let Some(b) = &self.barkup {
+                    let origin = effective.as_ref().map(|config| config.route.public_url());
+                    if let Err(error) = b.restrict_to(origin.as_deref()) {
+                        log(
+                            &self.dirs,
+                            &format!("Public route changed. Check private backups: {error}"),
+                        );
+                    }
+                }
                 self.update_relay_policy(&mut services, effective.as_ref());
             }
             return Reply::err(e);

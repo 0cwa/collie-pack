@@ -334,7 +334,10 @@ impl Files {
                     }
                     write_private(&self.cloudflare_token(), t.as_bytes())?;
                 }
-                None if self.cloudflare_token().is_file() => {}
+                None if self.cloudflare_token().is_file() => {
+                    // Validate the saved credential before replacing a working route.
+                    self.read_cloudflare_token()?;
+                }
                 None => return Err("Paste the tunnel token from Cloudflare Zero Trust.".into()),
             }
         }
@@ -376,6 +379,13 @@ impl Files {
             .unwrap()
             .as_bytes(),
         )
+    }
+
+    fn read_cloudflare_token(&self) -> Result<String, String> {
+        fs::read_to_string(self.cloudflare_token())
+            .ok()
+            .filter(|t| !t.is_empty() && t.len() <= 4096 && t.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or_else(|| "The saved Cloudflare tunnel token is missing or invalid. Edit settings and paste the token again.".into())
     }
 
     /// Forget the route. The provider token and SSH key stay, so choosing the route again keeps the phone's login
@@ -504,8 +514,7 @@ pub fn tunnel_command_with_tunnel(
             )?)
         }
         Route::Cloudflare { .. } => {
-            let token = fs::read_to_string(files.cloudflare_token())
-                .map_err(|_| "The saved Cloudflare tunnel token is missing. Edit settings and paste the token again.")?;
+            let token = files.read_cloudflare_token()?;
             Some(TunnelCommand {
                 program: cloudflared.to_path_buf(),
                 args: vec!["tunnel".into(), "--no-autoupdate".into(), "run".into()],
@@ -1006,6 +1015,8 @@ mod tests {
         let cf = Route::Cloudflare {
             hostname: "push.example.org".into(),
         };
+        assert!(f.save(&cf, None, EndpointPolicy::SelfHostedOnly).is_err());
+        write_private(&f.cloudflare_token(), &[0xff]).unwrap();
         assert!(f.save(&cf, None, EndpointPolicy::SelfHostedOnly).is_err());
         assert_eq!(
             f.load().map(|c| c.route),

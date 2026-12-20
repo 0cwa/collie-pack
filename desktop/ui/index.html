@@ -263,6 +263,24 @@
     <div id="account-home">
       <p class="lede">CollieSocket is the notification relay on this computer. It watches for activity on each Signal account and sends a wake-up to your devices.</p>
       <p class="row"><a class="button-link" href="#enroll/add" id="add-account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
+    <details id="molly-panel" class="pairing" data-capability="desktop">
+      <summary>Use Molly as your primary phone</summary>
+      <p id="molly-state" role="status"></p>
+      <p>Link Collie to the same Signal account first. Use a separate push address for each device on the same server.</p>
+      <p class="note">Collie encrypts wake-ups and updates its push address automatically. Molly gets an unencrypted wake-up without message text. If the address changes, reconnect Molly here.</p>
+      <p class="row"><button id="molly-qr-show" class="secondary" type="button">Show Molly QR</button>
+        <button id="molly-toggle" class="secondary" type="button" hidden></button></p>
+      <figure class="phone-link" id="molly-box" hidden>
+        <svg id="molly-qr" role="img" aria-label="Air-gapped MollySocket setup QR"></svg>
+        <figcaption>Scan in Molly’s UnifiedPush settings. Paste the resulting server parameters below. Keep the line private.</figcaption>
+      </figure>
+      <div class="fields">
+        <label>Push server URL<input id="molly-origin" type="url" autocomplete="off" spellcheck="false" placeholder="https://push.example.org"></label>
+        <label>Molly server parameters<input id="molly-input" type="password" autocomplete="off" spellcheck="false" placeholder="connection add …" maxlength="4096"></label>
+      </div>
+      <p class="row"><button id="molly-import" type="button" disabled>Connect Molly</button></p>
+      <p id="molly-message" role="status" hidden></p>
+    </details>
       <h3>Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>

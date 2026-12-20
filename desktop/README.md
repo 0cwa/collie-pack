@@ -122,6 +122,23 @@ while the Signal bridge and other receivers stay in place. The current
 CollieSocket status omits the primary flag for v4-only accounts. Real-phone
 linked-device pairing and revocation remain to be verified.
 
+### Molly as the primary phone
+
+In the desktop window, open **Accounts & devices → Use Molly as your primary phone**.
+Link the Collie phone to Molly’s Signal account and configure separate
+UnifiedPush endpoints on the same HTTPS server. Choose **Show Molly QR**,
+scan in Molly, then paste the private server parameters into Pack’s masked
+field. Confirm the account and server before choosing **Enable wakes**.
+Use **Add linked device** for Collie. The web dashboard does not accept
+Molly credentials.
+
+Molly receives generic unencrypted wakes. Collie receivers keep their own
+encrypted subscriptions. While enabled, Pack limits the relay to the selected
+origin and currently enrolled accounts. **Turn off Molly wakes** restores the
+previous provider policy. Replacing a registration invalidates pending offers
+and requires pairing that account’s Collie receivers again. Provider acceptance
+does not confirm delivery to either phone.
+
 ## Desktop Push & System
 
 The view shows KDE's current provider and Pack's local endpoint (`http://127.0.0.1:18080`, this computer only) when you can switch to it or it is ready. **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.

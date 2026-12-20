@@ -35,10 +35,6 @@ trap 'rm -rf "$sources"' EXIT
 for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET mollysocket' 'collie-barkup BARKUP collie-barkup'; do
   read -r repo key binary <<< "$entry"
   rev=$(sed -n "s/^${key}_COMMIT=//p" "$desktop/test/build-sidecars.sh")
-  if [[ -n "$suffix" && "$repo" == colliesocket ]]; then
-    # Use the same Windows ACL implementation as pack-core.
-    rev=$(sed -n 's/^collie-windows-private-files = .*rev = "\([0-9a-f]*\)".*/\1/p' "$desktop/core/Cargo.toml")
-  fi
   [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
   src="$sources/$repo"
   git init -q "$src"

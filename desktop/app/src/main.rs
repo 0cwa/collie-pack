@@ -289,6 +289,43 @@ fn pairing_reply(dirs: &Dirs, req: Request) -> Result<serde_json::Value, String>
 }
 
 #[tauri::command]
+async fn molly_link(app: tauri::State<'_, App>) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || pairing_reply(&dirs, Request::PhoneLink))
+        .await
+        .map_err(|_| "Could not load the Molly link.")?
+}
+
+#[tauri::command]
+async fn set_molly(
+    app: tauri::State<'_, App>,
+    origin: Option<String>,
+    parameters: Option<String>,
+    replace: bool,
+) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = Request::SetMolly {
+            origin,
+            parameters: parameters.map(pack_core::proto::MollyParameters),
+            replace,
+        };
+        let reply = client::request(&dirs, &request, Duration::from_secs(60))?;
+        if !reply.ok {
+            return Err(reply
+                .error
+                .unwrap_or_else(|| "Molly settings could not be saved.".into()));
+        }
+        Ok(serde_json::json!({
+            "status": reply.status,
+            "provider_accepted": reply.detail.and_then(|v| v["provider_accepted"].as_bool()),
+        }))
+    })
+    .await
+    .map_err(|_| "Could not save Molly settings.")?
+}
+
+#[tauri::command]
 async fn pairing_create(
     app: tauri::State<'_, App>,
     host_label: String,
@@ -749,6 +786,8 @@ fn window() {
             background_status,
             #[cfg(target_os = "linux")]
             request_background,
+            molly_link,
+            set_molly,
             pairing_create,
             enrollment_revoke,
             pairing_status,

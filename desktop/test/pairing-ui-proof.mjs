@@ -327,6 +327,7 @@ try {
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
   await waitFor(() => evaluate("document.querySelector('header img').naturalWidth > 0"), 'Pack icon did not load');
+  assert.equal(await evaluate("document.querySelector('#molly-panel').hidden"), true);
   assert.equal(await evaluate("document.querySelector('#web-token-input').type"), 'password', 'web session token must use a masked field');
   assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401);
   await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='   '; document.querySelector('#web-auth-form').requestSubmit()");
@@ -1062,9 +1063,55 @@ try {
     }
   }
   assert.equal(await evaluate("new Set([...document.querySelectorAll('[id]')].map(node => node.id)).size === document.querySelectorAll('[id]').length"), true, 'canonical setup workspaces must keep DOM IDs unique');
+  await evaluate("location.hash='#enroll'");
+  await waitFor(() => evaluate("view === 'enroll'"), 'Devices not shown');
+  await evaluate(`
+    window.mollyStatus = {...hosting, devices_verified:true, devices: [], molly_origin: null};
+    const originalInvoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'supervisor_status') return window.mollyStatus;
+      if (command === 'molly_link') return {size: 21, path: 'M1 0h1v1z'};
+      if (command === 'set_molly') {
+        if (args.parameters) window.mollyStatus.devices = [
+          {account_id:'${accountId}',device_id:2,active:true,mode:'molly_primary',endpoint_origin:args.origin},
+          {account_id:'${accountId}',device_id:2,active:true,mode:'encrypted_v4',is_primary:false,label:'Collie tablet',endpoint_origin:args.origin}
+        ];
+        window.mollyStatus.molly_origin = args.origin;
+        return {status:window.mollyStatus, provider_accepted:true};
+      }
+      return originalInvoke(command,args);
+    };
+    showHosting(window.mollyStatus);
+    $('molly-panel').open = true;
+  `);
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
+  await screenshot('molly-setup');
+  await click('#molly-qr-show');
+  await waitFor(() => evaluate("!!$('molly-qr').querySelector('path')"), 'missing Molly QR');
+  await evaluate(`$('molly-input').value='connection add ${accountId} 2 synthetic-private https://push.example.test/topic'; $('molly-input').dispatchEvent(new Event('input'))`);
+  await click('#molly-import');
+  assert.equal(await evaluate("$('molly-input').value === '' && $('confirm-dialog').open && !$('confirm-body').textContent.includes('synthetic-private')"),true);
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("!!document.querySelector('#devices-list .add-linked') && $('devices-list').textContent.includes('Molly primary')"), 'Molly bridge unavailable for linked pairing');
+  await evaluate("$('molly-panel').open = false");
+  await waitFor(() => evaluate("!$('molly-panel').open"), 'Molly settings did not collapse');
+  await screenshot('molly-connected');
+  await evaluate("$('molly-panel').open = true");
+  await click('#molly-toggle');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("$('molly-toggle').textContent === 'Resume Molly wakes'"), 'Molly pause not reflected');
+  await click('#molly-toggle');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("$('molly-toggle').textContent === 'Turn off Molly wakes'"), 'Molly resume not reflected');
+  await evaluate(`$('molly-input').value='connection add ${accountId} 3 synthetic-replacement https://push.example.test/new'; $('molly-input').dispatchEvent(new Event('input'))`);
+  await click('#molly-import');
+  assert.equal(await evaluate("$('confirm-body').textContent.includes('Pair them again') && $('confirm-ok').textContent === 'Replace registration'"), true);
+  await click('#confirm-cancel');
+  assert.equal(await evaluate("$('molly-input').value"), '');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   await cdp('Browser.close');
-  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
+  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

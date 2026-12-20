@@ -113,14 +113,12 @@ pub(crate) fn select_bridge<'a>(
             && device.active == Some(true)
             && matches!(
                 device.mode.as_str(),
-                "encrypted_v1" | "encrypted_v2" | "encrypted_v3" | "encrypted_v4"
+                "encrypted_v1" | "encrypted_v2" | "encrypted_v3" | "encrypted_v4" | "molly_primary"
             )
             && account.is_none_or(|account| account == id))
         .then_some((id, bridge))
     });
-    let selected = bridges
-        .next()
-        .ok_or("No active encrypted account bridge found")?;
+    let selected = bridges.next().ok_or("No active account bridge found")?;
     if bridges.any(|bridge| bridge != selected) {
         return Err("Choose an account to add a linked device".into());
     }
@@ -274,12 +272,31 @@ fn run_cli(
     command: &mut Command,
     timeout: Duration,
 ) -> Result<(std::process::ExitStatus, String, String), String> {
+    run_with_input(command, timeout, None)
+}
+
+pub(crate) fn run_with_input(
+    command: &mut Command,
+    timeout: Duration,
+    input: Option<&[u8]>,
+) -> Result<(std::process::ExitStatus, String, String), String> {
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run CollieSocket: {e}"))?;
+    if let Some(bytes) = input {
+        if child.stdin.take().unwrap().write_all(bytes).is_err() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("CollieSocket did not accept the private input.".into());
+        }
+    }
     let mut stdout = child.stdout.take().unwrap();
     let mut stderr = child.stderr.take().unwrap();
     let out = std::thread::spawn(move || {

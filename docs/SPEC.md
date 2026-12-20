@@ -28,6 +28,13 @@ Whistle may use Pack's public push routes. Each sidecar runs independently.
 
 ## Push notifications
 
+Stock Molly can be primary for linked Collie receivers through CollieSocket's
+opt-in, private air-gapped import. Require explicit account IDs and provider
+origins. Only Molly gets a generic plaintext wake. Replacing the bridge
+invalidates outstanding offers and requires pairing the receivers again.
+Enable this in Accounts & devices on Pack desktop. It defaults to off and the web dashboard
+never accepts Molly credentials. Mixed-device delivery still needs phone acceptance.
+
 ### Pairing
 
 Configure the URL and subscriber credentials in the distributor before

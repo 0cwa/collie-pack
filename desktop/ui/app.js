@@ -393,7 +393,7 @@ const legacyPush = 'Legacy MollySocket (unencrypted)';
 const unknownPush = 'Protection unverified';
 
 function modeText(device) {
-  if (device.mode === 'legacy_unkeyed') return legacyPush;
+  if (device.mode === 'legacy_unkeyed' || device.mode === 'molly_primary') return legacyPush;
   return /^encrypted_v[1-4]$/.test(device.mode) ? encryptedPush : unknownPush;
 }
 
@@ -411,7 +411,7 @@ function eligibleAccounts(status) {
   const bridges = new Map();
   if (status?.devices_verified) for (const d of status.devices || []) {
     if (d.active !== true || !d.account_id || !(d.device_id >= 2 && d.device_id <= 2147483647)
-      || !/^encrypted_v[1-4]$/.test(d.mode)) continue;
+      || (d.mode !== 'molly_primary' && !/^encrypted_v[1-4]$/.test(d.mode))) continue;
     if (!bridges.has(d.account_id)) bridges.set(d.account_id, d.device_id);
     else if (bridges.get(d.account_id) !== d.device_id) bridges.set(d.account_id, null);
   }
@@ -424,6 +424,7 @@ function deviceLabel(device) {
 }
 
 function deviceBaseTitle(device) {
+  if (device.mode === 'molly_primary') return 'Molly primary';
   return deviceLabel(device) || (device.is_primary === true ? 'Primary phone'
     : device.is_primary === false ? 'Linked device' : 'Notification receiver');
 }
@@ -497,7 +498,7 @@ function showDevices(st) {
     : 'Pack could not verify authorized devices from CollieSocket yet.';
   say(empty, emptyText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
   list.hidden = devices.length === 0;
-  const active = devices.filter(d => d.active === true);
+  const active = devices.filter(d => d.active === true && (d.mode !== 'molly_primary' || st?.molly_origin));
   const modes = new Set(active.map(modeText));
   const encrypted = modes.has(encryptedPush);
   const legacy = modes.has(legacyPush);
@@ -509,8 +510,8 @@ function showDevices(st) {
   const relayBadgeClass = !relayModeLabel ? 'badge'
     : (legacy ? 'badge warn' : incomplete ? 'badge neutral' : 'badge');
   feedback('relay-mode', relayModeLabel, relayBadgeClass);
-  $('legacy-push-note').hidden = !legacy;
-  const key = JSON.stringify([devices, st?.devices_verified, st?.pairing_host_label]);
+  $('legacy-push-note').hidden = !legacy || (desktopTransport && devices.some(d => d.mode === 'molly_primary'));
+  const key = JSON.stringify([devices, st?.molly_origin, st?.devices_verified, st?.pairing_host_label]);
   if (key === lastDevices) return;
   lastDevices = key;
   const endpoints = $('relay-endpoints');
@@ -581,7 +582,7 @@ function showDevices(st) {
     badge.textContent = mode;
     heading.append(title, badge);
     const endpoint = document.createElement('p');
-    const activity = deviceStateText(device);
+    const activity = device.mode === 'molly_primary' && !st?.molly_origin ? 'Molly wakes off' : deviceStateText(device);
     const originText = device.endpoint_origin || (device.active === true ? 'Push server unverified' : '');
     endpoint.textContent = [role === baseTitle ? '' : role, activity, originText].filter(Boolean).join(' · ');
     item.append(heading, endpoint);
@@ -1540,6 +1541,90 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+function clearMolly() {
+  $('molly-input').value = '';
+  $('molly-qr').replaceChildren();
+  $('molly-box').hidden = true;
+  $('molly-qr-show').textContent = 'Show Molly QR';
+}
+function syncMolly(busy) {
+  if (!desktopTransport) return;
+  const active = hosting?.molly_origin;
+  const primary = hosting?.devices?.find(d => d.mode === 'molly_primary');
+  const fixed = hosting?.remote?.endpoint_policy === 'self_hosted_only' ? hosting.remote.public_url : active;
+  const origin = $('molly-origin');
+  if (fixed) origin.value = fixed;
+  else if (!origin.value) origin.value = primary?.endpoint_origin || hosting?.remote?.public_url || '';
+  origin.readOnly = !!fixed;
+  $('molly-state').textContent = active ? 'Molly wakes on · ' + active : 'Molly wakes off';
+  $('molly-toggle').hidden = !active && !primary;
+  $('molly-toggle').textContent = active ? 'Turn off Molly wakes' : 'Resume Molly wakes';
+  $('molly-toggle').disabled = busy || (!active && !origin.value.trim());
+  $('molly-qr-show').disabled = busy;
+  $('molly-import').disabled = busy || !origin.value.trim() || !$('molly-input').value.trim();
+  $('molly-input').disabled = busy;
+}
+$('molly-panel').addEventListener('toggle', () => { if (!$('molly-panel').open) clearMolly(); });
+window.addEventListener('hashchange', clearMolly);
+window.addEventListener('pagehide', clearMolly);
+for (const id of ['molly-input', 'molly-origin']) $(id).addEventListener('input', updatePairingControls);
+$('molly-qr-show').addEventListener('click', async () => {
+  if (!desktopTransport || !$('molly-box').hidden) return clearMolly();
+  try {
+    const qr = await invoke('molly_link');
+    if (view !== 'enroll' || !$('molly-panel').open) return;
+    drawPairingQr(qr.size, qr.path, $('molly-qr'));
+    $('molly-box').hidden = false;
+    $('molly-qr-show').textContent = 'Hide Molly QR';
+    feedback('molly-message', '');
+  } catch { feedback('molly-message', 'Could not load the relay key. Check background services.', 'bad'); }
+});
+async function saveMolly(trigger, importing) {
+  if (!desktopTransport || trigger.disabled) return;
+  const origin = !importing && hosting.molly_origin ? null : $('molly-origin').value.trim();
+  const parameters = importing ? $('molly-input').value.trim() : null;
+  $('molly-input').value = '';
+  updatePairingControls();
+  const account = parameters?.split(' ')[2];
+  if (importing && (!/^connection add [a-f0-9-]{36} [0-9]+ [^ ]+ https:\/\/[^ ]+$/.test(parameters))) {
+    feedback('molly-message', 'Paste the complete connection add line from Molly.', 'bad');
+    return;
+  }
+  if (origin && !/^https:\/\/[a-z0-9.-]+(:[0-9]+)?\/?$/.test(origin)) {
+    feedback('molly-message', 'Enter the HTTPS server URL without a topic, password or query.', 'bad');
+    return;
+  }
+  const replace = importing && (hosting.devices || []).some(d => d.mode === 'molly_primary' && d.account_id === account);
+  const title = replace ? 'Replace Molly registration?' : origin ? 'Enable Molly wakes?' : 'Turn off Molly wakes?';
+  const paragraphs = origin ? [
+    (account ? 'Account ending in ' + account.slice(-8) + '. ' : '') + 'Molly will receive generic, unencrypted wakes through ' + origin + '. Only current accounts and this server will be allowed.',
+    replace ? 'All linked Collie receivers for this account will lose push access. Pair them again after replacing Molly.' : 'Collie devices keep their encrypted wakes.'
+  ] : ['Molly will stop receiving wakes. Linked Collie receivers can continue receiving encrypted wakes.'];
+  const fingerprint = routeFingerprint();
+  if (!await confirmAction({title, paragraphs, trigger, confirmLabel: replace ? 'Replace registration' : origin ? 'Enable wakes' : 'Turn off wakes',
+    guard: () => view === 'enroll' && !!hosting && routeFingerprint() === fingerprint && !pairingSession && !pendingActions.size})) return;
+  pendingActions.add('molly');
+  hostingStateEpoch++;
+  syncHostControls();
+  feedback('molly-message', 'Saving Molly settings…');
+  try {
+    const result = await invoke('set_molly', {origin, parameters, replace});
+    clearMolly();
+    showHosting(result.status);
+    feedback('molly-message', result.provider_accepted === false ? 'Registered, but the server did not accept the test wake. Check your push server.'
+      : !origin ? 'Molly wakes turned off.' : 'Molly wakes enabled. Choose Add linked device to pair Collie.', result.provider_accepted === false ? 'bad' : 'ok');
+  } catch (error) {
+    feedback('molly-message', typeof error === 'string' ? error : 'Check Accounts & devices and try again.', 'bad');
+  } finally {
+    pendingActions.delete('molly');
+    hostingStateEpoch++;
+    syncHostControls();
+    void refreshHosting({ force: true });
+  }
+}
+$('molly-import').addEventListener('click', e => saveMolly(e.currentTarget, true));
+$('molly-toggle').addEventListener('click', e => saveMolly(e.currentTarget, false));
+
 function updatePairingControls() {
   const remote = hosting?.remote;
   const canUseExternal = !remote || remote.endpoint_policy === 'allow_external';
@@ -1550,6 +1635,8 @@ function updatePairingControls() {
     : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
     : !hosting ? 'Start background services in Overview to pair a phone.'
     : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
+    : hosting.molly_origin && !selectedAccount ? 'To add a new Collie account, turn off Molly wakes first in Accounts & devices. You can resume them after pairing.'
+    : hosting.molly_origin ? 'Use ' + hosting.molly_origin + ' in your distributor.'
     : !canUseExternal ? 'Configure ntfy or Collie Fetch on your phone with Pack’s server below, then pair.'
     : managedPushReady ? 'Use Pack’s push server below (with ntfy or Collie Fetch) or any UnifiedPush distributor (ntfy, Sunup, Cheogram, Collie Fetch) on your phone.'
     : 'Install a UnifiedPush distributor on your phone (such as ntfy, Sunup, Cheogram, or Collie Fetch), then pair below. No tunnel is required.';
@@ -1557,7 +1644,7 @@ function updatePairingControls() {
   $('pair-provider-setup').hidden = !managedPushReady;
   $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
   const linked = !!selectedAccount;
-  const eligible = !linked || !!eligibleAccounts(hosting).get(selectedAccount);
+  const eligible = linked ? !!eligibleAccounts(hosting).get(selectedAccount) : !hosting?.molly_origin;
   const label = accountLabels(hosting?.devices || []).get(selectedAccount);
   $('pair-intro').textContent = linked
     ? eligible ? `Use a phone or tablet already linked to ${label}. Scan with that device to receive notifications through the existing bridge.`
@@ -1575,6 +1662,7 @@ function updatePairingControls() {
   $('pair-new').textContent = linked ? (renew ? 'New linked-device QR' : 'Show linked-device QR')
     : (renew ? 'New account QR' : 'Show account QR');
   const serviceWritePending = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  syncMolly(pairingBusy || serviceWritePending || !!pairingSession || !hosting);
   $('pair-new').disabled = pairingBusy || serviceWritePending || !eligible || !hosting || (!canUseExternal && !managedPushReady);
   $('pair-submit').disabled = pairingBusy || serviceWritePending || !pairingSession || !pairingRequestBytes?.length;
   $('pair-request').disabled = pairingBusy || serviceWritePending || !pairingSession;
@@ -1794,8 +1882,8 @@ async function refreshPairing() {
 let pairingBoundRouteFingerprint = null;
 function routeFingerprint(status = hosting) {
   const route = status?.remote;
-  return JSON.stringify(route ? [status?.supervisor_pid || 0, route.supervisor_instance || '', route.route_revision || 0,
-    route.public_url || '', route.endpoint_policy || ''] : [status?.supervisor_pid || 0, '', 0, '', '']);
+  return JSON.stringify([status?.molly_origin || '', route ? [status?.supervisor_pid || 0, route.supervisor_instance || '', route.route_revision || 0,
+    route.public_url || '', route.endpoint_policy || ''] : [status?.supervisor_pid || 0, '', 0, '', '']]);
 }
 async function retirePairingBeforeRouteMutation() {
   if (pairingRetirementBusy) return false;

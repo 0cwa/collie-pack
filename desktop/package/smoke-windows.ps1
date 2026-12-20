@@ -24,14 +24,32 @@ function Invoke-Pack($command) {
         return $result
     } finally { $socket.Dispose() }
 }
-$window = Start-Process $bin -PassThru
+# Exercise the installed daemon directly first so startup errors reach CI.
+$daemonLog = Join-Path $root 'daemon.stderr'
+$daemon = Start-Process $bin -ArgumentList daemon -RedirectStandardError $daemonLog -PassThru
+try {
+    $deadline = (Get-Date).AddSeconds(30)
+    do {
+        if ($daemon.HasExited) {
+            throw "Installed daemon exited with $($daemon.ExitCode): $(Get-Content $daemonLog -Raw)"
+        }
+        try { $direct = (Invoke-Pack @{cmd='status'}).ok } catch { Start-Sleep -Milliseconds 250 }
+    } until ($direct -or (Get-Date) -gt $deadline)
+    if (!$direct) { throw 'Installed daemon did not answer the control socket' }
+    Invoke-Pack @{cmd='stop'} | Out-Null
+    if (!$daemon.WaitForExit(20000)) { throw 'Installed daemon did not stop' }
+} finally {
+    if (!$daemon.HasExited) { $daemon.Kill() }
+}
+$windowLog = Join-Path $root 'window.stderr'
+$window = Start-Process $bin -RedirectStandardError $windowLog -PassThru
 try {
     $deadline = (Get-Date).AddSeconds(90)
     do {
         if ($window.HasExited) { throw 'Pack window exited before supervisor startup' }
         try { $status = (Invoke-Pack @{cmd='status'}).status } catch { Start-Sleep -Milliseconds 500 }
     } until ($status -or (Get-Date) -gt $deadline)
-    if (!$status) { throw 'Supervisor did not answer the window launch' }
+    if (!$status) { throw "Supervisor did not answer the window launch: $(Get-Content $windowLog -Raw)" }
     $window.Kill()
     $window.WaitForExit()
     Invoke-Pack @{cmd='set_local_provider';enabled=$true} | Out-Null
@@ -48,5 +66,7 @@ try {
     Invoke-Pack @{cmd='barkup_pair_create'} | Out-Null
 } finally {
     if (!$window.HasExited) { $window.Kill() }
-    Invoke-Pack @{cmd='stop'} | Out-Null
+    if ($status) {
+        try { Invoke-Pack @{cmd='stop'} | Out-Null } catch { Write-Warning $_ }
+    }
 }

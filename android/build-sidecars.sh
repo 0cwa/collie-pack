@@ -14,7 +14,7 @@ JNILIBS_DIR="${SCRIPT_DIR}/app/src/main/jniLibs"
 
 # Pinned Android sidecar revisions.
 COLLIESOCKET_REPO="${COLLIESOCKET_REPO:-https://github.com/0cwa/colliesocket.git}"
-COLLIESOCKET_COMMIT="${COLLIESOCKET_COMMIT:-b16b04ed1797ce84b513166c27ee049dd737ba22}"
+COLLIESOCKET_COMMIT="${COLLIESOCKET_COMMIT:-12d9f5336e7b5dccd0d0d4c3c3b6e61028904d1d}"
 COLLIESOCKET_TOOLCHAIN="${COLLIESOCKET_TOOLCHAIN:-1.90.0}"
 
 WHISTLE_REPO="${WHISTLE_REPO:-https://github.com/0cwa/collie-whistle.git}"

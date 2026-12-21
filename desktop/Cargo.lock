@@ -677,7 +677,7 @@ dependencies = [
 [[package]]
 name = "colliesocket-recovery"
 version = "0.1.0"
-source = "git+https://github.com/0cwa/colliesocket?rev=b16b04ed1797ce84b513166c27ee049dd737ba22#b16b04ed1797ce84b513166c27ee049dd737ba22"
+source = "git+https://github.com/0cwa/colliesocket?rev=12d9f5336e7b5dccd0d0d4c3c3b6e61028904d1d#12d9f5336e7b5dccd0d0d4c3c3b6e61028904d1d"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",

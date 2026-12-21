@@ -39,9 +39,9 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Install Linux build dependencies
@@ -83,7 +83,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: ./desktop/package/smoke-windows.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Collie-Pack-${{ matrix.artifact }}
           path: desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}

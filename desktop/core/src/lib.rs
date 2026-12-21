@@ -13,17 +13,21 @@
 mod barkup;
 pub mod client;
 pub mod enrollment;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod kup;
 pub mod pairing;
 pub mod paths;
 pub mod phone_link;
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod portal;
+mod private;
+mod process;
 pub mod proto;
 pub mod remote;
 pub mod sidecar;
 pub mod supervisor;
+#[cfg(windows)]
+mod windows_job;
 
 /// Write an executable `#!/bin/sh` script for a test, and return once it can be run.
 ///

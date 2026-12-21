@@ -2,9 +2,8 @@
 //! insists), small, and deleted as soon as CollieSocket has read it.
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
-    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -59,7 +58,7 @@ pub fn status(colliesocket: &Path, config: &Path, env: &[(String, String)]) -> O
         enrollments: Vec<Device>,
     }
     let (status, out, _) = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args(["enrollment", "status"])
@@ -136,7 +135,7 @@ pub(crate) fn revoke(
     receiver: &str,
 ) -> Result<serde_json::Value, String> {
     let (status, out, _) = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args([
@@ -181,18 +180,15 @@ pub fn stage_bytes(data: &[u8], incoming: &Path) -> Result<PathBuf, String> {
     if data.len() as u64 > MAX_BYTES {
         return Err("the file is too large to be an enrollment".into());
     }
-    fs::create_dir_all(incoming)
+    crate::private::directory(incoming)
         .map_err(|e| format!("cannot create {}: {e}", incoming.display()))?;
-    fs::set_permissions(incoming, fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let dest = incoming.join(format!("enrollment-{}-{nanos}.json", std::process::id()));
-    let mut out = OpenOptions::new()
-        .write(true)
+    let mut out = crate::private::file_options()
         .create_new(true)
-        .mode(0o600)
         .open(&dest)
         .map_err(|e| e.to_string())?;
     let written = out.write_all(data).and_then(|_| out.sync_all());
@@ -249,7 +245,7 @@ pub(crate) fn import_with_env(
     env: &[(String, String)],
 ) -> (Result<serde_json::Value, String>, Option<String>) {
     let result = run_cli(
-        Command::new(colliesocket)
+        crate::process::command(colliesocket)
             .arg("-c")
             .arg(config)
             .args(["enrollment", "import", "--file"])
@@ -318,6 +314,7 @@ fn run_cli(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn copy_is_private_and_bounded() {

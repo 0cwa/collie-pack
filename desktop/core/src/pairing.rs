@@ -5,8 +5,7 @@ use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, Read, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -56,7 +55,16 @@ pub fn encode_request(bytes: &[u8]) -> String {
     BASE64.encode(bytes)
 }
 
+#[cfg(windows)]
 pub fn read_request_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    let mut file = collie_windows_private_files::open_file(path, false)
+        .map_err(|_| "cannot securely open sealed pairing request".to_owned())?;
+    read_bounded(&mut file)
+}
+
+#[cfg(unix)]
+pub fn read_request_file(path: &std::path::Path) -> Result<Vec<u8>, String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let mut file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
@@ -105,7 +113,7 @@ fn command(
     if input.is_some_and(|input| input.len() > MAX_REQUEST_BYTES) {
         return Err("sealed pairing request exceeds 11264 bytes".into());
     }
-    let mut child = Command::new(colliesocket)
+    let mut child = crate::process::command(colliesocket)
         .arg("-c")
         .arg(config)
         .args(args)
@@ -339,7 +347,7 @@ pub fn listen_signal(
     }
     // Unlike `pairing create`, this process also submits the request, so it keeps the
     // service's endpoint policy: never widen MOLLY_ALLOWED_ENDPOINTS here.
-    Command::new(colliesocket)
+    crate::process::command(colliesocket)
         .arg("-c")
         .arg(dirs.colliesocket_config())
         .args(args)

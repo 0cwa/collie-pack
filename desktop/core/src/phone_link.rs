@@ -8,11 +8,10 @@ use p256::{elliptic_curve::sec1::ToEncodedPoint, SecretKey};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 use std::{
-    fs::{self, OpenOptions},
+    fs,
     io::{Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::Path,
-    process::{Command, Stdio},
+    process::Stdio,
     thread,
     time::{Duration, Instant},
 };
@@ -43,9 +42,7 @@ pub fn ensure_key(path: &Path) -> Result<String, String> {
     }
     let private = loop {
         let mut bytes = [0u8; 32];
-        fs::File::open("/dev/urandom")
-            .and_then(|mut f| f.read_exact(&mut bytes))
-            .map_err(|e| format!("cannot read random bytes: {e}"))?;
+        getrandom::fill(&mut bytes).map_err(|e| format!("cannot read random bytes: {e}"))?;
         // Zero or a value past the curve order is not a key; the chance is about 2^-32, so just draw again.
         if SecretKey::from_slice(&bytes).is_ok() {
             break URL_SAFE_NO_PAD.encode(bytes);
@@ -56,12 +53,7 @@ pub fn ensure_key(path: &Path) -> Result<String, String> {
         // Android SELinux denies `link(2)` (`avc: denied { link }`) for `untrusted_app`.
         // `O_CREAT | O_EXCL` (`create_new(true)`) atomically creates the file with mode 0600
         // and returns `AlreadyExists` if another process created the key first.
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(path)
-        {
+        match crate::private::file_options().create_new(true).open(path) {
             Ok(mut f) => {
                 if let Err(e) = f.write_all(private.as_bytes()).and_then(|_| f.sync_all()) {
                     let _ = fs::remove_file(path);
@@ -80,12 +72,11 @@ pub fn ensure_key(path: &Path) -> Result<String, String> {
     {
         let tmp = path.with_extension("tmp");
         let _ = fs::remove_file(&tmp);
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+        #[cfg(windows)]
+        let opened = collie_windows_private_files::create_new_file(&tmp);
+        #[cfg(unix)]
+        let opened = crate::private::file_options().create_new(true).open(&tmp);
+        let mut f = opened.map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
         f.write_all(private.as_bytes())
             .and_then(|_| f.sync_all())
             .map_err(|e| e.to_string())?;
@@ -129,7 +120,7 @@ fn configured_public_key(
     config: &Path,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut child = Command::new(colliesocket)
+    let mut child = crate::process::command(colliesocket)
         .arg("-c")
         .arg(config)
         .args(["vapid", "test", "https://phone-link.invalid"])

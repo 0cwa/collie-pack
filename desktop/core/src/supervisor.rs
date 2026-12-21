@@ -1,6 +1,6 @@
 //! The supervisor: a process of its own (the app binary run as `daemon`) that owns the sidecars, so closing
 //! the window does not stop hosting. At most one runs per user: it holds a lock file.
-#[cfg(feature = "desktop")]
+#[cfg(all(feature = "desktop", target_os = "linux"))]
 use crate::kup::{Current, Kup};
 use crate::{
     barkup::Barkup,
@@ -18,16 +18,20 @@ use std::{
     fs::{self, OpenOptions, TryLockError},
     io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        net::{UnixListener, UnixStream},
-    },
     process::{Child, ChildStdin, ChildStdout, ExitStatus},
     sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     sync::{mpsc, Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
+
+#[cfg(unix)]
+use std::os::unix::{
+    fs::PermissionsExt,
+    net::{UnixListener, UnixStream},
+};
+#[cfg(windows)]
+use uds_windows::{UnixListener, UnixStream};
 
 const MAX_PAIRING_CONNECTIONS: usize = 4;
 /// How long Pack waits for CollieSocket to print the first Signal offer before it falls back to Paste.
@@ -47,6 +51,7 @@ const MAX_LOG_TAIL_BYTES: u64 = 64 * 1024;
 const DEFAULT_LOG_LINES: usize = 200;
 const MAX_LOG_LINES: usize = 1000;
 static TERM: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 extern "C" fn on_term(_: libc::c_int) {
     TERM.store(true, Ordering::SeqCst);
 }
@@ -111,10 +116,7 @@ fn add_vapid_key_file(cfg: &std::path::Path, dirs: &Dirs) -> std::io::Result<()>
     Ok(())
 }
 
-fn private_dir(p: &std::path::Path) -> std::io::Result<()> {
-    fs::create_dir_all(p)?;
-    fs::set_permissions(p, fs::Permissions::from_mode(0o700))
-}
+use crate::private::directory as private_dir;
 
 fn listening(port: u16) -> bool {
     TcpStream::connect_timeout(
@@ -164,7 +166,73 @@ fn whistle_ready(port: u16) -> bool {
         .unwrap_or(false)
 }
 
-fn owns_listener(pid: u32, port: u16) -> bool {
+#[cfg(target_os = "macos")]
+pub(crate) fn owns_listener(pid: u32, port: u16) -> bool {
+    let endpoint = format!("127.0.0.1:{port}");
+    std::process::Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            "-iTCP",
+            "-sTCP:LISTEN",
+            "-Fn",
+        ])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success()
+                && String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .any(|line| line.strip_prefix('n') == Some(endpoint.as_str()))
+        })
+}
+
+#[cfg(windows)]
+pub(crate) fn owns_listener(pid: u32, port: u16) -> bool {
+    use windows_sys::Win32::{
+        Foundation::ERROR_INSUFFICIENT_BUFFER,
+        NetworkManagement::IpHelper::{
+            GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+        },
+        Networking::WinSock::AF_INET,
+    };
+    let mut bytes = 0;
+    let query = |table, size| unsafe {
+        GetExtendedTcpTable(
+            table,
+            size,
+            0,
+            AF_INET.into(),
+            TCP_TABLE_OWNER_PID_LISTENER,
+            0,
+        )
+    };
+    if query(std::ptr::null_mut(), &mut bytes) != ERROR_INSUFFICIENT_BUFFER {
+        return false;
+    }
+    let mut table = vec![0u32; (bytes as usize).div_ceil(4)];
+    if query(table.as_mut_ptr().cast(), &mut bytes) != 0 {
+        return false;
+    }
+    let Some((&count, data)) = table.split_first() else {
+        return false;
+    };
+    if count as usize > std::mem::size_of_val(data) / size_of::<MIB_TCPROW_OWNER_PID>() {
+        return false;
+    }
+    let rows = unsafe {
+        std::slice::from_raw_parts(data.as_ptr().cast::<MIB_TCPROW_OWNER_PID>(), count as usize)
+    };
+    rows.iter().any(|row| {
+        row.dwOwningPid == pid
+            && row.dwLocalAddr.to_ne_bytes() == Ipv4Addr::LOCALHOST.octets()
+            && u16::from_be(row.dwLocalPort as u16) == port
+    })
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn owns_listener(pid: u32, port: u16) -> bool {
     let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
         return false;
     };
@@ -2118,17 +2186,17 @@ fn run_impl(
     ready: impl FnOnce(),
 ) -> Result<(), Error> {
     private_dir(&dirs.runtime)?;
-    let lock = OpenOptions::new()
+    let lock = crate::private::file_options()
         .create(true)
         .truncate(false)
-        .write(true)
-        .mode(0o600)
         .open(dirs.lock_file())?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Err(Error::AlreadyRunning),
         Err(TryLockError::Error(e)) => return Err(e.into()),
     }
+    #[cfg(windows)]
+    crate::windows_job::contain_supervisor()?;
     for d in [&dirs.data, &dirs.logs(), &dirs.colliesocket_dir()] {
         private_dir(d)?;
     }
@@ -2142,15 +2210,12 @@ fn run_impl(
     phone_link::ensure_key(&dirs.vapid_key()).map_err(Error::Io)?;
     let cfg = dirs.colliesocket_config();
     if !cfg.exists() {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&cfg)?;
+        let mut f = crate::private::file_options().create_new(true).open(&cfg)?;
         f.write_all(default_colliesocket_config(&dirs, &settings).as_bytes())?;
     } else {
         add_vapid_key_file(&cfg, &dirs)?;
     }
+    #[cfg(unix)]
     unsafe {
         libc::signal(
             libc::SIGTERM,
@@ -2255,10 +2320,11 @@ fn run_impl(
     let sock = dirs.socket();
     let _ = fs::remove_file(&sock); // stale from a crash: we hold the lock, so nobody is serving it
     let listener = UnixListener::bind(&sock)?;
+    #[cfg(unix)]
     fs::set_permissions(&sock, fs::Permissions::from_mode(0o600))?;
     listener.set_nonblocking(true)?;
-    #[cfg(feature = "desktop")]
-    if desktop_integration {
+    #[cfg(all(feature = "desktop", target_os = "linux"))]
+    if desktop_integration && cfg!(target_os = "linux") {
         // Existing installs may already point KDE at Pack. Follow that setting until explicitly toggled.
         let weak = Arc::downgrade(&sup);
         thread::spawn(move || {
@@ -2417,11 +2483,11 @@ fn supervisor_instance() -> String {
 
 #[cfg(feature = "desktop")]
 fn runtime_kind() -> crate::proto::RuntimeKind {
+    #[cfg(target_os = "linux")]
     if crate::portal::in_flatpak() {
-        crate::proto::RuntimeKind::Flatpak
-    } else {
-        crate::proto::RuntimeKind::NativeDesktop
+        return crate::proto::RuntimeKind::Flatpak;
     }
+    crate::proto::RuntimeKind::NativeDesktop
 }
 #[cfg(not(feature = "desktop"))]
 fn runtime_kind() -> crate::proto::RuntimeKind {

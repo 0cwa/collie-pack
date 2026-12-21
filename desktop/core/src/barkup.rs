@@ -3,15 +3,14 @@ use crate::{
     paths::{Bins, Dirs, BARKUP_PORT},
     proto::{BarkupOffer, BarkupStatus, SidecarStatus},
     sidecar::{Sidecar, Spec},
-    supervisor::{BACKOFF, MAX_BACKOFF},
+    supervisor::{owns_listener, BACKOFF, MAX_BACKOFF},
 };
 use std::{
-    fs::{self, DirBuilder, OpenOptions},
+    fs,
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
+    path::PathBuf,
+    process::Stdio,
     sync::Mutex,
     thread,
     time::{Duration, Instant},
@@ -42,8 +41,9 @@ impl Barkup {
 
     fn sidecar_status(service: &Sidecar) -> SidecarStatus {
         let pid = service.snapshot().0;
-        let responding =
-            pid.is_some_and(|pid| owns_listener(pid) && http_ready() && owns_listener(pid));
+        let responding = pid.is_some_and(|pid| {
+            owns_listener(pid, BARKUP_PORT) && http_ready() && owns_listener(pid, BARKUP_PORT)
+        });
         let mut status = service.status(responding);
         status.responding &= status.pid == pid;
         status
@@ -102,11 +102,9 @@ impl Barkup {
                 .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
         }
         let envs = self.environment()?;
-        OpenOptions::new()
-            .write(true)
+        crate::private::file_options()
             .create(true)
             .truncate(false)
-            .mode(0o600)
             .open(&self.flag)
             .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
         *service = Some(Sidecar::new(
@@ -143,9 +141,9 @@ impl Barkup {
             );
         }
         let url = format!("http://127.0.0.1:{BARKUP_PORT}");
-        let mut child = Command::new(&self.binary)
+        let mut command = crate::process::command(&self.binary);
+        let mut child = crate::process::clear_environment(&mut command)
             .args(["pair", "create", "--url", &url])
-            .env_clear()
             .envs(self.environment()?)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
@@ -185,7 +183,12 @@ impl Barkup {
     }
 }
 
-fn private_directory(path: &Path) -> std::io::Result<()> {
+#[cfg(unix)]
+fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
+    use std::{
+        fs::DirBuilder,
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+    };
     match DirBuilder::new().mode(0o700).create(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -199,34 +202,8 @@ fn private_directory(path: &Path) -> std::io::Result<()> {
     }
 }
 
-// Match the listener inode to a file descriptor of the current supervised child.
-// Pack shares the host network namespace, so another process can already own 18082.
-fn owns_listener(pid: u32) -> bool {
-    let Ok(tcp) = fs::read_to_string(format!("/proc/{pid}/net/tcp")) else {
-        return false;
-    };
-    let address = format!(
-        "{:08X}:{BARKUP_PORT:04X}",
-        u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets())
-    );
-    let inode = tcp.lines().skip(1).find_map(|line| {
-        let mut fields = line.split_whitespace().skip(1);
-        let local = fields.next()?;
-        let state = fields.nth(1)?;
-        if local == address && state == "0A" {
-            fields.nth(5)
-        } else {
-            None
-        }
-    });
-    let Some(inode) = inode else { return false };
-    let socket = PathBuf::from(format!("socket:[{inode}]"));
-    fs::read_dir(format!("/proc/{pid}/fd")).is_ok_and(|mut files| {
-        files.any(|file| {
-            file.is_ok_and(|file| fs::read_link(file.path()).is_ok_and(|target| target == socket))
-        })
-    })
-}
+#[cfg(windows)]
+use crate::private::directory as private_directory;
 
 fn http_ready() -> bool {
     let timeout = Duration::from_millis(350);

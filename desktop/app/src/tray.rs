@@ -48,7 +48,7 @@ impl PackTray {
 
     fn activate(&self, _x: i32, _y: i32) -> fdo::Result<()> {
         let open_window = || {
-            Command::new(std::env::current_exe()?)
+            Command::new(pack_core::client::launcher()?)
                 .arg("window")
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())

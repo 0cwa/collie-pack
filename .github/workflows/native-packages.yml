@@ -1,0 +1,90 @@
+name: Native desktop packages
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - desktop/**
+      - .github/workflows/native-packages.yml
+  push:
+    branches: [main]
+    paths:
+      - desktop/**
+      - .github/workflows/native-packages.yml
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: Linux-x86_64
+            extension: AppImage
+            bundle: appimage
+          - os: macos-15
+            artifact: macOS-arm64
+            extension: dmg
+            bundle: dmg
+          - os: macos-15-intel
+            artifact: macOS-x86_64
+            extension: dmg
+            bundle: dmg
+          - os: windows-2022
+            artifact: Windows-x86_64
+            extension: exe
+            bundle: nsis
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev librsvg2-dev patchelf libfuse2t64 libssl-dev xvfb xauth dbus-x11
+      - run: npm install --global @tauri-apps/cli@2.13.1
+      - name: Build pinned sidecars and stage the connector
+        run: bash desktop/package/sidecars.sh "$RUNNER_TEMP/bin" "$RUNNER_TEMP"
+      - name: Build native package
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: python desktop/package/build.py "$RUNNER_TEMP/bin" --cli tauri
+      - name: Check packaged Linux executables
+        if: runner.os == 'Linux'
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+          NO_STRIP: 'true'
+        run: |
+          image=$(realpath desktop/target/release/bundle/appimage/*.AppImage)
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract >/dev/null
+          for bin in collie-pack colliesocket collie-whistle collie-barkup cloudflared; do
+            test -x "squashfs-root/usr/bin/$bin"
+          done
+          xvfb-run -a dbus-run-session -- python3 "$GITHUB_WORKSPACE/desktop/package/smoke.py" "$image"
+      - name: Check installed macOS bundle
+        if: runner.os == 'macOS'
+        run: |
+          mount="$RUNNER_TEMP/pack-dmg"
+          hdiutil attach desktop/target/release/bundle/dmg/*.dmg -readonly -nobrowse -mountpoint "$mount"
+          trap 'hdiutil detach "$mount"' EXIT
+          contents="$mount/Collie Pack.app/Contents"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")
+          python3 desktop/package/smoke.py "$contents/MacOS/$executable"
+      - name: Install and exercise Windows host
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./desktop/package/smoke-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Collie-Pack-${{ matrix.artifact }}
+          path: desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          if-no-files-found: error

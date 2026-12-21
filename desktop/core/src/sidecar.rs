@@ -3,8 +3,6 @@ use crate::proto::SidecarStatus;
 use std::{
     fs::OpenOptions,
     net::TcpListener,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-    os::unix::process::CommandExt,
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{Arc, Condvar, Mutex},
@@ -144,9 +142,9 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .create(true)
         .append(true)
         .open(&spec.log)?;
-    let mut cmd = Command::new(&spec.program);
+    let mut cmd = crate::process::command(&spec.program);
     if spec.clear_env {
-        cmd.env_clear();
+        crate::process::clear_environment(&mut cmd);
     }
     cmd.args(&spec.args)
         // A provider gets a subscriber token only from its explicit sidecar configuration.
@@ -155,6 +153,23 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
+    spawn_with_listeners(cmd, spec)
+}
+
+#[cfg(windows)]
+fn spawn_with_listeners(mut cmd: Command, spec: &Spec) -> std::io::Result<Child> {
+    if !spec.inherited_fds.is_empty() {
+        return Err(std::io::Error::other("listener inheritance is Unix-only"));
+    }
+    cmd.spawn()
+}
+
+#[cfg(unix)]
+fn spawn_with_listeners(mut cmd: Command, spec: &Spec) -> std::io::Result<Child> {
+    use std::os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::process::CommandExt,
+    };
     // Duplicate any inherited listener FDs with FD_CLOEXEC set in the parent so sibling spawns
     // cannot inherit them, then clear FD_CLOEXEC exclusively in the child's pre_exec hook.
     let mut dup_holders: Vec<OwnedFd> = Vec::with_capacity(spec.inherited_fds.len());
@@ -172,6 +187,7 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
     // Die with the supervisor if it is killed, but never with the window: the window is not our parent.
     unsafe {
         cmd.pre_exec(move || {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
             libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
             for &fd in &child_fds {
                 let flags = libc::fcntl(fd, libc::F_GETFD);
@@ -190,6 +206,12 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
     result
 }
 
+#[cfg(windows)]
+fn describe(status: std::process::ExitStatus) -> String {
+    status.to_string()
+}
+
+#[cfg(unix)]
 fn describe(status: std::process::ExitStatus) -> String {
     use std::os::unix::process::ExitStatusExt;
     match (status.code(), status.signal()) {
@@ -290,6 +312,13 @@ fn sleep_or_shutdown(shared: &Shared, d: Duration) -> bool {
     s.shutdown
 }
 
+#[cfg(windows)]
+fn terminate(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
 fn terminate(child: &mut Child) {
     unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
     let deadline = Instant::now() + Duration::from_secs(3);

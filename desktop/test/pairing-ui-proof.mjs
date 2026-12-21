@@ -673,6 +673,15 @@ try {
   await click('#confirm-ok');
   await waitFor(() => evaluate("window.copied.length === 1"), 'offline offer was not copied');
   assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(signalState.payload_json)), true);
+  nextPairingError = { route: 'pairing_cancel', error: 'temporary failure' };
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("!pairingBusy && $('pair-copy').hidden && !pairingPayload"), 'uncertain cancellation left copying enabled');
+  await waitFor(() => evaluate("!$('pair-copy').hidden && pairingPayload === " + JSON.stringify(signalState.payload_json)), 'verified unchanged offer did not restore copying');
+  await click('#pair-copy');
+  assert.equal(await evaluate("$('confirm-dialog').open && !window.copied.length"), true);
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'reverified offer could not be copied');
+  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(signalState.payload_json)), true);
   nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');

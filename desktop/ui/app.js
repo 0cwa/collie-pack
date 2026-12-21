@@ -1860,6 +1860,7 @@ function clipboardOffer(payload) {
 
 let pairingPayload = null;
 function setPairingPayload(payload) {
+  if (pairingSignal) pairingSignal.pendingCopy = null;
   pairingPayload = payload;
   $('pair-copy').hidden = !payload;
   feedback('pair-copy-status', '');
@@ -2094,10 +2095,17 @@ async function refreshPairing() {
   const session = pairingSession;
   pairingPoll = true;
   try {
-    const { state, enrollment: device, signal } = await invoke('pairing_status', { sessionId: session.session_id });
+    const pending = pairingSignal?.pendingCopy;
+    const { state, enrollment: device, signal, session_id, expires_at } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session !== pairingSession || pairingBusy) return;
     applyPairingSignal(signal, state);
     if (state !== 'active') setPairingPayload(null);
+    else if (pending && pending === pairingSignal?.pendingCopy && session_id === session.session_id &&
+             expires_at * 1000 > Date.now() && session.expires_at * 1000 > Date.now() &&
+             ((!signal && !pairingSignal.offer_seq) ||
+              (signal?.offer_seq === pairingSignal.offer_seq && signal.payload_json === pending))) {
+      setPairingPayload(pending);
+    }
     // Give Pack a moment to record a Signal-delivered enrollment before showing the result.
     if (state === 'consumed' && signal && !signal.finished && pairingFinishWaits++ < 5) return;
     if (state === 'consumed') {
@@ -2183,7 +2191,11 @@ $('pair-cancel').addEventListener('click', async () => {
       feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
     }
   } catch (error) {
-    setPairingPayload(null);
+    // Only a new status request may restore copying after an uncertain cancel.
+    if (pairingSignal && pairingPayload) pairingSignal.pendingCopy = pairingPayload;
+    pairingPayload = null;
+    $('pair-copy').hidden = true;
+    feedback('pair-copy-status', '');
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Accounts & devices before pairing again.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }

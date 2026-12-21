@@ -33,7 +33,7 @@ The `Containerfile.whistle` build verifies the pinned commit and compiles `colli
 
 ### Prebuilt images and custom overrides
 
-To pull prebuilt multi-arch (`amd64`/`arm64`) release images from GitHub Container Registry instead of compiling Rust locally (for example on a Raspberry Pi), set `IMAGE_REGISTRY=ghcr.io/0cwa` in `.env` and start without `--build`.
+Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`. Note also that `collie-pack-headless` and `pack-tunnel` are not yet integrated into this Compose setup.
 
 All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).
 
@@ -55,16 +55,11 @@ the volumes and relay identity.
 Set a long random `BARKUP_TOKEN` in the mode-0600 `.env` file. Barkup rejects
 missing or invalid tokens at startup. `Containerfile.barkup` fetches the pinned
 [Collie Barkup](https://github.com/0cwa/collie-barkup) commit directly when
-building locally, or Compose pulls the prebuilt image when
-`IMAGE_REGISTRY=ghcr.io/0cwa` is set:
+building locally (prebuilt GHCR images are not published yet):
 
 ```sh
 # Local build from pinned source:
 podman compose --env-file .env --profile barkup up -d --build
-
-# Prebuilt image (with IMAGE_REGISTRY=ghcr.io/0cwa in .env):
-podman compose --env-file .env --profile barkup up -d
-
 podman compose --env-file .env --profile barkup ps
 ```
 
@@ -222,7 +217,7 @@ The modular [Quadlet units](quadlet/) run the same containers directly under roo
 - **Optional public exposure (pick at most one, with Whistle):** `collie-pack-cloudflare.container`, `collie-pack-caddy.container`, `collie-pack-tuns.container`, or `collie-pack-tailscale.container`
 - **Optional loopback Barkup (separate from the Whistle network):** `collie-pack-barkup.container`
 
-Each Quadlet unit reads its own mode-0600 env file under `~/.config/collie-pack/` so tokens stay isolated per service (`compose.env` for the relay, `whistle.env`, `barkup.env`, `cloudflare.env`, `caddy.env`, `tuns.env`, or `tailscale.env`). Exposure units declare `Conflicts=` against each other so systemd keeps at most one exposure active. If you pull prebuilt GHCR images instead of building locally, replace `localhost/` with `ghcr.io/0cwa/` and remove `Pull=never` in the copied `.container` files.
+Each Quadlet unit reads its own mode-0600 env file under `~/.config/collie-pack/` so tokens stay isolated per service (`compose.env` for the relay, `whistle.env`, `barkup.env`, `cloudflare.env`, `caddy.env`, `tuns.env`, or `tailscale.env`). Exposure units declare `Conflicts=` against each other so systemd keeps at most one exposure active. Prebuilt GHCR images are not published yet, so build the images locally first; once GHCR publishing is active, you will be able to replace `localhost/` with `ghcr.io/0cwa/` and remove `Pull=never` in the copied `.container` files.
 
 For the outbound-only relay:
 

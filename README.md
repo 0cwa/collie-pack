@@ -2,11 +2,20 @@
 
 <img src="desktop/ui/assets/collie-icon.png" width="64" height="64" alt="Three Collies icon">
 
-Collie Pack is the Tauri 2 Linux/KDE desktop application for self-hosted Collie
-push notifications. It runs CollieSocket and Collie Whistle as independent
-sidecars, with optional remote phone routes (tuns.sh, Cloudflare Tunnel,
-Tailscale Funnel or your own HTTPS address) to a token-guarded second provider.
-A separate hosted Linux route runs them as user services.
+Collie Pack is the self-hosted companion for Collie push notifications and
+optional encrypted backups. It runs
+[CollieSocket](https://github.com/0cwa/colliesocket) (linked Signal device notifications
+and phone pairing), [Collie Whistle](https://github.com/0cwa/collie-whistle)
+(ntfy-compatible push server) and optional
+[Collie Barkup](https://github.com/0cwa/collie-barkup) (experimental encrypted
+V2 phone backups) as independent sidecars, with optional remote phone routes
+(`tuns.sh`, Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address) to a
+token-guarded second provider.
+
+Pack includes a Tauri 2 desktop application (Linux Flatpak first, plus Linux
+AppImage, macOS DMG and Windows NSIS), a headless Linux CLI and web UI
+(`collie-pack-headless`), rootless Docker/Podman Compose and Quadlet, hosted
+Linux user services and an Android spare-phone host (`android/`).
 
 Start with the [suite plan](docs/SPEC.md) for product decisions, implementation
 status and remaining acceptance work. Collie Fetch is the separate planned
@@ -16,13 +25,62 @@ Android distributor; older records used that name for Pack.
 
 | Route | Guide |
 | --- | --- |
-| Desktop application, Flatpak and Reach from anywhere | [desktop/README.md](desktop/README.md) |
+| Desktop application, Flatpak, native packages, headless CLI/web UI and Reach from anywhere | [desktop/README.md](desktop/README.md) |
 | Rootless Docker/Podman Compose and Quadlet | [compose/README.md](compose/README.md) |
-| Hosted Linux installation | [hosted/README.md](hosted/README.md) |
+| Hosted Linux user services | [hosted/README.md](hosted/README.md) |
+| Android spare-phone host | [`android/`](android/) (see [Other hosts](docs/SPEC.md#other-hosts)) |
 | Repository ownership and sidecar pins | [REPOSITORY_BOUNDARIES.md](docs/REPOSITORY_BOUNDARIES.md) |
+
+- **Verified paths:** Linux desktop checks (`cargo fmt`, `clippy`, workspace and
+  headless `pack-core` tests), GNOME 49 Flatpak install and Barkup supervisor
+  smoke checks, and Compose/Quadlet configuration checks
+  (`compose/test-config.py`).
+- **Experimental or pending verification:** Collie Barkup phone backups are
+  experimental; prebuilt `ghcr.io/0cwa/collie-pack-*` OCI images are not
+  published yet (Compose currently requires building locally); native macOS and
+  Windows packages, full ARM64 Compose runs, Android spare-phone hosting
+  and live phone/tunnel acceptance remain pending.
 
 The suite plan takes precedence over historical records in `handoff/` and
 [`provenance/architecture`](provenance/architecture/README.md).
+
+## Collie projects
+
+- [collieim-android](https://github.com/0cwa/collieim-android) — Android app ([collie.im](https://collie.im), [F-Droid](https://repo.collie.im/))
+- [Collie-Desktop](https://github.com/0cwa/Collie-Desktop) — Desktop messenger
+- [colliesocket](https://github.com/0cwa/colliesocket) — Signal-facing encrypted push sender and pairing relay
+- [collie-whistle](https://github.com/0cwa/collie-whistle) — Standalone ntfy-compatible UnifiedPush server
+- [collie-barkup](https://github.com/0cwa/collie-barkup) — Encrypted V2 backup sidecar
+- [collie-howl](https://github.com/0cwa/collie-howl) — Write-only encrypted debug-log drop box
+- [Collieglot](https://github.com/0cwa/Collieglot) — On-device Android translation companion
+- [collie-release-engineering](https://github.com/0cwa/collie-release-engineering) — Release engineering and F-Droid repo
+
+## Community and contributing
+
+- **Matrix:** [#collieim:worldethicaldataforum.org](https://matrix.to/#/#collieim:worldethicaldataforum.org)
+- **Q&A and discussions:** [collieim-android discussions](https://github.com/0cwa/collieim-android/discussions)
+- **Bug reports and pull requests:** Open Pack issues and PRs in
+  [collie-pack/issues](https://github.com/0cwa/collie-pack/issues). Make sidecar
+  changes in the repository that owns each component (see
+  [docs/REPOSITORY_BOUNDARIES.md](docs/REPOSITORY_BOUNDARIES.md)). Before
+  opening a desktop PR, run the local checks from `desktop/`:
+
+  ```sh
+  cargo fmt --all -- --check
+  cargo clippy --locked --workspace --all-targets -- -D warnings
+  cargo test --locked --workspace
+  cargo test --locked -p pack-core --no-default-features --features headless
+  ```
+
+- **Security issues:** Report privately via
+  [GitHub Security Advisories](https://github.com/0cwa/collie-pack/security/advisories/new).
+- **Translations:** Pack's own UI is currently English-only (there is no Pack
+  Weblate project yet). To translate Collie IM for Android, contribute on
+  [Hosted Weblate](https://hosted.weblate.org/engage/collie-im/):
+
+  [![Translation status](https://hosted.weblate.org/widget/collie-im/svg-badge.svg)](https://hosted.weblate.org/engage/collie-im/?utm_source=widget)
+
+- **Support development:** [Liberapay](https://liberapay.com/Collie/) · [GitHub Sponsors](https://github.com/sponsors/0cwa)
 
 ## License and provenance
 

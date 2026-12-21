@@ -38,13 +38,11 @@ cleanup() {
   if [ "$tags_owned" = 1 ]; then
     for image in $images; do docker rmi "$IMAGE_REGISTRY/collie-pack-$image" || true; done
   fi
-  if [ -n "$EMPTY_ROOT" ] && { [ -d "$EMPTY_ROOT" ] || [ -d "$PODMAN_RUNROOT" ]; }; then
-    run_podman --root "$EMPTY_ROOT" --runroot "$PODMAN_RUNROOT" system reset --force >/dev/null 2>&1 || true
-  fi
   if [ -n "$PODMAN_BASE" ] && [ -e "$PODMAN_BASE" ]; then
-    podman unshare rm -rf "$PODMAN_BASE" 2>/dev/null || rm -rf "$PODMAN_BASE" 2>/dev/null || true
-    if [ -e "$PODMAN_BASE" ] && [ "${GITHUB_ACTIONS:-}" = true ]; then
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then
       sudo -n rm -rf "$PODMAN_BASE" || true
+    else
+      podman unshare rm -rf "$PODMAN_BASE" 2>/dev/null || rm -rf "$PODMAN_BASE" 2>/dev/null || true
     fi
   fi
   if [ -n "$TMP_DIR" ] && [ -e "$TMP_DIR" ]; then rm -rf "$TMP_DIR" || true; fi

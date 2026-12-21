@@ -563,6 +563,7 @@ function showDevices(st) {
     if (!list.querySelector('.collie-invite') && bridges.get(id) && devices.some(d => d.account_id === id && d.mode === 'molly_primary') &&
         !devices.some(d => d.account_id === id && d.active && modeText(d) === encryptedPush)) {
       const tip = $('collie-invite').content.cloneNode(true);
+      tip.querySelector('.mirror-open').hidden = !desktopTransport;
       const message = tip.querySelector('[role="status"]');
       if (desktopTransport) for (const link of tip.querySelectorAll('a')) {
         link.addEventListener('click', async event => {
@@ -1560,6 +1561,100 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   svg.replaceChildren(shape);
 }
 $('use-molly').addEventListener('click', () => { $('molly-panel').open = true; });
+
+const mirror = $('mirror-dialog');
+let mirrorSession;
+function stopMirror() {
+  const session = mirrorSession;
+  mirrorSession = null;
+  clearTimeout(session?.timer);
+  if (session?.id) void invoke('mirror_stop', {id: session.id}).catch(() => {});
+  $('mirror-qr').replaceChildren();
+  $('mirror-box').hidden = true;
+  $('mirror-status').textContent = '';
+}
+function closeMirror() {
+  stopMirror();
+  mirror.close();
+}
+mirror.addEventListener('cancel', stopMirror);
+$('mirror-close').addEventListener('click', closeMirror);
+window.addEventListener('pagehide', closeMirror);
+window.addEventListener('hashchange', closeMirror);
+
+async function prepareMirror(message = '') {
+  stopMirror();
+  const session = mirrorSession = {};
+  $('mirror-setup').hidden = false;
+  $('mirror-start').hidden = false;
+  $('mirror-start').disabled = true;
+  $('mirror-choice').hidden = true;
+  $('mirror-status').textContent = message;
+  const select = $('mirror-host');
+  select.replaceChildren();
+  try {
+    const hosts = await invoke('mirror_hosts');
+    if (session !== mirrorSession) return;
+    if (!hosts.length) throw new Error();
+    for (const [host, name] of hosts) select.add(new Option(name + ' · ' + host, host));
+    $('mirror-choice').hidden = hosts.length === 1;
+    $('mirror-start').disabled = false;
+  } catch {
+    if (session === mirrorSession) $('mirror-status').textContent = 'No private network found. Connect to Wi-Fi, then close and reopen this window.';
+  }
+}
+$('enroll').addEventListener('click', event => {
+  if (!desktopTransport || !event.target.closest('.mirror-open')) return;
+  clearMolly();
+  mirror.showModal();
+  void prepareMirror();
+});
+
+$('mirror-start').addEventListener('click', async () => {
+  const session = mirrorSession;
+  $('mirror-start').disabled = true;
+  try {
+    const offer = await invoke('mirror_start', {host: $('mirror-host').value});
+    if (session !== mirrorSession) return void invoke('mirror_stop', {id: offer.id}).catch(() => {});
+    session.id = offer.id;
+    session.until = Date.now() + offer.seconds * 1000;
+    $('mirror-setup').hidden = true;
+    $('mirror-start').hidden = true;
+    $('mirror-status').textContent = 'Scan with Collie IM to send its linking QR to this computer.';
+    $('mirror-qr').setAttribute('aria-label', 'Scan with Collie IM');
+    drawPairingQr(offer.qr.size, offer.qr.path, $('mirror-qr'));
+    $('mirror-box').hidden = false;
+    await pollMirror(session);
+  } catch {
+    if (session === mirrorSession) void prepareMirror('Couldn’t open a private connection. Check your network and try again.');
+  }
+});
+
+async function pollMirror(session) {
+  const seconds = Math.ceil((session.until - Date.now()) / 1000);
+  if (seconds <= 0 && !session.id) return prepareMirror('The code expired. Start again for a new code.');
+  $('mirror-time').textContent = Math.max(0, seconds) + 's';
+  if (seconds <= 0) $('mirror-box').hidden = true;
+  if (session.id) {
+    try {
+      const qr = await invoke('mirror_poll', {id: session.id});
+      if (session !== mirrorSession) return;
+      if (qr) {
+        session.id = null;
+        $('mirror-box').hidden = false;
+        session.until = Date.now() + 40000;
+        $('mirror-time').textContent = '40s';
+        $('mirror-status').textContent = 'Check that Collie shows ' + qr.check + '. If it matches, open Linked devices in Molly or Signal and scan below. Then return to Collie to finish.';
+        $('mirror-qr').setAttribute('aria-label', 'Scan with your primary app');
+        drawPairingQr(qr.size, qr.path, $('mirror-qr'));
+      }
+    } catch {
+      if (session === mirrorSession) void prepareMirror('Connection closed. Start again for a new code.');
+      return;
+    }
+  }
+  session.timer = setTimeout(() => pollMirror(session), 400);
+}
 
 function clearMolly() {
   $('molly-input').value = '';

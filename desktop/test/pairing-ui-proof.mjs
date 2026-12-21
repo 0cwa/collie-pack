@@ -381,7 +381,7 @@ try {
   assert.equal(await evaluate("[...document.querySelectorAll('nav a')].slice(0,3).map(a => a.hash).join(',')"), '#hosting,#enroll,#remote');
   assert.equal(await evaluate("document.querySelector('#hosting article a').hash"), '#enroll/add');
   assert.match(await evaluate("document.querySelector('#barkup-title').textContent"), /Experimental/);
-  assert.equal(await evaluate("$('use-molly').hidden"), true);
+  assert.equal(await evaluate("$('use-molly').hidden && !document.querySelector('.mirror-open').getClientRects().length"), true);
   await screenshot('first-run');
   await evaluate("document.querySelector('#start-phone-setup').click()");
   await waitFor(() => evaluate("location.hash === '#setup/pushes' && !document.querySelector('#setup-panel-pushes').hidden"), 'phone setup did not open on its push server step');
@@ -1080,6 +1080,10 @@ try {
         if (window.failDownload) throw new Error('test browser unavailable');
         return;
       }
+      if (command === 'mirror_hosts') return [['192.168.1.25', 'Wi-Fi']];
+      if (command === 'mirror_start') return {id:'fixture',seconds:120,qr:{size:21,path:'M1 0h1v1z'}};
+      if (command === 'mirror_poll') return window.mirrorResult || null;
+      if (command === 'mirror_stop') {window.mirrorStopped=args.id; return;}
       if (command === 'molly_link') return {size: 21, path: 'M1 0h1v1z'};
       if (command === 'set_molly') {
         if (args.parameters) window.mollyStatus.devices = [
@@ -1108,6 +1112,21 @@ try {
   assert.match(await evaluate("$('devices-list').innerText"), /Paired with CollieSocket on this computer/);
   assert.match(await evaluate("$('relay-toggle').textContent"), /^(Pause|Resume) CollieSocket$/);
   await screenshot('molly-invite');
+  await click('.collie-invite .mirror-open');
+  await waitFor(() => evaluate("!$('mirror-start').disabled"), 'missing private network');
+  await screenshot('mirror-setup');
+  await click('#mirror-start');
+  await waitFor(() => evaluate("!!$('mirror-qr').querySelector('path')"), 'missing transfer QR');
+  await click('#mirror-close');
+  assert.equal(await evaluate("window.mirrorStopped === 'fixture' && !$('mirror-qr').childElementCount"), true);
+  await click('.collie-invite .mirror-open');
+  await evaluate("window.mirrorResult = {size:21,path:'M2 0h1v1z',check:'abc123ef'}");
+  await click('#mirror-start');
+  await waitFor(() => evaluate("$('mirror-status').innerText.includes('abc123ef')"), 'no match code');
+  await screenshot('mirror-link');
+  await evaluate("mirrorSession.until = Date.now() - 1");
+  await waitFor(() => evaluate("!$('mirror-qr').childElementCount && $('mirror-status').innerText.includes('expired')"), 'expired QR left on screen');
+  await click('#mirror-close');
   await click('.download:not(.secondary)');
   await evaluate('window.failDownload = true');
   await click('.download.secondary');
@@ -1143,7 +1162,7 @@ try {
   assert.equal(await evaluate("$('molly-input').value"), '');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  await cdp('Browser.close');
+  await Promise.race([cdp('Browser.close'), browserExited]);
   console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);

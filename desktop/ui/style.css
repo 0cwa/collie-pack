@@ -315,3 +315,10 @@ button.danger { border-color: var(--bad); background: #891e07; color: #fff; }
 @media (prefers-color-scheme: dark) {
   button.danger { border-color: var(--bad); background: var(--bad); color: var(--bark); }
 }
+
+#mirror-dialog h2 { margin-top: 0; }
+#mirror-choice { display: block; margin-block: 1rem; }
+#mirror-host { max-width: 100%; font: inherit; color: var(--ink); background: var(--card); padding: .45rem; }
+#mirror-box { text-align: center; }
+#mirror-box svg { width: min(19rem, 100%); margin-inline: auto; }
+#account-home:has(.collie-invite) > p:has(.mirror-open) { display: none; }

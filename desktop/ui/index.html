@@ -264,15 +264,11 @@
     <div id="account-home">
       <p class="lede">CollieSocket runs on this computer. When there’s activity on your Signal account, it asks the push server to notify your devices.</p>
       <p class="row"><a class="button-link" href="#enroll/add" id="add-account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
+      <p data-capability="desktop"><button class="secondary mirror-open" type="button">Link Collie on the same phone</button></p>
     <details id="molly-panel" class="pairing" data-capability="desktop">
       <summary>Use Molly as your primary phone</summary>
       <p id="molly-state" role="status"></p>
       <p>Link Collie IM for encrypted notifications while keeping your primary app.</p>
-      <details>
-        <summary>Trying Collie on this phone?</summary>
-        <p>Try this before connecting Molly to Pack. In Collie IM, choose <strong>Link to existing device</strong> and <strong>Copy linking code</strong>. In Molly, open <strong>Settings → Linked devices → Link new device</strong>. If you see <strong>Link without scanning</strong>, paste the code there and confirm. Return to Collie to finish.</p>
-        <p>If Molly only opens the camera, use Collie on another Android device. Keep your linking code private.</p>
-      </details>
       <p class="note">Collie encrypts notifications and updates its push address automatically. Molly gets an unencrypted alert without message text. If the address changes, reconnect Molly here.</p>
       <p class="row"><button id="molly-qr-show" class="secondary" type="button">Show Molly QR</button>
         <button id="molly-toggle" class="secondary" type="button" hidden></button></p>
@@ -293,7 +289,7 @@
       <template id="collie-invite">
         <aside class="collie-invite">
           <h4>Try Collie without switching</h4>
-          <p>Use your Signal account on another Android phone or tablet. Keep your primary app and number.</p>
+          <p>Use your Signal account in Collie IM on Android. Keep your primary app and number.</p>
           <ul>
             <li>Encrypted push notifications without Google services</li>
             <li>Passphrase protection and automatic locking</li>
@@ -304,7 +300,8 @@
             <a class="download secondary" href="https://collie.im/#get" target="_blank" rel="noopener noreferrer">More download options <span aria-hidden="true">↗</span></a>
           </div>
           <p class="note" role="status" hidden></p>
-          <p>In Collie, choose <strong>Link to existing device</strong>. Then choose <strong>Add linked device</strong> here for notifications.</p>
+          <p>In Collie, choose <strong>Link to existing device</strong>. After linking, choose <strong>Add linked device</strong> here for notifications.</p>
+          <button type="button" class="secondary mirror-open">Show linking QR on this computer</button>
         </aside>
       </template>
       <div id="devices-list" hidden></div>
@@ -316,7 +313,8 @@
       <details id="collie-link-help" hidden>
         <summary>How do I link Collie IM?</summary>
         <p>On another Android device, open Collie IM and choose <strong>Link to existing device</strong>. On your primary phone, open <strong>Settings → Linked devices → Link new device</strong> in Molly or Signal and scan Collie’s QR code.</p>
-        <p>On the same phone, use <strong>Copy linking code</strong> in Collie if Molly offers <strong>Link without scanning</strong>. Paste only into Molly. If you see only a camera, use a second device.</p>
+        <p>On the same phone, use <strong>Copy linking code</strong> in Collie if Molly offers <strong>Link without scanning</strong>. Paste only into Molly.</p>
+        <button data-capability="desktop" class="secondary mirror-open" type="button">Show linking QR on this computer</button>
         <p>Once linked, use Collie’s UnifiedPush settings to scan the notification QR below. Give each device its own push address on the same server.</p>
       </details>
     </div>
@@ -369,6 +367,24 @@
   </section>
 </main>
 </div>
+<dialog id="mirror-dialog" class="confirm-dialog" aria-labelledby="mirror-title">
+  <h2 id="mirror-title">Link Collie on the same phone</h2>
+  <div id="mirror-setup">
+    <p>Keep Molly or Signal as your primary app. Put your phone and computer on the same Wi-Fi.</p>
+    <p>In Collie IM, choose <strong>Link to existing device → Show QR on computer</strong>.</p>
+    <label id="mirror-choice" hidden>Choose the network your phone uses <select id="mirror-host"></select></label>
+    <p class="note">Start a private connection for one scan. It closes after two minutes or when you close this window.</p>
+  </div>
+  <p id="mirror-status" role="status"></p>
+  <figure id="mirror-box" class="phone-link" hidden>
+    <svg id="mirror-qr" role="img" aria-label="Temporary pairing QR"></svg>
+    <figcaption>Keep this code private. Hides in <span id="mirror-time"></span>.</figcaption>
+  </figure>
+  <div class="row confirm-actions">
+    <button id="mirror-close" type="button" class="secondary">Close</button>
+    <button id="mirror-start" type="button" disabled>Start private connection</button>
+  </div>
+</dialog>
 <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">
   <h2 id="confirm-title"></h2>
   <div id="confirm-body" class="confirm-body"></div>

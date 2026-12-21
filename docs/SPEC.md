@@ -35,6 +35,16 @@ invalidates outstanding offers and requires pairing the receivers again.
 Enable this in Accounts & devices on Pack desktop. It defaults to off and the web dashboard
 never accepts Molly credentials. Mixed-device delivery still needs phone acceptance.
 
+### Linking Collie on the same phone
+
+Desktop Pack can temporarily display Collie IM's existing linking QR.
+After explicit consent, listen on one private IPv4 address for up to two
+minutes. The phone scans the address, ephemeral TLS certificate pin and
+one-use token. Accept one bounded linking URI and close the listener.
+Show the first eight hex digits of its SHA-256 digest on both devices for
+40 seconds. Only the primary app authorizes linking. Keep both codes in
+memory and out of logs, the clipboard, public routes and the web dashboard.
+
 ### Pairing
 
 Configure the URL and subscriber credentials in the distributor before

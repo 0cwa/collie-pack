@@ -31,7 +31,6 @@ use std::{
     collections::BTreeSet,
     fmt, fs,
     io::{ErrorKind, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
     num::NonZeroU32,
     path::Path,
     time::Duration,
@@ -276,13 +275,13 @@ impl RecoveryReachability {
     pub fn summary(self) -> &'static str {
         match self {
             Self::Armed => {
-                "Recovery check/ack listener is reachable and backed by a recorded phone-authenticated check on an enrolled receipt."
+                "CollieSocket recorded a check from this phone for its current enrollment. Delivery is not guaranteed."
             }
             Self::Unreachable => {
-                "Recovery check/ack endpoint is configured, but no phone-authenticated check has succeeded or the local recovery listener is unreachable."
+                "No confirmed recovery check is available for this phone."
             }
             Self::Unsupported => {
-                "Recovery check/ack reachability is unsupported (recovery_port or HTTPS recovery_origin is unset or non-HTTPS)."
+                "Recovery is not configured for this phone."
             }
         }
     }
@@ -342,14 +341,7 @@ pub fn configured_recovery_origin(dirs: &Dirs, explicit_origin: Option<&str>) ->
         .or_else(|| dirs.remote().load().map(|c| c.route.public_url()))
 }
 
-/// Inspect `dirs.colliesocket_config()`, local listener reachability, and
-/// verified enrolled receipts in `dirs.recovery_grants_dir()`.
-///
-/// Returns `Unsupported` if `recovery_port` or HTTPS `recovery_origin` is
-/// missing, unset, or non-HTTPS; `Unreachable` if the local listener is
-/// unreachable or no verified enrolled receipt records a phone-authenticated
-/// check; and `Armed` only when both the listener is reachable and at least one
-/// verified enrolled receipt has a recorded phone-authenticated check.
+/// Configuration alone cannot establish that any particular phone has checked in.
 pub fn recovery_reachability_for_dirs(
     dirs: &Dirs,
     recovery_origin: Option<&str>,
@@ -362,72 +354,10 @@ pub fn recovery_reachability_for_dirs_with_timeout(
     recovery_origin: Option<&str>,
     timeout: Duration,
 ) -> RecoveryReachability {
-    let Ok(text) = fs::read_to_string(dirs.colliesocket_config()) else {
-        return RecoveryReachability::Unsupported;
-    };
-    let Some(port) = parse_configured_recovery_port(&text) else {
-        return RecoveryReachability::Unsupported;
-    };
-    let Some(raw_origin) = recovery_origin.map(str::trim).filter(|s| !s.is_empty()) else {
-        return RecoveryReachability::Unsupported;
-    };
-    if crate::remote::https_origin(raw_origin).is_err() {
-        return RecoveryReachability::Unsupported;
-    }
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    if TcpStream::connect_timeout(&addr, timeout).is_err() {
-        return RecoveryReachability::Unreachable;
-    }
-    if has_armed_enrolled_receipt(dirs) {
-        RecoveryReachability::Armed
-    } else {
-        RecoveryReachability::Unreachable
-    }
-}
-
-fn has_armed_enrolled_receipt(dirs: &Dirs) -> bool {
-    let grants_dir = dirs.recovery_grants_dir();
-    let Ok(entries) = fs::read_dir(&grants_dir) else {
-        return false;
-    };
-    let mut names = Vec::new();
-    for entry in entries.flatten() {
-        if let Some(name) = entry.file_name().to_str() {
-            if name.ends_with(".json") {
-                names.push(name.to_owned());
-            }
-        }
-    }
-    names.sort();
-    for name in names {
-        let stem = name.trim_end_matches(".json");
-        let Some((acct, recv)) = stem.split_once('_') else {
-            continue;
-        };
-        if parse_uuidv4(acct).is_err() || parse_uuidv4(recv).is_err() {
-            continue;
-        }
-        let path = grants_dir.join(&name);
-        let Ok(bytes) =
-            read_private_bounded_file(&path, "Recovery grant not found.", "Recovery opt-in grant")
-        else {
-            continue;
-        };
-        let Ok(receipt) = verify_recovery_receipt_bytes(dirs, &bytes) else {
-            continue;
-        };
-        if receipt.account_id != acct || receipt.receiver_id != recv {
-            continue;
-        }
-        if receipt
-            .phone_authenticated_check_at
-            .is_some_and(|ts| ts > 0)
-            || receipt.reachability == "armed"
-        {
-            return true;
-        }
-    }
-    false
+    let port = fs::read_to_string(dirs.colliesocket_config())
+        .ok()
+        .and_then(|text| parse_configured_recovery_port(&text));
+    recovery_reachability_with_timeout(port, recovery_origin, timeout)
 }
 
 fn unix_now() -> i64 {
@@ -914,7 +844,7 @@ pub fn save_verified_recovery_receipt(
     receipt_bytes: &[u8],
 ) -> Result<RecoveryOptInReceipt, String> {
     let mut receipt = validate_receipt_for_save(dirs, receipt_bytes)?;
-    receipt.phone_authenticated_check_at = (receipt.reachability == "armed").then(unix_now);
+    receipt.phone_authenticated_check_at = None;
     write_verified_recovery_receipt(dirs, &receipt)?;
     Ok(receipt)
 }
@@ -957,31 +887,6 @@ fn write_verified_recovery_receipt(
     }
     res.map_err(|e| format!("Cannot save verified recovery receipt: {e}"))?;
     Ok(())
-}
-
-/// Record a verified phone-authenticated check timestamp on an already enrolled
-/// recovery receipt for `(account_id, receiver_id)`.
-pub fn record_phone_authenticated_check(
-    dirs: &Dirs,
-    account_id: &str,
-    receiver_id: &str,
-    checked_at: i64,
-) -> Result<(), String> {
-    if parse_uuidv4(account_id).is_err() || parse_uuidv4(receiver_id).is_err() {
-        return Err("Account ID and receiver ID must be valid UUIDv4 values.".into());
-    }
-    if checked_at <= 0 {
-        return Err("Phone-authenticated check timestamp must be positive.".into());
-    }
-    let path = recovery_grant_path(dirs, account_id, receiver_id);
-    let bytes =
-        read_private_bounded_file(&path, "Recovery grant not found.", "Recovery opt-in grant")?;
-    let mut receipt = verify_recovery_receipt_bytes(dirs, &bytes)?;
-    if receipt.account_id != account_id || receipt.receiver_id != receiver_id {
-        return Err("Recovery opt-in grant identity does not match filename.".into());
-    }
-    receipt.phone_authenticated_check_at = Some(checked_at);
-    write_verified_recovery_receipt(dirs, &receipt)
 }
 
 /// Verify a device-signed `remote-control/v1` opt-in receipt, forward it to
@@ -1058,7 +963,7 @@ pub fn revoke_local_recovery_grant(
     }
 }
 
-fn read_consented_unlinked_erase_grant(
+fn read_verified_grant(
     dirs: &Dirs,
     account_id: &str,
     receiver_id: &str,
@@ -1087,11 +992,16 @@ fn read_consented_unlinked_erase_grant(
     if receipt.account_id != account_id || receipt.receiver_id != receiver_id {
         return Err("Recovery opt-in grant identity does not match filename.".into());
     }
-    if receipt.erase_allowed && receipt.erase_after_unlink_consented {
-        Ok(Some(receipt))
-    } else {
-        Ok(None)
-    }
+    Ok(Some(receipt))
+}
+
+fn read_consented_unlinked_erase_grant(
+    dirs: &Dirs,
+    account_id: &str,
+    receiver_id: &str,
+) -> Result<Option<RecoveryOptInReceipt>, String> {
+    Ok(read_verified_grant(dirs, account_id, receiver_id)?
+        .filter(|r| r.erase_allowed && r.erase_after_unlink_consented))
 }
 
 /// Check whether `(account_id, receiver_id)` has a cryptographically verified local
@@ -1733,31 +1643,56 @@ pub fn query_grant_status_with(
     if !config_path.is_file() {
         return Ok(RecoveryReachability::Unsupported);
     }
-    let output = std::process::Command::new(&bins.colliesocket)
-        .arg("-c")
-        .arg(&config_path)
-        .args([
-            "recovery",
-            "grant-status",
-            "--account-id",
-            account_id,
-            "--receiver-id",
-            receiver_id,
-        ])
-        .env_remove("RUST_LOG")
-        .output()
-        .map_err(|_| "Could not run CollieSocket to inspect recovery grant status.".to_string())?;
-    if !output.status.success() {
+    let Some(receipt) = read_verified_grant(dirs, account_id, receiver_id)? else {
+        return Ok(RecoveryReachability::Unsupported);
+    };
+    let (status, out, _) = enrollment::run_with_input(
+        crate::process::command(&bins.colliesocket)
+            .arg("-c")
+            .arg(config_path)
+            .args([
+                "recovery",
+                "grant-status",
+                "--account-id",
+                account_id,
+                "--receiver-id",
+                receiver_id,
+            ])
+            .envs(crate::supervisor::relay_env_for_dirs(dirs)),
+        STATUS_TIMEOUT,
+        None,
+    )?;
+    if !status.success() {
         return Ok(RecoveryReachability::Unreachable);
     }
-    let value: Value = serde_json::from_slice(&output.stdout)
+    let value: Value = serde_json::from_str(out.trim())
         .map_err(|_| "CollieSocket returned an invalid recovery grant status.".to_string())?;
+    Ok(observed_status(&receipt, &value))
+}
+
+fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryReachability {
+    if value["enrolled"] != true
+        || value["revoked"] != false
+        || value["account_id"] != receipt.account_id
+        || value["receiver_id"] != receipt.receiver_id
+        || value["installation_id"] != receipt.installation_id
+        || value["product"] != receipt.product
+        || value["enrollment_generation"] != receipt.enrollment_generation
+        || value["erase_allowed"] != receipt.erase_allowed
+        || value["erase_after_unlink_consented"] != receipt.erase_after_unlink_consented
+        || !matches!(
+            value["link_state"].as_str(),
+            Some("linked") | Some("unlinked")
+        )
+        || (value["link_state"] == "unlinked"
+            && (!receipt.erase_after_unlink_consented || value["scope"] != "erase_only"))
+    {
+        return RecoveryReachability::Unsupported;
+    }
     match value["reachability"].as_str() {
-        Some("armed") if value["enrolled"].as_bool() == Some(true) => {
-            Ok(RecoveryReachability::Armed)
-        }
-        Some("unreachable") => Ok(RecoveryReachability::Unreachable),
-        _ => Ok(RecoveryReachability::Unsupported),
+        Some("armed") => RecoveryReachability::Armed,
+        Some("unreachable") => RecoveryReachability::Unreachable,
+        _ => RecoveryReachability::Unsupported,
     }
 }
 
@@ -2607,7 +2542,7 @@ exit 1"#,
         let dirs = test_dirs(tmp.path());
         keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
 
-        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let live_port = listener.local_addr().unwrap().port();
         let origin = "https://push.example.org";
 
@@ -2687,74 +2622,67 @@ exit 1"#,
             RecoveryReachability::Unreachable
         );
 
-        // Recording a verified phone-authenticated check promotes reachability to Armed when listener is up.
-        record_phone_authenticated_check(&dirs, ACCOUNT_A, RECEIVER_1, 1_766_300_123).unwrap();
-        assert_eq!(
-            recovery_reachability_for_dirs(&dirs, Some(origin)),
-            RecoveryReachability::Armed
-        );
-
-        // Dropping listener returns Unreachable even with an armed enrolled receipt.
-        drop(listener);
-        assert_eq!(
-            recovery_reachability_for_dirs_with_timeout(
-                &dirs,
-                Some(origin),
-                Duration::from_millis(150),
-            ),
-            RecoveryReachability::Unreachable
-        );
-
-        // Re-bind a live listener on a new port; receipt enrolled with reachability="armed" also produces Armed.
-        let listener2 = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let live_port2 = listener2.local_addr().unwrap().port();
-        fs::write(
-            dirs.colliesocket_config(),
-            crate::supervisor::default_colliesocket_config(
-                &dirs,
-                &crate::paths::Settings {
-                    recovery_port: Some(live_port2),
-                    ..crate::paths::Settings::default()
-                },
-            ),
-        )
-        .unwrap();
-        assert!(revoke_local_recovery_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
-        assert_eq!(
-            recovery_reachability_for_dirs(&dirs, Some(origin)),
-            RecoveryReachability::Unreachable
-        );
-
-        let armed_receipt = make_signed_opt_in_receipt(
+        // A saved receipt and a local TCP listener cannot establish reachability.
+        let armed = make_signed_opt_in_receipt(
             &dirs,
             ACCOUNT_A,
             RECEIVER_1,
             "collieim-android",
             INSTALL_ID,
             2,
-            false,
-            false,
+            true,
+            true,
             Some("Pixel 9"),
         );
-        save_verified_recovery_receipt(&dirs, &armed_receipt).unwrap();
+        let receipt = save_verified_recovery_receipt(&dirs, &armed).unwrap();
         assert_eq!(
             recovery_reachability_for_dirs(&dirs, Some(origin)),
+            RecoveryReachability::Unreachable
+        );
+        let status = serde_json::json!({
+            "account_id": ACCOUNT_A, "receiver_id": RECEIVER_1, "installation_id": INSTALL_ID,
+            "product":"collieim-android", "enrollment_generation":2, "revoked":false,
+            "erase_allowed":true, "erase_after_unlink_consented":true, "link_state":"unlinked",
+            "scope":"erase_only", "enrolled":true, "reachability":"armed"
+        });
+        assert_eq!(
+            observed_status(&receipt, &status),
             RecoveryReachability::Armed
         );
-
+        for field in [
+            "account_id",
+            "receiver_id",
+            "installation_id",
+            "product",
+            "enrollment_generation",
+            "revoked",
+            "enrolled",
+            "scope",
+            "erase_allowed",
+            "erase_after_unlink_consented",
+        ] {
+            let mut other = status.clone();
+            other[field] = Value::Null;
+            assert_eq!(
+                observed_status(&receipt, &other),
+                RecoveryReachability::Unsupported,
+                "{field}"
+            );
+        }
         // Rotating the local owner key invalidates prior receipts -> Unreachable.
         keygen(&dirs, TEST_PASSPHRASE, true).unwrap();
         assert_eq!(
             recovery_reachability_for_dirs(&dirs, Some(origin)),
             RecoveryReachability::Unreachable
         );
-        drop(listener2);
+        drop(listener);
     }
 
     #[test]
     fn unrelated_localhost_tcp_listener_is_unreachable_not_armed() {
         // Bare silent TCP listener on localhost must NOT produce Armed.
-        let silent_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let silent_listener =
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let silent_port = silent_listener.local_addr().unwrap().port();
         let silent_origin = format!("https://127.0.0.1:{silent_port}");
         assert_eq!(
@@ -2795,7 +2723,8 @@ exit 1"#,
         // Plaintext HTTP listener serving 200 {"pending":false} on localhost must NOT produce Armed:
         // - http:// origin returns Unsupported (non-HTTPS)
         // - https:// origin returns Unreachable.
-        let http_listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let http_listener =
+            std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
         let http_port = http_listener.local_addr().unwrap().port();
         assert_eq!(
             recovery_reachability_with_timeout(
@@ -3037,7 +2966,7 @@ exit 1"#,
         let enrolled =
             enroll_recovery_receipt_with(&dirs, &missing_bins, &matching_receipt).unwrap();
         assert_eq!(enrolled.device_fingerprint, expected_fp);
-        assert!(enrolled.receipt.phone_authenticated_check_at.is_some());
+        assert!(enrolled.receipt.phone_authenticated_check_at.is_none());
     }
 
     #[test]

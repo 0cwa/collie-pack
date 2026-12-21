@@ -56,7 +56,7 @@ Usage:\n\
   collie-pack-headless recovery keygen [--replace] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery fingerprint [--json]\n\
   collie-pack-headless recovery enroll-receipt --device-fingerprint <shown-on-phone> (--receipt-file <path> | --stdin) [--json]\n\
-  collie-pack-headless recovery reachability [--origin https://<host>] [--json]\n\
+  collie-pack-headless recovery reachability --account-id <id> --receiver-id <id> [--origin https://<host>] [--json]\n\
   collie-pack-headless recovery lock [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> [--delivery-mode bounded_ttl] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery erase [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> --confirm <label-or-installation-id> [--delivery-mode bounded_ttl|until_reconnect] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery status --command-id <uuid> [--json]\n\
@@ -1083,11 +1083,27 @@ fn recovery_command_with_input(
             Ok(())
         }
         "reachability" => {
+            let mut account = None;
+            let mut receiver = None;
             let mut explicit_origin: Option<String> = None;
             let mut as_json = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--account-id" | "--receiver-id" => {
+                        let dest = if args[i] == "--account-id" {
+                            &mut account
+                        } else {
+                            &mut receiver
+                        };
+                        i += 1;
+                        if dest
+                            .replace(args.get(i).ok_or("missing recovery target")?)
+                            .is_some()
+                        {
+                            return Err("duplicate recovery target".into());
+                        }
+                    }
                     "--origin" => {
                         i += 1;
                         explicit_origin = Some(
@@ -1102,7 +1118,12 @@ fn recovery_command_with_input(
                 i += 1;
             }
             let origin = recovery::configured_recovery_origin(dirs, explicit_origin.as_deref());
-            let reachability = recovery::recovery_reachability_for_dirs(dirs, origin.as_deref());
+            let reachability = recovery::query_grant_status_with(
+                dirs,
+                bins,
+                account.ok_or("--account-id required")?,
+                receiver.ok_or("--receiver-id required")?,
+            )?;
             if as_json {
                 println!(
                     "{}",
@@ -3368,11 +3389,22 @@ exit 1
         assert_eq!(fs::read(&forwarded).unwrap(), receipt_json);
         assert!(recovery::has_consented_unlinked_erase_grant(&dirs, acct, recv).unwrap());
 
-        // Reachability command succeeds for both explicit --origin and default (Unsupported).
+        assert!(
+            recovery_command_with_input(&dirs, &relay_bins, &["reachability".into()], None)
+                .is_err()
+        );
+        // Require both target identifiers for either origin form.
         recovery_command_with_input(
             &dirs,
             &relay_bins,
-            &["reachability".into(), "--json".into()],
+            &[
+                "reachability".into(),
+                "--account-id".into(),
+                acct.into(),
+                "--receiver-id".into(),
+                recv.into(),
+                "--json".into(),
+            ],
             None,
         )
         .unwrap();
@@ -3381,6 +3413,10 @@ exit 1
             &relay_bins,
             &[
                 "reachability".into(),
+                "--account-id".into(),
+                acct.into(),
+                "--receiver-id".into(),
+                recv.into(),
                 "--origin".into(),
                 "https://push.example.org".into(),
             ],

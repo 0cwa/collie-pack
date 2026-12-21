@@ -141,6 +141,14 @@ previous provider policy. Replacing a registration invalidates pending offers
 and requires pairing that account’s Collie receivers again. Provider acceptance
 does not confirm delivery to either phone.
 
+If setup was interrupted, first check **Accounts & devices**. If the Molly
+account is listed, verify the server and choose **Resume Molly notifications**
+without replacing the registration. Turn off Molly notifications first if the
+saved settings omit an account. If CollieSocket is paused, resume it separately.
+Changing the server URL does not move existing subscriptions. Keep the existing
+server if multiple Molly accounts need to move together. Pack cannot migrate
+them one at a time.
+
 ## Desktop Push & System
 
 The view shows KDE's current provider and Pack's local endpoint (`http://127.0.0.1:18080`, this computer only) when you can switch to it or it is ready. **Use Pack** starts the local provider, saves the previous KDE configuration and switches KDE in one click. KDE apps reconnect. **Restore** shows the saved provider and restores it with one click. The local provider can also be toggled independently. On existing installs Pack follows KDE's loopback selection until you set a preference.

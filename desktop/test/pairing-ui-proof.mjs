@@ -1075,7 +1075,10 @@ try {
         if (window.failDownload) throw new Error('test browser unavailable');
         return;
       }
-      if (command === 'molly_link') return {size: 21, path: 'M1 0h1v1z'};
+      if (command === 'molly_link') {
+        if (window.delayMolly) await new Promise(resolve => { window.completeMolly = resolve; });
+        return {size: 21, path: 'M1 0h1v1z'};
+      }
       if (command === 'set_molly') {
         if (args.parameters) window.mollyStatus.devices = [
           {account_id:'${accountId}',device_id:2,active:true,mode:'molly_primary',endpoint_origin:args.origin},
@@ -1096,6 +1099,13 @@ try {
     'Molly setup must explain the private line before scanning and fit a narrow window');
   await screenshot('molly-setup-narrow');
   await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
+  await evaluate('window.delayMolly = true');
+  await click('#molly-qr-show');
+  await evaluate(`new Promise(resolve => {
+    $('molly-panel').addEventListener('toggle', resolve, {once:true});
+    $('molly-panel').open = false;
+  }).then(() => { $('molly-panel').open = true; window.delayMolly = false; window.completeMolly(); })`);
+  assert.equal(await evaluate("$('molly-box').hidden && !$('molly-qr').childElementCount"), true, 'stale Molly QR displayed after reopening');
   await click('#molly-qr-show');
   await waitFor(() => evaluate("!!$('molly-qr').querySelector('path')"), 'missing Molly QR');
   await evaluate(`$('molly-input').value='connection add ${accountId} 2 synthetic-private https://push.example.test/topic'; $('molly-input').dispatchEvent(new Event('input'))`);
@@ -1103,6 +1113,13 @@ try {
   assert.equal(await evaluate("$('molly-input').value === '' && $('confirm-dialog').open && !$('confirm-body').textContent.includes('synthetic-private')"),true);
   await click('#confirm-ok');
   await waitFor(() => evaluate("!!document.querySelector('#devices-list .add-linked') && $('devices-list').textContent.includes('Molly primary')"), 'Molly account unavailable for linked pairing');
+  await evaluate('window.savedRelay = window.mollyStatus.relay_enabled; window.mollyStatus.relay_enabled = false; showHosting(window.mollyStatus)');
+  assert.match(await evaluate("$('molly-state').textContent"), /Resume CollieSocket/);
+  await screenshot('molly-paused');
+  await evaluate('window.mollyStatus.relay_enabled = window.savedRelay; window.mollyStatus.molly_incomplete = true; showHosting(window.mollyStatus)');
+  assert.match(await evaluate("$('molly-state').textContent"), /without importing again/);
+  await screenshot('molly-recovery');
+  await evaluate('window.mollyStatus.molly_incomplete = false; showHosting(window.mollyStatus)');
   await evaluate("$('molly-panel').open = false");
   await waitFor(() => evaluate("!$('molly-panel').open"), 'Molly settings did not collapse');
   assert.match(await evaluate("$('devices-list').innerText"), /Try Collie without switching/);

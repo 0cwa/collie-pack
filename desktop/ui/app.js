@@ -601,7 +601,8 @@ function showDevices(st) {
     badge.textContent = mode;
     heading.append(title, badge);
     const endpoint = document.createElement('p');
-    const activity = device.mode === 'molly_primary' && !st?.molly_origin ? 'Molly notifications off' : deviceStateText(device);
+    const activity = device.mode === 'molly_primary' && !st?.molly_origin ? 'Molly notifications off'
+      : device.mode === 'molly_primary' && device.active ? 'Registered' : deviceStateText(device);
     const originText = device.endpoint_origin || (device.active === true ? 'Push server unverified' : '');
     endpoint.textContent = [role === baseTitle ? '' : role, activity, originText].filter(Boolean).join(' · ');
     item.append(heading, endpoint);
@@ -1560,11 +1561,20 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+let mollyQrRequest = 0;
 function clearMolly() {
+  mollyQrRequest++;
   $('molly-input').value = '';
   $('molly-qr').replaceChildren();
   $('molly-box').hidden = true;
   $('molly-qr-show').textContent = 'Show Molly QR';
+}
+function mollyStatusText(status) {
+  if (!status?.molly_origin) return 'Molly notifications off';
+  if (status.molly_incomplete) return 'Some Molly registrations are outside the saved settings. Check the server, then turn off and resume Molly notifications without importing again.';
+  if (!status.relay_enabled) return 'Molly settings saved. Resume CollieSocket to receive notifications.';
+  if (!status.colliesocket?.responding) return 'Molly settings saved. Waiting for CollieSocket.';
+  return 'Molly notifications on · ' + status.molly_origin;
 }
 function syncMolly(busy) {
   if (!desktopTransport) return;
@@ -1575,7 +1585,7 @@ function syncMolly(busy) {
   if (fixed) origin.value = fixed;
   else if (!origin.value) origin.value = primary?.endpoint_origin || hosting?.remote?.public_url || '';
   origin.readOnly = !!fixed;
-  $('molly-state').textContent = active ? 'Molly notifications on · ' + active : 'Molly notifications off';
+  $('molly-state').textContent = mollyStatusText(hosting);
   $('molly-toggle').hidden = !active && !primary;
   $('molly-toggle').textContent = active ? 'Turn off Molly notifications' : 'Resume Molly notifications';
   $('molly-toggle').disabled = busy || (!active && !origin.value.trim());
@@ -1589,14 +1599,16 @@ window.addEventListener('pagehide', clearMolly);
 for (const id of ['molly-input', 'molly-origin']) $(id).addEventListener('input', updatePairingControls);
 $('molly-qr-show').addEventListener('click', async () => {
   if (!desktopTransport || !$('molly-box').hidden) return clearMolly();
+  const request = ++mollyQrRequest;
+  const current = () => request === mollyQrRequest && view === 'enroll' && $('molly-panel').open;
   try {
     const qr = await invoke('molly_link');
-    if (view !== 'enroll' || !$('molly-panel').open) return;
+    if (!current()) return;
     drawPairingQr(qr.size, qr.path, $('molly-qr'));
     $('molly-box').hidden = false;
     $('molly-qr-show').textContent = 'Hide Molly QR';
     feedback('molly-message', '');
-  } catch { feedback('molly-message', 'Couldn’t create the Molly QR code. Check that CollieSocket is running.', 'bad'); }
+  } catch { if (current()) feedback('molly-message', 'Couldn’t create the Molly QR code. Check that CollieSocket is running.', 'bad'); }
 });
 async function saveMolly(trigger, importing) {
   if (!desktopTransport || trigger.disabled) return;
@@ -1631,7 +1643,7 @@ async function saveMolly(trigger, importing) {
     clearMolly();
     showHosting(result.status);
     feedback('molly-message', result.provider_accepted === false ? 'Registered, but the server did not accept the test notification. Check your push server.'
-      : !origin ? 'Molly notifications turned off.' : 'Molly notifications enabled. Choose Add linked device to pair Collie.', result.provider_accepted === false ? 'bad' : 'ok');
+      : '', result.provider_accepted === false ? 'bad' : 'ok');
   } catch (error) {
     feedback('molly-message', typeof error === 'string' ? error : 'Check Accounts & devices and try again.', 'bad');
   } finally {

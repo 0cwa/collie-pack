@@ -159,6 +159,30 @@ jobs:
               ;;
           esac
 
+  isolated-registry-pull-smoke:
+    if: github.event_name == 'pull_request'
+    needs: [validate]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build, pull and start from a disposable registry
+        run: sh compose/isolated-registry-smoke.sh
+      - name: Remove disposable resources
+        if: always()
+        run: |
+          if test -f "$RUNNER_TEMP/collie-pack-smoke.env"; then
+            docker compose -f compose/compose.yml --env-file "$RUNNER_TEMP/collie-pack-smoke.env" --profile provider --profile barkup down -v --remove-orphans || true
+            docker compose -f compose/compose.headless.yml --env-file "$RUNNER_TEMP/collie-pack-smoke.env" down -v --remove-orphans || true
+          fi
+          docker rm -f collie-pack-test-registry || true
+          sudo rm -rf "$RUNNER_TEMP/empty-storage" "$RUNNER_TEMP/empty-runroot"
+          rm -f "$RUNNER_TEMP/collie-pack-smoke.env"
+
   publish-images:
     needs: [validate, smoke-build]
     if: >-

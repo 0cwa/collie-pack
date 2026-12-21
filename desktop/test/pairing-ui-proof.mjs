@@ -252,7 +252,7 @@ const server = http.createServer(async (req, res) => {
       account_id: '11111111-1111-4111-8111-111111111111',
       receiver_id: '22222222-2222-4222-8222-22222222222' + index,
       product: 'collieim-android', installation_id: '33333333-3333-4333-8333-33333333333' + index,
-      enrollment_generation: 1, unlinked: state === 'unlinked', reachability: index ? 'armed' : 'unreachable',
+      enrollment_generation: 1, unlinked: state === 'unlinked', messaging_active: !index, reachability: index ? 'armed' : 'unsupported',
       erase_allowed: Boolean(index), erase_after_unlink_consented: Boolean(index)
     }));
     const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
@@ -1076,6 +1076,11 @@ try {
     d.querySelector('.device-recovery-lock').hidden, d.querySelector('.device-recovery-erase').hidden,
     [...d.querySelector('select').options].map(o => o.value), d.querySelectorAll('input').length
   ])`), [[false, true, ['bounded_ttl'], 0], [true, false, ['until_reconnect'], 0]]);
+  assert.deepEqual(await evaluate(`(() => {
+    const d = recoveryTargetDetails({product:'collieim-android',installation_id:'11111111',unlinked:true,
+      reachability:'unreachable',pending:['queued','accepted_by_provider'].map((state,i) => ({command_id:String(i),state,action:'erase'}))});
+    return [d.querySelectorAll('.device-recovery-cancel').length,d.querySelector('.device-recovery-erase').parentElement.hidden];
+  })()`), [2,true], 'offline listener must keep cancellation for every pending command');
   assert.equal(await evaluate("recoveryDeliveryText('acked','rejected')"), 'The phone rejected the request.');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');
   assert.equal(await evaluate("document.querySelector('#phone-whistle-status').textContent"), 'Off (optional)', 'phone server state must be independent from KDE');

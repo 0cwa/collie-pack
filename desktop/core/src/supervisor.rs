@@ -622,7 +622,14 @@ fn start_remote(
 pub(crate) fn relay_env_for_dirs(dirs: &Dirs) -> Vec<(String, String)> {
     let public = dirs.remote().load();
     let molly = molly::Policy::load(dirs).filter(|p| p.compatible(public.as_ref()));
-    relay_env(public.as_ref(), molly.as_ref())
+    with_recovery_port(dirs, relay_env(public.as_ref(), molly.as_ref()))
+}
+
+fn with_recovery_port(dirs: &Dirs, mut envs: Vec<(String, String)>) -> Vec<(String, String)> {
+    if let Ok(Some(endpoint)) = crate::recovery::recovery_endpoint(dirs) {
+        envs.push(("MOLLY_RECOVERY_PORT".into(), endpoint.port.to_string()));
+    }
+    envs
 }
 
 fn relay_env(
@@ -660,10 +667,7 @@ fn relay(
     ready_listener: Option<Arc<TcpListener>>,
     wanted: bool,
 ) -> Sidecar {
-    let mut envs = env.to_vec();
-    if let Ok(Some(endpoint)) = crate::recovery::recovery_endpoint(dirs) {
-        envs.push(("MOLLY_RECOVERY_PORT".into(), endpoint.port.to_string()));
-    }
+    let envs = with_recovery_port(dirs, env.to_vec());
     let inherited_fds = ready_listener
         .map(|listener| {
             vec![InheritedFd {

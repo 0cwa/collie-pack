@@ -64,7 +64,7 @@ def check_compose_profiles():
             if name not in ("caddy", "barkup"):
                 assert not service.get("ports"), name
         relay_config = model["services"][relay]
-        assert relay_config["image"] == "localhost/collie-pack-colliesocket:879f718b6786"
+        assert relay_config["image"] == "localhost/collie-pack-colliesocket:a1a27c13bceb"
         assert relay_config["healthcheck"]["test"][-1] == "http://127.0.0.1:18021/readyz"
         assert relay_config["environment"]["ALLOW_EXTERNAL_ENDPOINTS"] == "false"
         assert relay_config["volumes"][0]["source"] == "colliesocket-data"
@@ -116,7 +116,7 @@ def check_env_overrides():
         tmp.write(overrides)
         tmp.flush()
         model = config("--profile", "caddy", "--profile", "barkup", env_file=Path(tmp.name).name)
-    assert model["services"]["colliesocket"]["image"] == "ghcr.io/0cwa/collie-pack-colliesocket:879f718b6786"
+    assert model["services"]["colliesocket"]["image"] == "ghcr.io/0cwa/collie-pack-colliesocket:a1a27c13bceb"
     assert model["services"]["whistle"]["image"] == "ghcr.io/0cwa/collie-pack-whistle:aa672a84b0d1"
     assert model["services"]["barkup"]["image"] == "ghcr.io/0cwa/collie-pack-barkup:e43686c2f6a8"
     assert model["services"]["caddy"]["image"] == "ghcr.io/0cwa/collie-pack-caddy:2.10"
@@ -170,7 +170,7 @@ def check_quadlet_units():
 
     relay = parse_quadlet(quadlet_dir / "collie-pack.container")
     check_common("relay", relay, "%h/.config/collie-pack/compose.env")
-    assert section_values(relay, "Container", "Image") == ["localhost/collie-pack-colliesocket:879f718b6786"]
+    assert section_values(relay, "Container", "Image") == ["localhost/collie-pack-colliesocket:a1a27c13bceb"]
     assert not section_values(relay, "Container", "PublishPort")
 
     whistle = parse_quadlet(quadlet_dir / "collie-pack-whistle.container")

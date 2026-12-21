@@ -926,7 +926,7 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
 }
 
 fn read_bounded_receipt(reader: &mut dyn Read) -> Result<Vec<u8>, String> {
-    const MAX_RECEIPT_BYTES: u64 = 4096;
+    const MAX_RECEIPT_BYTES: u64 = 3072;
     let mut buf = Vec::new();
     reader
         .take(MAX_RECEIPT_BYTES + 1)

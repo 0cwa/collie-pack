@@ -171,6 +171,7 @@ pub struct ValidatedTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecoveryOptInReceipt {
     pub protocol: String,
     pub account_id: String,
@@ -187,8 +188,6 @@ pub struct RecoveryOptInReceipt {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub phone_authenticated_check_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,6 +338,21 @@ pub struct RecoveryEndpoint {
 
 impl RecoveryEndpoint {
     fn validated(self) -> Result<Self, String> {
+        use crate::paths::{
+            BARKUP_PORT, COLLIESOCKET_PORT, COLLIESOCKET_READY_PORT, PUBLIC_WHISTLE_PORT,
+            WHISTLE_PORT,
+        };
+        if matches!(
+            self.port,
+            WHISTLE_PORT
+                | PUBLIC_WHISTLE_PORT
+                | BARKUP_PORT
+                | COLLIESOCKET_PORT
+                | COLLIESOCKET_READY_PORT
+                | 18090
+        ) {
+            return Err("Choose a port that Pack does not already use.".into());
+        }
         if self.port < 1024 {
             return Err("Choose a loopback port from 1024 to 65535.".into());
         }
@@ -767,7 +781,7 @@ fn verify_recovery_receipt_bytes(
     dirs: &Dirs,
     receipt_bytes: &[u8],
 ) -> Result<RecoveryOptInReceipt, String> {
-    if receipt_bytes.len() as u64 > MAX_KEY_FILE_BYTES {
+    if receipt_bytes.len() > 3072 {
         return Err("Recovery opt-in receipt is too large.".into());
     }
     let text = std::str::from_utf8(receipt_bytes)
@@ -885,8 +899,7 @@ pub fn save_verified_recovery_receipt(
     dirs: &Dirs,
     receipt_bytes: &[u8],
 ) -> Result<RecoveryOptInReceipt, String> {
-    let mut receipt = validate_receipt_for_save(dirs, receipt_bytes)?;
-    receipt.phone_authenticated_check_at = None;
+    let receipt = validate_receipt_for_save(dirs, receipt_bytes)?;
     write_verified_recovery_receipt(dirs, &receipt)?;
     Ok(receipt)
 }
@@ -1120,7 +1133,7 @@ pub fn validate_target_for_dirs(
         .filter_map(|d| d.account_id.as_deref())
         .filter(|id| !id.is_empty())
         .collect();
-    if distinct_accounts.len() > 1 {
+    if distinct_accounts.len() > 1 && (account_id.is_none() || receiver_id.is_none()) {
         return Err("Multi-account enrollments are not supported for remote recovery yet.".into());
     }
 
@@ -1139,7 +1152,7 @@ pub fn validate_target_for_dirs(
             for g in &grants {
                 all_accounts.insert(g.account_id.clone());
             }
-            if all_accounts.len() > 1 {
+            if all_accounts.len() > 1 && (account_id.is_none() || receiver_id.is_none()) {
                 return Err(
                     "Multi-account enrollments are not supported for remote recovery yet.".into(),
                 );
@@ -1210,7 +1223,7 @@ pub fn validate_target(
         .filter_map(|d| d.account_id.as_deref())
         .filter(|id| !id.is_empty())
         .collect();
-    if distinct_accounts.len() > 1 {
+    if distinct_accounts.len() > 1 && (account_id.is_none() || receiver_id.is_none()) {
         return Err("Multi-account enrollments are not supported for remote recovery yet.".into());
     }
 
@@ -1701,7 +1714,7 @@ pub fn query_grant_status_with(
     let Some(receipt) = read_verified_grant(dirs, account_id, receiver_id)? else {
         return Ok(RecoveryReachability::Unsupported);
     };
-    Ok(target_status(dirs, bins, &receipt)?.0)
+    Ok(target_status(dirs, bins, &receipt)?.reachability)
 }
 
 #[derive(Serialize)]
@@ -1713,8 +1726,8 @@ pub struct RecoveryTargetView {
     enrollment_generation: u64,
     erase_allowed: bool,
     erase_after_unlink_consented: bool,
-    unlinked: bool,
-    reachability: RecoveryReachability,
+    #[serde(flatten)]
+    status: TargetStatus,
 }
 
 /// List verified recovery installations independently of messaging enrollment.
@@ -1722,7 +1735,7 @@ pub fn recovery_targets(dirs: &Dirs, bins: &Bins) -> Result<Vec<RecoveryTargetVi
     list_verified_grants(dirs)?
         .into_iter()
         .map(|r| {
-            let (reachability, unlinked) = target_status(dirs, bins, &r)?;
+            let status = target_status(dirs, bins, &r)?;
             Ok(RecoveryTargetView {
                 account_id: r.account_id,
                 receiver_id: r.receiver_id,
@@ -1731,21 +1744,38 @@ pub fn recovery_targets(dirs: &Dirs, bins: &Bins) -> Result<Vec<RecoveryTargetVi
                 enrollment_generation: r.enrollment_generation,
                 erase_allowed: r.erase_allowed,
                 erase_after_unlink_consented: r.erase_after_unlink_consented,
-                unlinked,
-                reachability,
+                status,
             })
         })
         .collect()
+}
+
+#[derive(Serialize)]
+struct TargetStatus {
+    reachability: RecoveryReachability,
+    messaging_active: bool,
+    unlinked: bool,
+    pending: Vec<Value>,
+}
+impl TargetStatus {
+    fn unavailable() -> Self {
+        Self {
+            reachability: RecoveryReachability::Unsupported,
+            messaging_active: false,
+            unlinked: false,
+            pending: Vec::new(),
+        }
+    }
 }
 
 fn target_status(
     dirs: &Dirs,
     bins: &Bins,
     receipt: &RecoveryOptInReceipt,
-) -> Result<(RecoveryReachability, bool), String> {
+) -> Result<TargetStatus, String> {
     let config_path = dirs.colliesocket_config();
     if !config_path.is_file() {
-        return Ok((RecoveryReachability::Unsupported, false));
+        return Ok(TargetStatus::unavailable());
     }
     let account_id = receipt.account_id.as_str();
     let receiver_id = receipt.receiver_id.as_str();
@@ -1766,17 +1796,27 @@ fn target_status(
         None,
     )?;
     if !status.success() {
-        return Ok((RecoveryReachability::Unsupported, false));
+        return Ok(TargetStatus::unavailable());
     }
     let value: Value = serde_json::from_str(out.trim())
         .map_err(|_| "CollieSocket returned an invalid recovery grant status.".to_string())?;
-    Ok((
-        observed_status(receipt, &value),
-        value["link_state"] == "unlinked",
-    ))
+    if !matches_grant(receipt, &value) {
+        return Ok(TargetStatus::unavailable());
+    }
+    let unlinked = value["link_state"] == "unlinked";
+    let mut reachability = observed_status(receipt, &value);
+    if reachability == RecoveryReachability::Armed && value["listener_available"] != true {
+        reachability = RecoveryReachability::Unreachable;
+    }
+    Ok(TargetStatus {
+        reachability,
+        unlinked,
+        messaging_active: !unlinked && value["messaging_active"] == true,
+        pending: value["pending"].as_array().cloned().unwrap_or_default(),
+    })
 }
 
-fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryReachability {
+fn matches_grant(receipt: &RecoveryOptInReceipt, value: &Value) -> bool {
     if value["enrolled"] != true
         || value["revoked"] != false
         || value["account_id"] != receipt.account_id
@@ -1793,6 +1833,13 @@ fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryRea
         || (value["link_state"] == "unlinked"
             && (!receipt.erase_after_unlink_consented || value["scope"] != "erase_only"))
     {
+        return false;
+    }
+    true
+}
+
+fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryReachability {
+    if !matches_grant(receipt, value) {
         return RecoveryReachability::Unsupported;
     }
     match value["reachability"].as_str() {
@@ -2154,14 +2201,10 @@ mod tests {
         );
 
         let other_account = v4_device(ACCOUNT_B, RECEIVER_2, Some("Work"));
-        let err = validate_target(
-            &[v4.clone(), other_account],
-            true,
-            Some(ACCOUNT_A),
-            Some(RECEIVER_1),
-        )
-        .unwrap_err();
-        assert!(err.contains("Multi-account"), "{err}");
+        let mixed = [v4.clone(), other_account];
+        assert!(validate_target(&mixed, true, None, None).is_err());
+        let selected = validate_target(&mixed, true, Some(ACCOUNT_A), Some(RECEIVER_1)).unwrap();
+        assert_eq!(selected.account_id, ACCOUNT_A);
 
         for legacy_mode in [
             "legacy_unkeyed",
@@ -2686,7 +2729,6 @@ exit 1"#,
             reachability: reachability.into(),
             capabilities: vec![colliesocket_recovery::PROTOCOL_DISCRIMINANT.into()],
             label: label.map(str::to_owned),
-            phone_authenticated_check_at: None,
         };
         (
             serde_json::to_vec(&receipt).unwrap(),
@@ -2736,6 +2778,7 @@ exit 1"#,
             ("http://example.org", 18022),
             ("https://example.org/admin", 18022),
             ("https://example.org", 0),
+            ("https://example.org", crate::paths::COLLIESOCKET_READY_PORT),
         ] {
             assert!(configure_endpoint(
                 &dirs,
@@ -2856,11 +2899,11 @@ exit 1"#,
             RecoveryReachability::Unreachable
         );
 
-        // Spoofed phone_authenticated_check_at in untrusted receipt JSON must be ignored when reachability="unreachable".
+        // Spoofed phone_authenticated_check_at in untrusted receipt JSON must be rejected when reachability="unreachable".
         let mut spoofed_val: Value = serde_json::from_slice(&unarmed_receipt).unwrap();
         spoofed_val["phone_authenticated_check_at"] = Value::from(1_766_300_000i64);
         let spoofed_bytes = serde_json::to_vec(&spoofed_val).unwrap();
-        save_verified_recovery_receipt(&dirs, &spoofed_bytes).unwrap();
+        assert!(save_verified_recovery_receipt(&dirs, &spoofed_bytes).is_err());
         assert_eq!(
             recovery_reachability_for_dirs(&dirs, Some(origin)),
             RecoveryReachability::Unreachable
@@ -3210,7 +3253,6 @@ exit 1"#,
         let enrolled =
             enroll_recovery_receipt_with(&dirs, &missing_bins, &matching_receipt).unwrap();
         assert_eq!(enrolled.device_fingerprint, expected_fp);
-        assert!(enrolled.receipt.phone_authenticated_check_at.is_none());
     }
 
     #[test]
@@ -3243,7 +3285,10 @@ exit 1"#,
         let targets = recovery_targets(&dirs, &missing_bins).unwrap();
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].installation_id, INSTALL_ID);
-        assert_eq!(targets[0].reachability, RecoveryReachability::Unsupported);
+        assert_eq!(
+            targets[0].status.reachability,
+            RecoveryReachability::Unsupported
+        );
         assert_eq!(local_only.grant_revision, None);
         assert!(local_only.device_fingerprint.contains('-'));
         assert!(has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());

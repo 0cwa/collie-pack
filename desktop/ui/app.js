@@ -253,8 +253,6 @@ $('confirm-dialog').addEventListener('click', (event) => { if (event.target === 
 let recoveryKeyInfo = null;
 let recoveryBusy = false;
 const recoveryDrafts = new Map();
-const recoveryResults = new Map();
-const recoveryCancelNotes = new Map();
 let activeKeygenPrompt = null;
 let activeLockPrompt = null;
 let activeEraseConfirm = null;
@@ -348,11 +346,13 @@ function recoveryTargetDetails(device) {
   const details = document.createElement('details');
   details.className = 'device-recovery-details';
   const summary = document.createElement('summary');
-  summary.textContent = accessibleName + (device.unlinked ? ' · Unlinked, erase only' : '');
+  summary.textContent = accessibleName + (device.unlinked ? ' · Unlinked, erase only' : '') + (device.pending?.length ? ' · Pending requests' : '');
   const recKey = recoveryDeviceKey(device) + ":" + device.installation_id + ":" + device.enrollment_generation;
   const savedDraft = recoveryDrafts.get(recKey) || {};
+  const timed = device.messaging_active === true && !device.unlinked;
+  const durable = device.erase_allowed && device.erase_after_unlink_consented && device.reachability === 'armed';
   const draft = {
-    deliveryMode: device.unlinked ? 'until_reconnect' : 'bounded_ttl',
+    deliveryMode: !timed ? 'until_reconnect' : 'bounded_ttl',
     ttlSeconds: savedDraft.ttlSeconds ?? '3600',
     open: savedDraft.open ?? false
   };
@@ -372,8 +372,8 @@ function recoveryTargetDetails(device) {
     ['bounded_ttl', 'For up to 24 hours'],
     ['until_reconnect', 'Until reconnect (erase only)']
   ]) {
-    if (modeVal === 'bounded_ttl' && device.unlinked) continue;
-    if (modeVal === 'until_reconnect' && (!device.erase_after_unlink_consented || device.reachability !== 'armed')) continue;
+    if (modeVal === 'bounded_ttl' && !timed) continue;
+    if (modeVal === 'until_reconnect' && !durable) continue;
     const opt = document.createElement('option');
     opt.value = modeVal;
     opt.textContent = label;
@@ -407,7 +407,7 @@ function recoveryTargetDetails(device) {
   lockBtn.type = 'button';
   lockBtn.className = 'secondary device-recovery-lock';
   lockBtn.textContent = 'Lock Collie IM';
-  lockBtn.hidden = device.unlinked;
+  lockBtn.hidden = !timed;
   lockBtn.setAttribute('aria-label', `Lock linked device ${accessibleName}`);
 
   const eraseBtn = document.createElement('button');
@@ -442,18 +442,20 @@ function recoveryTargetDetails(device) {
   msg.setAttribute('role', 'status');
   msg.hidden = true;
 
-  const statusBox = document.createElement('div');
-  statusBox.className = 'device-recovery-status';
-  const renderRecoveryStatus = (res) => {
-    statusBox.replaceChildren();
-    if (!res) {
-      statusBox.hidden = true;
-      return;
+  const statuses = document.createElement('div');
+  const boxes = new Map();
+  const renderRecoveryStatus = (res, cancelNoteText = '') => {
+    let statusBox = boxes.get(res.command_id);
+    if (!statusBox) {
+      statusBox = document.createElement('div');
+      statusBox.className = 'device-recovery-status';
+      boxes.set(res.command_id, statusBox);
+      statuses.append(statusBox);
     }
-    statusBox.hidden = false;
+    statusBox.replaceChildren();
     const stateLine = document.createElement('p');
     const stateBadge = document.createElement('strong');
-    stateBadge.textContent = res.state;
+    stateBadge.textContent = res.action === 'erase' ? 'Erase' : 'Lock';
     stateLine.append(stateBadge, ' — ', recoveryDeliveryText(res.state, res.ack_outcome));
     const metaLine = document.createElement('p');
     metaLine.className = 'note';
@@ -467,7 +469,6 @@ function recoveryTargetDetails(device) {
     }
     if (typeof res.http_status === 'number') parts.push(`HTTP ${res.http_status}`);
     metaLine.textContent = parts.join(' · ');
-    const cancelNoteText = recoveryCancelNotes.get(recKey);
     const checkRow = document.createElement('p');
     checkRow.className = 'row';
     const checkBtn = document.createElement('button');
@@ -482,7 +483,6 @@ function recoveryTargetDetails(device) {
       try {
         const updated = await invoke('recovery_status', { commandId: res.command_id });
         const merged = { ...res, ...updated, device_receipt_verified: false };
-        recoveryResults.set(recKey, merged);
         renderRecoveryStatus(merged);
       } catch (error) {
         msg.className = 'bad';
@@ -507,12 +507,10 @@ function recoveryTargetDetails(device) {
         try {
           const cancelled = await invoke('recovery_cancel', { commandId: res.command_id });
           const note = `${cancelled.warning} (cancelled_on_relay=${cancelled.cancelled_on_relay}, device_cancelled_verified=false).`;
-          recoveryCancelNotes.set(recKey, note);
           const next = cancelled.cancelled_on_relay
             ? { ...res, state: 'cancelled', device_receipt_verified: false }
             : res;
-          recoveryResults.set(recKey, next);
-          renderRecoveryStatus(next);
+          renderRecoveryStatus(next, note);
         } catch (error) {
           msg.className = 'bad';
           msg.textContent = errorDetail(error) || 'Could not cancel recovery command.';
@@ -533,7 +531,7 @@ function recoveryTargetDetails(device) {
     }
     statusBox.append(checkRow);
   };
-  renderRecoveryStatus(recoveryResults.get(recKey));
+  for (const command of device.pending || []) renderRecoveryStatus(command);
 
   const readValidatedInputs = (forAction) => {
     msg.hidden = true;
@@ -612,8 +610,6 @@ function recoveryTargetDetails(device) {
         ttlSeconds: params.ttlSeconds,
         passphrase
       });
-      recoveryCancelNotes.delete(recKey);
-      recoveryResults.set(recKey, res);
       renderRecoveryStatus(res);
     } catch (error) {
       msg.className = 'bad';
@@ -665,8 +661,6 @@ function recoveryTargetDetails(device) {
         confirmation: unlocked.confirmation,
         passphrase: unlocked.passphrase
       });
-      recoveryCancelNotes.delete(recKey);
-      recoveryResults.set(recKey, res);
       renderRecoveryStatus(res);
     } catch (error) {
       msg.className = 'bad';
@@ -679,14 +673,14 @@ function recoveryTargetDetails(device) {
   });
 
   const ready = device.reachability === 'armed';
-  const unavailable = device.reachability === 'unsupported' || (device.unlinked && !ready);
+  const unavailable = !timed && !durable;
   fields.hidden = actions.hidden = unavailable;
   if (unavailable) modeNote.hidden = true;
   const note = document.createElement('p');
   note.textContent = ready ? 'This phone has checked in with CollieSocket. Delivery is not guaranteed.'
     : unavailable ? 'Recovery unavailable. Check the enrollment and refresh this list.'
     : 'Waiting for this phone to check in. Only timed delivery is available.';
-  details.append(summary, note, fields, modeNote, actions, msg, statusBox);
+  details.append(summary, note, fields, modeNote, actions, msg, statuses);
   return details;
 }
 
@@ -717,7 +711,7 @@ function inspectRecoveryReceiptInput() {
     submit.disabled = true;
   };
 
-  if (new TextEncoder().encode(raw).length > 4096) {
+  if (new TextEncoder().encode(raw).length > 3072) {
     preview.hidden = true;
     showValidation('Recovery receipt is too large.');
     return null;
@@ -1044,10 +1038,10 @@ if (desktopTransport) {
     currentTarget.value = '';
     if (!file) return;
     feedback('recovery-enroll-msg', '');
-    if (file.size > 4096) {
+    if (file.size > 3072) {
       if ($('recovery-receipt-preview')) $('recovery-receipt-preview').hidden = true;
       if ($('recovery-enroll-validation')) {
-        $('recovery-enroll-validation').textContent = 'Selected receipt file is too large (max 4096 bytes).';
+        $('recovery-enroll-validation').textContent = 'Selected receipt file is too large (max 3072 bytes).';
         $('recovery-enroll-validation').hidden = false;
       }
       if ($('recovery-enroll-submit')) $('recovery-enroll-submit').disabled = true;

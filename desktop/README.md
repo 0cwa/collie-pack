@@ -202,7 +202,7 @@ No `--filesystem`.
 
 - `core/` (`pack-core`): everything without a window: sidecar supervision, the socket protocol, KUnifiedPush client, portal calls, enrollment import. Unit and integration tests.
 - `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, no framework, no telemetry.
-- `flatpak/`: manifest (GNOME 49 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
+- `flatpak/`: manifest (GNOME 51 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
 - `test/`: the container recipe, build scripts and isolated integration checks below.
 
 ## Build and test
@@ -248,7 +248,7 @@ Install or update Pack for your user from a locally built bundle:
 ```
 
 The script installs the bundle in place and keeps Pack's user data. The bundle
-requires the GNOME 49 runtime from Flathub.
+requires the GNOME 51 runtime from Flathub.
 
 ### Local HTTPS protocol proof
 

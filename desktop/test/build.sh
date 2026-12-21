@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build the Flatpak bundle in a container (needs podman; run it through agent-heavy).
 # usage: build.sh <scratch dir> <dir with the pinned sidecars>   -> <scratch>/work/dev.collie.Pack.flatpak
-# Runtimes (GNOME 49 Platform and Sdk, rust-stable extension: about 1.8 GB to download, 5.4 GB installed) go into the
+# Runtimes (GNOME 51 Platform and Sdk, rust-stable extension: about 1.8 GB to download, 5.4 GB installed) go into the
 # throwaway HOME <scratch>/fphome and are reused by later runs. Nothing is installed on the host.
 set -eu
 S=${1:?scratch dir}; BINS=${2:?sidecar binary dir}; HERE=$(cd "$(dirname "$0")" && pwd)
@@ -18,8 +18,8 @@ podman run -d --name $C --memory 12g --cpus 8 --cap-add SYS_ADMIN --cap-add NET_
 trap 'podman rm -f $C >/dev/null 2>&1' EXIT
 podman exec -e HOME=/fphome $C bash -c '
   flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-  flatpak list --user --runtime | grep -q "org.gnome.Sdk.*49" ||
-    flatpak install --user -y --no-related flathub org.gnome.Platform//49 org.gnome.Sdk//49 org.freedesktop.Sdk.Extension.rust-stable//25.08'
+  flatpak list --user --runtime | grep -q "org.gnome.Sdk.*51" ||
+    flatpak install --user -y --no-related flathub org.gnome.Platform//51 org.gnome.Sdk//51 org.freedesktop.Sdk.Extension.rust-stable//26.08'
 podman exec -e HOME=/fphome $C bash -c '
   set -e
   rm -rf /work/src && mkdir -p /work/src && cp -r /desktop/. /work/src/ && rm -rf /work/src/target

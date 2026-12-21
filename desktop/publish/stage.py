@@ -104,8 +104,8 @@ def check_repository(repo, key_file, fingerprint, commit, scratch):
             raise ValueError(f"{name} does not advertise the approved Flatpak ref and commit")
     runtime = run("flatpak", "remote-info", "--user", "--show-runtime",
                   "pack-release", REF, env=env).strip()
-    if runtime != "org.gnome.Platform/x86_64/49":
-        raise ValueError("Pack must use the GNOME 49 x86_64 runtime")
+    if runtime != "org.gnome.Platform/x86_64/51":
+        raise ValueError("Pack must use the GNOME 51 x86_64 runtime")
     run("flatpak", "install", "--user", "--noninteractive", "--no-deps", "--no-related",
         "pack-release", REF, env=env)
     installed = run("flatpak", "info", "--user", "--show-commit", REF, env=env).strip()

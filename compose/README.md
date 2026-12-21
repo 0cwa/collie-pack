@@ -54,6 +54,14 @@ inside the container, so ordinary published ports cannot reach it. HTTP admin
 is not exposed by default; never publish it beyond loopback. The headless
 Quadlet unit uses its own named volume and the locally built image.
 
+The headless daemon does not manage Collie Barkup. For encrypted backups, set a
+long random `BARKUP_TOKEN` in the mode-0600 `.env` file, then start only Barkup
+from the separate Compose stack (after `cd compose`):
+
+```sh
+podman compose -f compose.yml --env-file .env --profile barkup up -d --build barkup
+```
+
 ## Run CollieSocket
 
 Start only the relay for outbound-only Signal delivery:
@@ -67,9 +75,7 @@ The container exposes no ports. `/readyz` is bound internally for its health che
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
 
-The headless daemon does not manage Collie Barkup. For encrypted backups in container setups, run the separate service with `docker compose -f compose/compose.yml --profile barkup up -d`.
-
-The isolated registry smoke test proves pulls of the six Collie Pack images from its disposable registry using empty client storage. Fresh builds still fetch upstream base images such as `rust:1.90-alpine`, `alpine:3.22`, and `caddy:2.10-alpine`.
+The isolated registry smoke test uses empty Podman client storage (`podman --root ...`) to verify clean, zero-layer pulls of all six Collie Pack images from the disposable local registry at `127.0.0.1:5000`. It then removes the local `127.0.0.1:5000/collie-pack-*` Docker tags, re-pulls the images with Docker Compose, and starts both stacks with `--no-build` and `IMAGE_PULL_POLICY=always`. Fresh builds still fetch upstream base images such as `rust:1.90-alpine`, `alpine:3.22`, and `caddy:2.10-alpine`.
 
 ## Optional Collie Barkup
 

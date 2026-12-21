@@ -139,7 +139,7 @@ services:
     networks: [pack]
 
   tailscale:
-    image: tailscale/tailscale:v1.92.3
+    image: tailscale/tailscale:v1.106.6
     profiles: [tailscale]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}

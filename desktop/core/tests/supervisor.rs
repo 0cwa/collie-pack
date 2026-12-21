@@ -570,6 +570,7 @@ fn inherited_listener_fds_verify_sidecars_without_proc_net_tcp() {
         public_whistle_port: free_port(),
         colliesocket_port: free_port(),
         ready_port: free_port(),
+        recovery_port: None,
         inherit_listener_fds: true,
     };
     let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));

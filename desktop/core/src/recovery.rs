@@ -31,6 +31,7 @@ use std::{
     collections::BTreeSet,
     fmt, fs,
     io::{ErrorKind, Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     num::NonZeroU32,
     path::Path,
     time::Duration,
@@ -212,6 +213,82 @@ pub struct RecoveryCancelResult {
     pub cancelled_on_relay: bool,
     pub device_cancelled_verified: bool,
     pub warning: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryReachability {
+    Armed,
+    Unreachable,
+    Unsupported,
+}
+
+impl RecoveryReachability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Armed => "armed",
+            Self::Unreachable => "unreachable",
+            Self::Unsupported => "unsupported",
+        }
+    }
+
+    pub fn summary(self) -> &'static str {
+        match self {
+            Self::Armed => {
+                "Recovery check/ack listener is reachable on loopback; phone reachability still requires an HTTPS proxy or tunnel."
+            }
+            Self::Unreachable => {
+                "Recovery check/ack port is configured, but the loopback listener is unreachable."
+            }
+            Self::Unsupported => {
+                "Recovery check/ack listener is disabled (recovery_port is unset)."
+            }
+        }
+    }
+}
+
+/// Probe whether the opt-in loopback-only recovery check/ack listener is armed.
+/// Never reports `Armed` when `recovery_port` is unset (`None` or `0`) or unreachable.
+pub fn recovery_reachability(recovery_port: Option<u16>) -> RecoveryReachability {
+    recovery_reachability_with_timeout(recovery_port, Duration::from_millis(300))
+}
+
+pub fn recovery_reachability_with_timeout(
+    recovery_port: Option<u16>,
+    timeout: Duration,
+) -> RecoveryReachability {
+    let Some(port) = recovery_port.filter(|&port| port != 0) else {
+        return RecoveryReachability::Unsupported;
+    };
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    if TcpStream::connect_timeout(&addr, timeout).is_ok() {
+        RecoveryReachability::Armed
+    } else {
+        RecoveryReachability::Unreachable
+    }
+}
+
+/// Parse an explicit `recovery_port = <port>` from `colliesocket/config.toml` text.
+pub fn parse_configured_recovery_port(config_toml: &str) -> Option<u16> {
+    for line in config_toml.lines() {
+        let stripped = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = stripped.split_once('=') else {
+            continue;
+        };
+        if key.trim() == "recovery_port" {
+            return value.trim().parse::<u16>().ok().filter(|&p| p != 0);
+        }
+    }
+    None
+}
+
+/// Inspect `dirs.colliesocket_config()` and return the loopback reachability status
+/// for its configured `recovery_port` (`Unsupported` if missing or unset).
+pub fn recovery_reachability_for_dirs(dirs: &Dirs) -> RecoveryReachability {
+    let Ok(text) = fs::read_to_string(dirs.colliesocket_config()) else {
+        return RecoveryReachability::Unsupported;
+    };
+    recovery_reachability(parse_configured_recovery_port(&text))
 }
 
 fn unix_now() -> i64 {
@@ -1695,5 +1772,75 @@ exit 1"#,
         let args_text = fs::read_to_string(&captured_args).unwrap();
         assert!(args_text.contains("recovery cancel --command-id"));
         assert!(args_text.contains(INSTALL_ID));
+    }
+
+    #[test]
+    fn reachability_helper_distinguishes_unsupported_unreachable_and_armed() {
+        assert_eq!(
+            recovery_reachability(None),
+            RecoveryReachability::Unsupported
+        );
+        assert_eq!(
+            recovery_reachability(Some(0)),
+            RecoveryReachability::Unsupported
+        );
+        assert_eq!(RecoveryReachability::Unsupported.as_str(), "unsupported");
+        assert_eq!(RecoveryReachability::Unreachable.as_str(), "unreachable");
+        assert_eq!(RecoveryReachability::Armed.as_str(), "armed");
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert_eq!(
+            recovery_reachability(Some(port)),
+            RecoveryReachability::Armed
+        );
+        drop(listener);
+        assert_eq!(
+            recovery_reachability(Some(port)),
+            RecoveryReachability::Unreachable
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(tmp.path());
+        assert_eq!(
+            recovery_reachability_for_dirs(&dirs),
+            RecoveryReachability::Unsupported
+        );
+        fs::create_dir_all(dirs.colliesocket_dir()).unwrap();
+        fs::write(
+            dirs.colliesocket_config(),
+            crate::supervisor::default_colliesocket_config(
+                &dirs,
+                &crate::paths::Settings::default(),
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            recovery_reachability_for_dirs(&dirs),
+            RecoveryReachability::Unsupported
+        );
+
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let live_port = listener.local_addr().unwrap().port();
+        fs::write(
+            dirs.colliesocket_config(),
+            crate::supervisor::default_colliesocket_config(
+                &dirs,
+                &crate::paths::Settings {
+                    recovery_port: Some(live_port),
+                    ..crate::paths::Settings::default()
+                },
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            recovery_reachability_for_dirs(&dirs),
+            RecoveryReachability::Armed
+        );
+        drop(listener);
+        assert_eq!(
+            recovery_reachability_for_dirs(&dirs),
+            RecoveryReachability::Unreachable
+        );
     }
 }

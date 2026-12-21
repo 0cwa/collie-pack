@@ -77,10 +77,15 @@ impl From<std::io::Error> for Error {
 
 /// CollieSocket's configuration, written once. Edit it to change ports or allowed endpoints; it is not overwritten.
 pub fn default_colliesocket_config(dirs: &Dirs, s: &Settings) -> String {
+    let recovery = s
+        .recovery_port
+        .filter(|&port| port != 0)
+        .map(|port| format!("recovery_port = {port}\n"))
+        .unwrap_or_default();
     format!(
         "# Written by Collie Pack on first start, then left alone.\n\
          db = {db:?}\nallowed_endpoints = [\"*\"]\nallowed_uuids = [\"*\"]\n\
-         webserver = false\nport = {port}\npush_only = false\nready_port = {ready}\nlegacy_wake_until = 0\n\
+         webserver = false\nport = {port}\npush_only = false\nready_port = {ready}\n{recovery}legacy_wake_until = 0\n\
          {vapid}",
         db = dirs
             .colliesocket_dir()
@@ -90,6 +95,7 @@ pub fn default_colliesocket_config(dirs: &Dirs, s: &Settings) -> String {
         vapid = vapid_line(dirs),
         port = s.colliesocket_port,
         ready = s.ready_port,
+        recovery = recovery,
     )
 }
 
@@ -2763,6 +2769,30 @@ mod tests {
         let text = default_colliesocket_config(&dirs, &Settings::default());
         assert!(text.contains("vapid_key_file = \"/d/colliesocket/vapid.key\"\n"));
         assert!(text.contains("legacy_wake_until = 0\n"));
+    }
+
+    #[test]
+    fn default_colliesocket_config_leaves_recovery_port_unset_and_webserver_false() {
+        let dirs = Dirs::new("/d", "/r");
+        let text = default_colliesocket_config(&dirs, &Settings::default());
+        assert!(text.contains("webserver = false\n"));
+        assert!(!text.contains("recovery_port"));
+        let env = relay_env(None, None);
+        assert!(env.contains(&("MOLLY_WEBSERVER".into(), "false".into())));
+    }
+
+    #[test]
+    fn opt_in_recovery_port_writes_recovery_port_while_keeping_webserver_false() {
+        let dirs = Dirs::new("/d", "/r");
+        let settings = Settings {
+            recovery_port: Some(18022),
+            ..Settings::default()
+        };
+        let text = default_colliesocket_config(&dirs, &settings);
+        assert!(text.contains("webserver = false\n"));
+        assert!(text.contains("recovery_port = 18022\n"));
+        let env = relay_env(None, None);
+        assert!(env.contains(&("MOLLY_WEBSERVER".into(), "false".into())));
     }
 
     #[test]

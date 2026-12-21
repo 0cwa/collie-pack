@@ -2,14 +2,14 @@ name: collie-pack
 
 services:
   colliesocket:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:de7521cbf2fe
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:23e937562082
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     build:
       context: .
       dockerfile: Containerfile.colliesocket
       args:
         COLLIESOCKET_REPO: ${COLLIESOCKET_REPO:-https://github.com/0cwa/colliesocket.git}
-        COLLIESOCKET_COMMIT: de7521cbf2fe1df59b9cbbffe02eab40f84ca768
+        COLLIESOCKET_COMMIT: 23e937562082b34482f82d87e4884a6414e9faf8
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       PUSH_ORIGIN: ${PUSH_ORIGIN:-https://push.example.org}

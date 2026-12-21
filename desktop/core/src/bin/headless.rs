@@ -1132,17 +1132,19 @@ fn recovery_command_with_input(
                 i += 1;
             }
             let origin = recovery::configured_recovery_origin(dirs, explicit_origin.as_deref());
-            let reachability = recovery::query_grant_status_with(
+            let target = recovery::query_target_status(
                 dirs,
                 bins,
                 account.ok_or("--account-id required")?,
                 receiver.ok_or("--receiver-id required")?,
             )?;
+            let reachability = target.reachability;
             if as_json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&json!({
                         "reachability": reachability,
+                        "pending": target.pending,
                         "origin": origin,
                         "summary": reachability.summary(),
                     }))
@@ -1154,6 +1156,11 @@ fn recovery_command_with_input(
                     reachability.as_str(),
                     reachability.summary()
                 );
+                for pending in target.pending {
+                    if let Some(id) = pending["command_id"].as_str() {
+                        println!("Pending command {id}");
+                    }
+                }
             }
             Ok(())
         }

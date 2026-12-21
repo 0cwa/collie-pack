@@ -781,6 +781,22 @@ fn verify_recovery_receipt_bytes(
     dirs: &Dirs,
     receipt_bytes: &[u8],
 ) -> Result<RecoveryOptInReceipt, String> {
+    let receipt = parse_device_receipt(receipt_bytes)?;
+    let local_key = key_info(dirs)?.ok_or_else(|| {
+        "Create a local owner recovery key on this computer before enrolling a recovery receipt."
+            .to_string()
+    })?;
+    if receipt.controller_public_key != local_key.public_key {
+        return Err(
+            "Recovery opt-in receipt controller public key does not match this computer's owner recovery key."
+                .into(),
+        );
+    }
+
+    Ok(receipt)
+}
+
+fn parse_device_receipt(receipt_bytes: &[u8]) -> Result<RecoveryOptInReceipt, String> {
     if receipt_bytes.len() > 3072 {
         return Err("Recovery opt-in receipt is too large.".into());
     }
@@ -845,17 +861,6 @@ fn verify_recovery_receipt_bytes(
     verify_bytes(&dev_pk, &transcript, &dev_sig)
         .map_err(|_| "Recovery opt-in receipt has an invalid device signature.".to_string())?;
 
-    let local_key = key_info(dirs)?.ok_or_else(|| {
-        "Create a local owner recovery key on this computer before enrolling a recovery receipt."
-            .to_string()
-    })?;
-    if receipt.controller_public_key != local_key.public_key {
-        return Err(
-            "Recovery opt-in receipt controller public key does not match this computer's owner recovery key."
-                .into(),
-        );
-    }
-
     Ok(receipt)
 }
 
@@ -915,9 +920,8 @@ fn write_verified_recovery_receipt(
         .map_err(|e| format!("Cannot create recovery grants directory: {e}"))?;
 
     let dest = recovery_grant_path(dirs, &receipt.account_id, &receipt.receiver_id);
-    let mut serialized = serde_json::to_string_pretty(receipt)
+    let serialized = serde_json::to_string(receipt)
         .map_err(|e| format!("Cannot serialize verified recovery receipt: {e}"))?;
-    serialized.push('\n');
 
     let tmp_name = format!(
         "{}_{}.json.tmp-{}-{}",
@@ -1023,6 +1027,22 @@ fn read_verified_grant(
     account_id: &str,
     receiver_id: &str,
 ) -> Result<Option<RecoveryOptInReceipt>, String> {
+    let grant = read_device_grant(dirs, account_id, receiver_id)?;
+    let owner = key_info(dirs)?;
+    Ok(grant.filter(|r| {
+        owner
+            .as_ref()
+            .is_some_and(|key| key.public_key == r.controller_public_key)
+    }))
+}
+
+// A rotated controller can still inspect and cancel old requests. Signing
+// always takes the stricter read_verified_grant path above.
+fn read_device_grant(
+    dirs: &Dirs,
+    account_id: &str,
+    receiver_id: &str,
+) -> Result<Option<RecoveryOptInReceipt>, String> {
     if parse_uuidv4(account_id).is_err() || parse_uuidv4(receiver_id).is_err() {
         return Ok(None);
     }
@@ -1034,16 +1054,7 @@ fn read_verified_grant(
     }
     let bytes =
         read_private_bounded_file(&path, "Recovery grant not found.", "Recovery opt-in grant")?;
-    let receipt = match verify_recovery_receipt_bytes(dirs, &bytes) {
-        Ok(receipt) => receipt,
-        Err(msg)
-            if msg.contains("does not match this computer's owner recovery key")
-                || msg.contains("Create a local owner recovery key") =>
-        {
-            return Ok(None);
-        }
-        Err(e) => return Err(e),
-    };
+    let receipt = parse_device_receipt(&bytes)?;
     if receipt.account_id != account_id || receipt.receiver_id != receiver_id {
         return Err("Recovery opt-in grant identity does not match filename.".into());
     }
@@ -1069,7 +1080,7 @@ pub fn has_consented_unlinked_erase_grant(
     Ok(read_consented_unlinked_erase_grant(dirs, account_id, receiver_id)?.is_some())
 }
 
-fn list_verified_grants(dirs: &Dirs) -> Result<Vec<RecoveryOptInReceipt>, String> {
+fn list_grants(dirs: &Dirs, for_display: bool) -> Result<Vec<RecoveryOptInReceipt>, String> {
     let grants_dir = dirs.recovery_grants_dir();
     let entries = match fs::read_dir(&grants_dir) {
         Ok(entries) => entries,
@@ -1094,7 +1105,13 @@ fn list_verified_grants(dirs: &Dirs) -> Result<Vec<RecoveryOptInReceipt>, String
         let Some((acct, recv)) = stem.split_once('_') else {
             continue;
         };
-        if let Some(grant) = read_verified_grant(dirs, acct, recv)? {
+        let entry = if for_display {
+            // A damaged file must not hide cancellation on other installations.
+            read_device_grant(dirs, acct, recv).unwrap_or_default()
+        } else {
+            read_verified_grant(dirs, acct, recv)?
+        };
+        if let Some(grant) = entry {
             out.push(grant);
         }
     }
@@ -1143,7 +1160,7 @@ pub fn validate_target_for_dirs(
             if active_err.contains("ambiguous") {
                 return Err(active_err);
             }
-            let grants: Vec<_> = list_verified_grants(dirs)?
+            let grants: Vec<_> = list_grants(dirs, false)?
                 .into_iter()
                 .filter(|g| g.erase_allowed && g.erase_after_unlink_consented)
                 .collect();
@@ -1711,10 +1728,19 @@ pub fn query_grant_status_with(
     account_id: &str,
     receiver_id: &str,
 ) -> Result<RecoveryReachability, String> {
-    let Some(receipt) = read_verified_grant(dirs, account_id, receiver_id)? else {
-        return Ok(RecoveryReachability::Unsupported);
+    Ok(query_target_status(dirs, bins, account_id, receiver_id)?.reachability)
+}
+
+pub fn query_target_status(
+    dirs: &Dirs,
+    bins: &Bins,
+    account_id: &str,
+    receiver_id: &str,
+) -> Result<TargetStatus, String> {
+    let Some(receipt) = read_device_grant(dirs, account_id, receiver_id)? else {
+        return Ok(TargetStatus::unavailable());
     };
-    Ok(target_status(dirs, bins, &receipt)?.reachability)
+    target_status(dirs, bins, &receipt)
 }
 
 #[derive(Serialize)]
@@ -1732,7 +1758,7 @@ pub struct RecoveryTargetView {
 
 /// List verified recovery installations independently of messaging enrollment.
 pub fn recovery_targets(dirs: &Dirs, bins: &Bins) -> Result<Vec<RecoveryTargetView>, String> {
-    list_verified_grants(dirs)?
+    list_grants(dirs, true)?
         .into_iter()
         .map(|r| {
             let status = target_status(dirs, bins, &r)?;
@@ -1751,11 +1777,11 @@ pub fn recovery_targets(dirs: &Dirs, bins: &Bins) -> Result<Vec<RecoveryTargetVi
 }
 
 #[derive(Serialize)]
-struct TargetStatus {
-    reachability: RecoveryReachability,
+pub struct TargetStatus {
+    pub reachability: RecoveryReachability,
     messaging_active: bool,
     unlinked: bool,
-    pending: Vec<Value>,
+    pub pending: Vec<Value>,
 }
 impl TargetStatus {
     fn unavailable() -> Self {
@@ -1803,6 +1829,13 @@ fn target_status(
     if !matches_grant(receipt, &value) {
         return Ok(TargetStatus::unavailable());
     }
+    let pending = value["pending"].as_array().cloned().unwrap_or_default();
+    if !key_info(dirs)?.is_some_and(|key| key.public_key == receipt.controller_public_key) {
+        return Ok(TargetStatus {
+            pending,
+            ..TargetStatus::unavailable()
+        });
+    }
     let unlinked = value["link_state"] == "unlinked";
     let mut reachability = observed_status(receipt, &value);
     if reachability == RecoveryReachability::Armed && value["listener_available"] != true {
@@ -1812,7 +1845,7 @@ fn target_status(
         reachability,
         unlinked,
         messaging_active: !unlinked && value["messaging_active"] == true,
-        pending: value["pending"].as_array().cloned().unwrap_or_default(),
+        pending,
     })
 }
 
@@ -2064,6 +2097,37 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn receipt_display_survives_key_rotation_and_a_damaged_sibling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(tmp.path());
+        keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
+        let mut bytes = make_signed_opt_in_receipt(
+            &dirs,
+            ACCOUNT_A,
+            RECEIVER_1,
+            "collieim-android",
+            INSTALL_ID,
+            1,
+            true,
+            true,
+            None,
+        );
+        bytes.resize(3072, b' ');
+        save_verified_recovery_receipt(&dirs, &bytes).unwrap();
+        assert!(read_verified_grant(&dirs, ACCOUNT_A, RECEIVER_1)
+            .unwrap()
+            .is_some());
+        keygen(&dirs, TEST_PASSPHRASE, true).unwrap();
+        assert!(read_verified_grant(&dirs, ACCOUNT_A, RECEIVER_1)
+            .unwrap()
+            .is_none());
+        fs::write(recovery_grant_path(&dirs, ACCOUNT_A, RECEIVER_2), b"{").unwrap();
+        let visible = list_grants(&dirs, true).unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].receiver_id, RECEIVER_1);
     }
 
     #[test]

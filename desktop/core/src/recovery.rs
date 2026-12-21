@@ -230,6 +230,14 @@ pub struct RecoveryDeliveryResult {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryReceiptEnrollResult {
+    pub receipt: RecoveryOptInReceipt,
+    pub relay_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryCancelResult {
     pub command_id: String,
     pub cancelled_on_relay: bool,
@@ -422,6 +430,16 @@ pub fn parse_configured_recovery_port(config_toml: &str) -> Option<u16> {
         }
     }
     None
+}
+
+/// Resolve the explicit HTTPS recovery origin, falling back to the saved
+/// Pack public route URL when `explicit_origin` is absent or blank.
+pub fn configured_recovery_origin(dirs: &Dirs, explicit_origin: Option<&str>) -> Option<String> {
+    explicit_origin
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| dirs.remote().load().map(|c| c.route.public_url()))
 }
 
 /// Inspect `dirs.colliesocket_config()` and return the reachability status
@@ -878,19 +896,11 @@ fn verify_recovery_receipt_bytes(
     Ok(receipt)
 }
 
-/// Verify and persist a device-signed `remote-control/v1` opt-in receipt under
-/// `dirs.recovery_grants_dir()` (`0600` inside `0700`).
-pub fn save_verified_recovery_receipt(
+fn validate_receipt_for_save(
     dirs: &Dirs,
     receipt_bytes: &[u8],
 ) -> Result<RecoveryOptInReceipt, String> {
     let receipt = verify_recovery_receipt_bytes(dirs, receipt_bytes)?;
-    crate::private::directory(&dirs.recovery_dir())
-        .map_err(|e| format!("Cannot create recovery directory: {e}"))?;
-    let grants_dir = dirs.recovery_grants_dir();
-    crate::private::directory(&grants_dir)
-        .map_err(|e| format!("Cannot create recovery grants directory: {e}"))?;
-
     let dest = recovery_grant_path(dirs, &receipt.account_id, &receipt.receiver_id);
     if fs::symlink_metadata(&dest).is_ok() {
         let existing_bytes =
@@ -917,7 +927,23 @@ pub fn save_verified_recovery_receipt(
             }
         }
     }
+    Ok(receipt)
+}
 
+/// Verify and persist a device-signed `remote-control/v1` opt-in receipt under
+/// `dirs.recovery_grants_dir()` (`0600` inside `0700`).
+pub fn save_verified_recovery_receipt(
+    dirs: &Dirs,
+    receipt_bytes: &[u8],
+) -> Result<RecoveryOptInReceipt, String> {
+    let receipt = validate_receipt_for_save(dirs, receipt_bytes)?;
+    crate::private::directory(&dirs.recovery_dir())
+        .map_err(|e| format!("Cannot create recovery directory: {e}"))?;
+    let grants_dir = dirs.recovery_grants_dir();
+    crate::private::directory(&grants_dir)
+        .map_err(|e| format!("Cannot create recovery grants directory: {e}"))?;
+
+    let dest = recovery_grant_path(dirs, &receipt.account_id, &receipt.receiver_id);
     let mut serialized = serde_json::to_string_pretty(&receipt)
         .map_err(|e| format!("Cannot serialize verified recovery receipt: {e}"))?;
     serialized.push('\n');
@@ -945,6 +971,59 @@ pub fn save_verified_recovery_receipt(
     }
     res.map_err(|e| format!("Cannot save verified recovery receipt: {e}"))?;
     Ok(receipt)
+}
+
+/// Verify a device-signed `remote-control/v1` opt-in receipt, forward it to
+/// `colliesocket recovery confirm-grant --stdin` when relay config is present,
+/// and persist the verified local grant via [`save_verified_recovery_receipt`].
+pub fn enroll_recovery_receipt(
+    dirs: &Dirs,
+    receipt_bytes: &[u8],
+) -> Result<RecoveryReceiptEnrollResult, String> {
+    let bins = Bins::locate();
+    enroll_recovery_receipt_with(dirs, &bins, receipt_bytes)
+}
+
+/// Same as [`enroll_recovery_receipt`], using explicit sidecar binary paths.
+pub fn enroll_recovery_receipt_with(
+    dirs: &Dirs,
+    bins: &Bins,
+    receipt_bytes: &[u8],
+) -> Result<RecoveryReceiptEnrollResult, String> {
+    let _ = validate_receipt_for_save(dirs, receipt_bytes)?;
+
+    let (relay_confirmed, grant_revision) = if dirs.colliesocket_config().is_file() {
+        let relay_env = crate::supervisor::relay_env_for_dirs(dirs);
+        let (status, out, err) = enrollment::run_with_input(
+            crate::process::command(&bins.colliesocket)
+                .arg("-c")
+                .arg(dirs.colliesocket_config())
+                .args(["recovery", "confirm-grant", "--stdin"])
+                .envs(relay_env),
+            STATUS_TIMEOUT,
+            Some(receipt_bytes),
+        )?;
+        if !status.success() {
+            let code = parse_colliesocket_error(&out, &err);
+            return Err(format_relay_error(code.as_deref(), &out, &err));
+        }
+        let value: Value = serde_json::from_str(out.trim()).map_err(|_| {
+            "CollieSocket returned an invalid recovery grant confirmation receipt.".to_string()
+        })?;
+        if value["status"].as_str() != Some("confirmed") {
+            return Err("CollieSocket did not confirm the recovery grant.".into());
+        }
+        (true, value["grant_revision"].as_u64())
+    } else {
+        (false, None)
+    };
+
+    let receipt = save_verified_recovery_receipt(dirs, receipt_bytes)?;
+    Ok(RecoveryReceiptEnrollResult {
+        receipt,
+        relay_confirmed,
+        grant_revision,
+    })
 }
 
 /// Remove a locally cached verified recovery grant for `(account_id, receiver_id)`.
@@ -1658,6 +1737,25 @@ fn format_relay_error(code: Option<&str>, out: &str, err: &str) -> String {
         }
         Some("recovery_not_confirmed") => {
             "Target device does not have a confirmed recovery grant.".into()
+        }
+        Some("grant_revoked_replay_rejected") => {
+            "Recovery grant was revoked for this enrollment generation; re-enroll on the device with a higher generation."
+                .into()
+        }
+        Some("cannot_relink_unlinked_grant") => {
+            "An unlinked erase-only recovery grant cannot be re-linked without a new enrollment generation."
+                .into()
+        }
+        Some("generation_rollback") => {
+            "Recovery opt-in receipt enrollment generation cannot roll back.".into()
+        }
+        Some("stale_receipt_cannot_rebind_replacement") => {
+            "Stale recovery receipt cannot rebind a replaced receiver without a newer enrollment generation."
+                .into()
+        }
+        Some("grant_change_requires_new_generation") => {
+            "Changing recovery grant identity, key, consent, or reachability requires a higher enrollment generation."
+                .into()
         }
         Some("invalid_target") => "CollieSocket rejected the account or receiver ID.".into(),
         Some("invalid_command_id") => "CollieSocket rejected the command ID.".into(),
@@ -2783,5 +2881,99 @@ exit 1"#,
         assert!(revoke_local_recovery_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
         assert!(!has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
         assert!(validate_target_for_dirs(&dirs, &[], true, None, None).is_err());
+    }
+
+    #[test]
+    fn enroll_recovery_receipt_forwards_to_relay_only_when_config_exists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(tmp.path());
+        keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
+
+        let receipt_bytes = make_signed_opt_in_receipt(
+            &dirs,
+            ACCOUNT_A,
+            RECEIVER_1,
+            "collieim-android",
+            INSTALL_ID,
+            1,
+            true,
+            true,
+            Some("Pixel 9"),
+        );
+
+        let missing_bins = Bins {
+            colliesocket: tmp.path().join("missing-colliesocket"),
+            ..Bins::runtime_tools()
+        };
+
+        // Without colliesocket config, receipt is verified & saved locally without invoking colliesocket.
+        let local_only =
+            enroll_recovery_receipt_with(&dirs, &missing_bins, &receipt_bytes).unwrap();
+        assert!(!local_only.relay_confirmed);
+        assert_eq!(local_only.grant_revision, None);
+        assert!(has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
+
+        // With colliesocket config present, relay rejection must prevent writing a new local grant.
+        assert!(revoke_local_recovery_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
+        fs::create_dir_all(dirs.colliesocket_dir()).unwrap();
+        fs::write(
+            dirs.colliesocket_config(),
+            crate::supervisor::default_colliesocket_config(
+                &dirs,
+                &crate::paths::Settings::default(),
+            ),
+        )
+        .unwrap();
+
+        let rejecting = tmp.path().join("colliesocket-reject");
+        crate::test_script(
+            &rejecting,
+            r#"if [ "$3" = recovery ] && [ "$4" = confirm-grant ] && [ "$5" = --stdin ]; then
+  cat >/dev/null
+  printf '{"error":"receiver_not_active_v4"}' >&2
+  exit 1
+fi
+exit 1"#,
+        );
+        let err = enroll_recovery_receipt_with(
+            &dirs,
+            &Bins {
+                colliesocket: rejecting,
+                ..Bins::runtime_tools()
+            },
+            &receipt_bytes,
+        )
+        .unwrap_err();
+        assert!(err.contains("active encrypted_v4"), "{err}");
+        assert!(!has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
+
+        // Accepting relay forwards exact stdin bytes and persists local grant.
+        let captured = tmp.path().join("forwarded-receipt.json");
+        let accepting = tmp.path().join("colliesocket-accept");
+        crate::test_script(
+            &accepting,
+            &format!(
+                r#"if [ "$3" = recovery ] && [ "$4" = confirm-grant ] && [ "$5" = --stdin ]; then
+  cat > "{out}"
+  printf '{{"protocol":"remote-control/v1","account_id":"{ACCOUNT_A}","receiver_id":"{RECEIVER_1}","grant_revision":4,"status":"confirmed"}}'
+  exit 0
+fi
+exit 1"#,
+                out = captured.display(),
+            ),
+        );
+        let confirmed = enroll_recovery_receipt_with(
+            &dirs,
+            &Bins {
+                colliesocket: accepting,
+                ..Bins::runtime_tools()
+            },
+            &receipt_bytes,
+        )
+        .unwrap();
+        assert!(confirmed.relay_confirmed);
+        assert_eq!(confirmed.grant_revision, Some(4));
+        assert_eq!(fs::read(&captured).unwrap(), receipt_bytes);
+        assert!(has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());
     }
 }

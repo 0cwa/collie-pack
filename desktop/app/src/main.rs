@@ -618,6 +618,34 @@ async fn recovery_cancel(
 }
 
 #[tauri::command]
+async fn recovery_enroll_receipt(
+    app: tauri::State<'_, App>,
+    receipt_json: String,
+) -> Result<pack_core::recovery::RecoveryReceiptEnrollResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::enroll_recovery_receipt(&dirs, receipt_json.as_bytes())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_reachability(
+    app: tauri::State<'_, App>,
+    recovery_origin: Option<String>,
+) -> Result<pack_core::recovery::RecoveryReachability, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let origin =
+            pack_core::recovery::configured_recovery_origin(&dirs, recovery_origin.as_deref());
+        pack_core::recovery::recovery_reachability_for_dirs(&dirs, origin.as_deref())
+    })
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
     route_request(&app, Request::SetLocalProvider { enabled })
 }
@@ -980,6 +1008,8 @@ fn window() {
             phone_login,
             recovery_key_info,
             recovery_keygen,
+            recovery_enroll_receipt,
+            recovery_reachability,
             recovery_lock,
             recovery_erase,
             recovery_status,

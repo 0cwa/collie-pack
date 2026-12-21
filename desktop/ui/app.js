@@ -559,7 +559,15 @@ function showDevices(st) {
     const receivers = document.createElement('ul');
     receivers.className = 'device-list';
     groups.set(id, receivers);
-    card.append(header, bridge, receivers);
+    card.append(header, bridge);
+    if (bridges.get(id) && devices.some(d => d.account_id === id && d.mode === 'molly_primary') &&
+        !devices.some(d => d.account_id === id && d.active && modeText(d) === encryptedPush)) {
+      const tip = document.createElement('p');
+      tip.className = 'collie-invite';
+      tip.textContent = 'Try Collie IM alongside Molly. Choose Add linked device to get encrypted notifications on another Android phone or tablet.';
+      card.append(tip);
+    }
+    card.append(receivers);
     list.append(card);
   }
   const titleCounts = new Map();
@@ -1646,8 +1654,9 @@ function updatePairingControls() {
   const linked = !!selectedAccount;
   const eligible = linked ? !!eligibleAccounts(hosting).get(selectedAccount) : !hosting?.molly_origin;
   const label = accountLabels(hosting?.devices || []).get(selectedAccount);
+  $('collie-link-help').hidden = !linked || !eligible;
   $('pair-intro').textContent = linked
-    ? eligible ? `Use a phone or tablet already linked to ${label}. Scan with that device to receive notifications through the existing bridge.`
+    ? eligible ? `Keep your primary app. After linking Collie IM to ${label}, scan this computer’s QR in Collie to enable encrypted notifications.`
       : 'This account has no verified active bridge. Return to Accounts & devices and check the account.'
     : 'Scan with your primary phone. This gives the CollieSocket relay on this computer linked-device access to your Signal account. Only pair a computer you trust.';
   const sameTarget = pairingAccount === selectedAccount;

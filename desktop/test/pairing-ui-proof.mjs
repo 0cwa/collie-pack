@@ -1074,7 +1074,6 @@ try {
       if (command === 'set_molly') {
         if (args.parameters) window.mollyStatus.devices = [
           {account_id:'${accountId}',device_id:2,active:true,mode:'molly_primary',endpoint_origin:args.origin},
-          {account_id:'${accountId}',device_id:2,active:true,mode:'encrypted_v4',is_primary:false,label:'Collie tablet',endpoint_origin:args.origin}
         ];
         window.mollyStatus.molly_origin = args.origin;
         return {status:window.mollyStatus, provider_accepted:true};
@@ -1095,6 +1094,17 @@ try {
   await waitFor(() => evaluate("!!document.querySelector('#devices-list .add-linked') && $('devices-list').textContent.includes('Molly primary')"), 'Molly bridge unavailable for linked pairing');
   await evaluate("$('molly-panel').open = false");
   await waitFor(() => evaluate("!$('molly-panel').open"), 'Molly settings did not collapse');
+  assert.match(await evaluate("$('devices-list').innerText"), /Try Collie IM alongside Molly/);
+  await screenshot('molly-invite');
+  await click('#devices-list .add-linked');
+  await waitFor(() => evaluate("!$('pair-page').hidden && !$('collie-link-help').hidden"), 'linked-device instructions missing');
+  await click('#collie-link-help summary');
+  assert.match(await evaluate("$('collie-link-help').innerText"), /Copy linking code.*Link without scanning/);
+  await screenshot('molly-link');
+  await click('#pair-page a');
+  await waitFor(() => evaluate("!$('account-home').hidden"), 'account list did not return');
+  await evaluate(`window.mollyStatus.devices.push({account_id:'${accountId}',device_id:2,active:true,mode:'encrypted_v4',is_primary:false,label:'Collie tablet',endpoint_origin:window.mollyStatus.molly_origin}); showHosting(window.mollyStatus)`);
+  assert.equal(await evaluate("document.querySelector('.collie-invite') === null"), true);
   await screenshot('molly-connected');
   await evaluate("$('molly-panel').open = true");
   await click('#molly-toggle');

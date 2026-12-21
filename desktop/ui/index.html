@@ -266,7 +266,12 @@
     <details id="molly-panel" class="pairing" data-capability="desktop">
       <summary>Use Molly as your primary phone</summary>
       <p id="molly-state" role="status"></p>
-      <p>Link Collie to the same Signal account first. Use a separate push address for each device on the same server.</p>
+      <p>Keep Molly as your primary app. You can also link Collie IM for encrypted notifications.</p>
+      <details>
+        <summary>Trying Collie on this phone?</summary>
+        <p>Try this before connecting Molly to Pack. In Collie IM, choose <strong>Link to existing device</strong> and <strong>Copy linking code</strong>. In Molly, open <strong>Settings → Linked devices → Link new device</strong>. If you see <strong>Link without scanning</strong>, paste the code there and confirm. Return to Collie to finish.</p>
+        <p>If Molly only opens the camera, use Collie on another Android device. Keep your linking code private.</p>
+      </details>
       <p class="note">Collie encrypts wake-ups and updates its push address automatically. Molly gets an unencrypted wake-up without message text. If the address changes, reconnect Molly here.</p>
       <p class="row"><button id="molly-qr-show" class="secondary" type="button">Show Molly QR</button>
         <button id="molly-toggle" class="secondary" type="button" hidden></button></p>
@@ -290,6 +295,12 @@
     <div id="pair-page" hidden>
       <a href="#enroll">← Accounts &amp; devices</a>
       <p id="pair-intro" class="lede"></p>
+      <details id="collie-link-help" hidden>
+        <summary>How do I link Collie IM?</summary>
+        <p>On another Android device, open Collie IM and choose <strong>Link to existing device</strong>. On your primary phone, open <strong>Settings → Linked devices → Link new device</strong> in Molly or Signal and scan Collie’s QR code.</p>
+        <p>On the same phone, use <strong>Copy linking code</strong> in Collie if Molly offers <strong>Link without scanning</strong>. Paste only into Molly. If you see only a camera, use a second device.</p>
+        <p>Once linked, use Collie’s UnifiedPush settings to scan the notification QR below. Give each device its own push address on the same server.</p>
+      </details>
     </div>
     <div id="pairing-workspace">
       <section class="pairing" aria-label="Pair devices">

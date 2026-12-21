@@ -232,6 +232,8 @@ h3 small { margin-top: .25rem; }
 #paired-help { background: var(--soft); }
 #account-home > .row { gap: 1rem; }
 .account-card { margin-block: .85rem; }
+.collie-invite { margin: .75rem 0; padding: .65rem .8rem; border-inline-start: .2rem solid var(--gold); background: var(--soft); }
+#collie-link-help summary, #molly-panel summary { color: var(--ink); font-weight: 600; }
 .account-header.row { justify-content: space-between; margin: 0; }
 .account-header h3 { margin: 0; }
 .device-list li { border-block-start: 1px solid var(--rule); padding: .8rem 0; }

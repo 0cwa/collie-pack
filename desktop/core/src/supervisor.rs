@@ -1870,7 +1870,7 @@ impl Supervisor {
                 let files = self.dirs.remote();
                 if route.uses_ssh() && !files.ssh_key().is_file() {
                     return Reply::err(
-                        "Pack’s SSH key for this tunnel is missing. Open Push Server & Public Access and try again.",
+                        "Pack’s SSH key for this tunnel is missing. Open Collie Whistle & public access and try again.",
                     );
                 }
                 // A failed earlier write must never revive consent when an old URL returns.

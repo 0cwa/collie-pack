@@ -28,49 +28,50 @@
 <div class="workspace">
 <nav aria-label="Collie Pack views">
   <a href="#hosting" aria-current="page">Overview</a>
-  <a href="#remote">Push Server &amp; Public Access</a>
-  <a href="#enroll">Accounts &amp; devices</a>
+  <a href="#enroll">CollieSocket <small>Accounts &amp; devices</small></a>
+  <a href="#remote">Collie Whistle <small>Public access</small></a>
   <a href="#kup" data-capability="desktop" data-kde>Desktop Push &amp; System</a>
 </nav>
 <main>
   <section id="hosting" aria-labelledby="hosting-title">
     <h2 id="hosting-title" tabindex="-1">Overview</h2>
-    <article id="setup-cta" class="service setup-cta" hidden>
-      <h3 id="setup-cta-title">Set up a phone</h3>
-      <p id="setup-cta-copy"></p>
-      <p class="row"><a id="start-phone-setup" class="button-link" href="#setup/pushes">Set up a phone</a></p>
-    </article>
-    <article id="paired-help" class="service" hidden>
-      <h3>Check notification delivery</h3>
-      <p>To check delivery, open <strong>Test my push</strong> in Collie IM.</p>
-      <p class="row"><a href="#enroll">Manage accounts</a> <a href="#setup/test">Delivery test help</a></p>
+    <article class="service socket-service" aria-labelledby="socket-title">
+      <h3 id="socket-title">CollieSocket <small id="colliesocket" role="status">Checking…</small></h3>
+      <p>Get notifications for Collie IM<span data-capability="desktop"> or Molly</span> when there’s activity on your Signal account.</p>
+      <div id="setup-cta" hidden>
+        <p class="row"><a class="button-link" href="#enroll/add">Add account</a> <a id="use-molly" data-capability="desktop" href="#enroll">Use Molly</a> <a id="start-phone-setup" href="#setup/pushes">Guided phone setup</a></p>
+        <p id="setup-cta-copy" class="note"></p>
+      </div>
+      <div id="paired-help" hidden>
+        <p class="row"><a class="button-link" href="#enroll">Manage accounts &amp; devices</a> <a href="#setup/test">Test notifications in Collie IM</a></p>
+      </div>
+      <p id="relay-mode" class="badge" hidden></p>
+      <p id="relay-endpoints-label" class="note endpoint-label" hidden>Active phone push servers:</p>
+      <ul id="relay-endpoints" class="endpoint-list" aria-labelledby="relay-endpoints-label" hidden></ul>
+      <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button></p>
+      <details>
+        <summary>How push privacy works</summary>
+        <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes.</p>
+      </details>
     </article>
     <ol class="route" aria-label="How notifications reach your phone">
       <li><strong>Signal</strong><span>Reports new activity</span></li>
       <li><strong>CollieSocket</strong><span>Asks the push server to notify your phone</span></li>
       <li><strong>Push server</strong><span>Sends a notification to your phone</span><span class="route-state" id="provider-route">Checking…</span></li>
-      <li><strong>Phone</strong><span>Collie IM fetches messages from Signal</span></li>
+      <li><strong>Phone</strong><span>Your app fetches messages from Signal</span></li>
     </ol>
     <p id="provider-warning" class="callout warning" role="status" hidden></p>
     <div class="services">
       <article class="service">
-        <h3>Phone notifications</h3>
+        <h3>Collie Whistle <small>Rust alternative to ntfy.sh</small></h3>
         <p id="phone-server-config" class="note">Push server configuration is not verified.</p>
-        <p>Push server · <span id="phone-whistle-status" role="status">Checking…</span></p>
-        <p>CollieSocket · <span id="colliesocket" role="status">Checking…</span></p>
-        <p id="relay-mode" class="badge" hidden></p>
-        <p id="relay-endpoints-label" class="note endpoint-label" hidden>Active phone push servers:</p>
-        <ul id="relay-endpoints" class="endpoint-list" aria-labelledby="relay-endpoints-label" hidden></ul>
-        <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#remote">Push server settings</a></p>
-        <details>
-          <summary>How push privacy works</summary>
-          <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes.</p>
-        </details>
+        <p>Phone push server · <span id="phone-whistle-status" role="status">Checking…</span></p>
+        <p class="row"><a href="#remote">Push server settings</a></p>
       </article>
       <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
-        <h3 id="barkup-title">Encrypted backups <small>Collie Barkup</small></h3>
+        <h3 id="barkup-title">Collie Barkup <span class="badge neutral">Experimental</span></h3>
         <p id="barkup-status" role="status">Checking…</p>
-        <p class="note" id="barkup-help">Allow your phone to back up over your private network or Tailscale. Use one account per backup folder.</p>
+        <p class="note" id="barkup-help">Save encrypted phone backups over your private network or Tailscale. Use one account per backup folder.</p>
         <div id="barkup-access" hidden>
           <label><input id="barkup-tunnel" type="checkbox" disabled aria-describedby="barkup-tunnel-help"> Allow backups away from home</label>
           <p class="note" id="barkup-tunnel-help"></p>
@@ -113,8 +114,8 @@
   </section>
 
   <section id="remote" aria-labelledby="remote-title" hidden>
-    <h2 id="remote-title" tabindex="-1">Push Server &amp; Public Access</h2>
-    <p class="lede">Host a push server here if you want ntfy on your phone to connect to this computer. You can also use a reachable HTTPS push server that CollieSocket allows.</p>
+    <h2 id="remote-title" tabindex="-1">Collie Whistle &amp; public access</h2>
+    <p class="lede">Collie Whistle is a Rust alternative to ntfy.sh. Host your own push server here or use an external server allowed by CollieSocket.</p>
     <div id="remote-workspace">
     <div id="remote-current" hidden>
       <dl class="facts">
@@ -209,7 +210,7 @@
       <fieldset class="choices setup-provider-choices">
         <legend>How should notifications reach your phone?</legend>
         <label id="setup-external-option"><input id="setup-provider-external" type="radio" name="setup-provider" value="external"> Use an existing UnifiedPush distributor (ntfy, Sunup, Cheogram, Collie Fetch) — no tunnel required</label>
-        <label id="setup-managed-option"><input id="setup-provider-managed" type="radio" name="setup-provider" value="managed"> Host your own push server with Collie Pack (requires a tunnel or HTTPS proxy)</label>
+        <label id="setup-managed-option"><input id="setup-provider-managed" type="radio" name="setup-provider" value="managed"> Host your own push server with Collie Whistle (requires a tunnel or HTTPS proxy)</label>
       </fieldset>
       <div id="setup-remote-slot" hidden></div>
       <p id="setup-policy-warning" class="callout warning" hidden>CollieSocket currently allows only Pack’s configured public server. To use an external distributor, change that policy in settings. <a href="#remote">Push server settings</a></p>

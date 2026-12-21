@@ -378,6 +378,11 @@ try {
   await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
   await waitFor(() => evaluate("!document.querySelector('#setup-cta').hidden"), 'verified unpaired status did not offer guided setup');
+  assert.equal(await evaluate("[...document.querySelectorAll('nav a')].slice(0,3).map(a => a.hash).join(',')"), '#hosting,#enroll,#remote');
+  assert.equal(await evaluate("document.querySelector('#hosting article a').hash"), '#enroll/add');
+  assert.match(await evaluate("document.querySelector('#barkup-title').textContent"), /Experimental/);
+  assert.equal(await evaluate("$('use-molly').hidden"), true);
+  await screenshot('first-run');
   await evaluate("document.querySelector('#start-phone-setup').click()");
   await waitFor(() => evaluate("location.hash === '#setup/pushes' && !document.querySelector('#setup-panel-pushes').hidden"), 'phone setup did not open on its push server step');
   assert.equal(await evaluate("document.activeElement.id"), 'setup-pushes-title', 'setup navigation should focus the active step heading');
@@ -407,13 +412,13 @@ try {
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only', active: false,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'stopped', responding: false } };
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Finish phone setup' && document.querySelector('#start-phone-setup').textContent === 'Recover phone setup'"), 'an unavailable saved route did not lead to recovery first');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Recover phone setup'"), 'an unavailable saved route did not lead to recovery first');
   remote = { ...remote, active: true, provider: { state: 'running', responding: true } };
   await evaluate('refreshHosting({force:true})');
   await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Continue phone setup' && document.querySelector('#start-phone-setup').hash === '#setup/ntfy'"), 'a ready saved route did not continue at the ntfy step');
   remote = null;
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Set up a phone'"), 'clearing the temporary fixture did not restore first-run setup');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Guided phone setup'"), 'clearing the temporary fixture did not restore first-run setup');
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
   const routeBeforeExternalSetup = JSON.stringify(remote);

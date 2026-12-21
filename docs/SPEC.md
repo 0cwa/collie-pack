@@ -106,7 +106,7 @@ locked-phone delivery gap.
 
 ## Encrypted backups
 
-**Current.** Barkup stores V2 archives exclusively. `backup/v1` identifies
+**Experimental.** Barkup stores V2 archives exclusively. `backup/v1` identifies
 the service protocol. Collie IM creates
 encrypted snapshots from phone history and available attachments. It reuses
 matching media already on the server and resumes interrupted uploads.

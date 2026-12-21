@@ -284,8 +284,8 @@ function renderSetup() {
   else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
   else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
   else if (!hosting?.devices_verified) recovery = 'Pack couldn’t check which devices are paired. Open Accounts & devices to review them.';
-  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
-  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
+  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Collie Whistle & public access before continuing.';
+  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Collie Whistle & public access before configuring ntfy.';
   else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
   else if (setupStep === 'ntfy' && !managedSelected && !canUseExternal) recovery = 'Choose an allowed push server in step 1 before configuring ntfy.';
   else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
@@ -696,7 +696,7 @@ function showHosting(st) {
   } else {
     say($('colliesocket'), ...sidecarText(st.colliesocket, { paused: !st.relay_enabled }));
     say($('whistle'), ...(local ? (st.whistle.responding ? ['Ready', 'ok'] : sidecarText(st.whistle)) : ['Off', '']));
-    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'No Pack push server configured. You can use an allowed external HTTPS provider.';
+    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'Host your own push server here if you want to use this computer for delivery.';
     say($('phone-server-config'), phoneConfig);
     const phoneStatus = !remote ? ['Off (optional)', '']
       : remote.active === false ? ['Saved configuration · unavailable', 'bad']
@@ -716,12 +716,11 @@ function showHosting(st) {
   if (offerSetup) {
     const configured = !!remote;
     const ready = configured && remote.active !== false && remote.provider?.responding === true;
-    $('setup-cta-title').textContent = configured ? 'Finish phone setup' : 'Set up a phone';
     $('setup-cta-copy').textContent = configured
       ? ready ? `Pack’s push server is ready at ${remote.public_url}. Continue by configuring ntfy.`
         : `Pack’s push server is saved at ${remote.public_url}, but is unavailable. Recover it before configuring ntfy.`
-      : 'Choose an allowed HTTPS push server, configure ntfy, pair Collie IM, and find Test my push in the same guided flow.';
-    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Set up a phone';
+      : 'Already using ntfy? You can keep your push server.';
+    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Guided phone setup';
     $('start-phone-setup').href = setupHash(configured && ready ? 'ntfy' : 'pushes');
   }
 
@@ -743,14 +742,14 @@ function showHosting(st) {
 
   const policyNote = remote?.endpoint_policy === 'allow_external'
     ? 'External push servers are currently allowed by CollieSocket’s configuration.'
-    : `Pack currently allows only its own public push server. Point ntfy at ${remote?.public_url} and pair again, or allow external push servers in Push Server & Public Access.`;
+    : `Pack currently allows only its own public push server. Point ntfy at ${remote?.public_url} and pair again, or allow external push servers in Collie Whistle & public access.`;
   let warning = '';
   if (remote && st.phone_provider === 'different_origin') {
     warning = `At least one paired device is set up to receive push from a server other than ${remote.public_url}. ${policyNote}`;
   } else if (remote && st.phone_provider === 'unverified' && st.enrolled) {
     warning = `Pack cannot verify whether your phone is set up to receive push from ${remote.public_url}.`;
   } else if (remote && st.phone_provider === 'public_unavailable') {
-    warning = `Your phone is set up for ${remote.public_url}, but Pack’s public push server is not ready yet. Check Push Server & Public Access.`;
+    warning = `Your phone is set up for ${remote.public_url}, but Pack’s public push server is not ready yet. Check Collie Whistle & public access.`;
   }
   $('provider-warning').textContent = warning;
   $('provider-warning').hidden = !warning;
@@ -1560,6 +1559,8 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+$('use-molly').addEventListener('click', () => { $('molly-panel').open = true; });
+
 function clearMolly() {
   $('molly-input').value = '';
   $('molly-qr').replaceChildren();
@@ -1653,7 +1654,7 @@ function updatePairingControls() {
     : hostingState === 'auth_rejected' ? 'Your session token was rejected. Sign in again to pair a phone.'
     : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
     : !hosting ? 'Start background services in Overview to pair a phone.'
-    : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
+    : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Collie Whistle & public access before pairing.'
     : hosting.molly_origin && !selectedAccount ? 'To add a new Collie account, turn off Molly notifications first in Accounts & devices. You can resume them after pairing.'
     : hosting.molly_origin ? 'Use ' + hosting.molly_origin + ' in your distributor.'
     : !canUseExternal ? 'Configure ntfy or Collie Fetch on your phone with Pack’s server below, then pair.'

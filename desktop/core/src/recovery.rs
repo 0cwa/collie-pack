@@ -1708,6 +1708,59 @@ pub fn recovery_status_with(
     })
 }
 
+/// Query read-only observed recovery grant status and reachability for one
+/// specific `(account_id, receiver_id)` directly from CollieSocket.
+/// Never derives `armed` from `receipt.reachability` or import time.
+pub fn query_grant_status(
+    dirs: &Dirs,
+    account_id: &str,
+    receiver_id: &str,
+) -> Result<RecoveryReachability, String> {
+    let bins = Bins::locate();
+    query_grant_status_with(dirs, &bins, account_id, receiver_id)
+}
+
+pub fn query_grant_status_with(
+    dirs: &Dirs,
+    bins: &Bins,
+    account_id: &str,
+    receiver_id: &str,
+) -> Result<RecoveryReachability, String> {
+    if parse_uuidv4(account_id).is_err() || parse_uuidv4(receiver_id).is_err() {
+        return Err("Account ID and receiver ID must be valid lowercase UUIDv4.".into());
+    }
+    let config_path = dirs.colliesocket_config();
+    if !config_path.is_file() {
+        return Ok(RecoveryReachability::Unsupported);
+    }
+    let output = std::process::Command::new(&bins.colliesocket)
+        .arg("-c")
+        .arg(&config_path)
+        .args([
+            "recovery",
+            "grant-status",
+            "--account-id",
+            account_id,
+            "--receiver-id",
+            receiver_id,
+        ])
+        .env_remove("RUST_LOG")
+        .output()
+        .map_err(|_| "Could not run CollieSocket to inspect recovery grant status.".to_string())?;
+    if !output.status.success() {
+        return Ok(RecoveryReachability::Unreachable);
+    }
+    let value: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|_| "CollieSocket returned an invalid recovery grant status.".to_string())?;
+    match value["reachability"].as_str() {
+        Some("armed") if value["enrolled"].as_bool() == Some(true) => {
+            Ok(RecoveryReachability::Armed)
+        }
+        Some("unreachable") => Ok(RecoveryReachability::Unreachable),
+        _ => Ok(RecoveryReachability::Unsupported),
+    }
+}
+
 pub fn recovery_cancel(dirs: &Dirs, command_id: &str) -> Result<RecoveryCancelResult, String> {
     let bins = Bins::locate();
     recovery_cancel_with(dirs, &bins, command_id)

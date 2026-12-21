@@ -7,7 +7,7 @@ set -euo pipefail
 OUT=${1:?output dir}; T=${2:?scratch dir}; export PATH=$HOME/.cargo/bin:/home/linuxbrew/.linuxbrew/bin:/usr/bin:/bin
 WHISTLE_SRC=${WHISTLE_SRC:-$HOME/Dev/collie-whistle}; COLLIESOCKET_SRC=${COLLIESOCKET_SRC:-$HOME/Dev/colliesocket}
 WHISTLE_COMMIT=aa672a84b0d104db7cbd209be8cac0ab3f8978bc
-COLLIESOCKET_COMMIT=09c0ba6c979afb23ced9f54f68828c652669ab5a
+COLLIESOCKET_COMMIT=879f718b6786078b2b2b87669a1f2aa010c4ca2e
 BARKUP_SRC=${BARKUP_SRC:-$HOME/Dev/collie-barkup}
 BARKUP_COMMIT=e43686c2f6a818d8f1c6b88ec751e95042c91942
 RUST_TOOLCHAIN=$HOME/.rustup/toolchains/1.90.0-x86_64-unknown-linux-gnu/bin

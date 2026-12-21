@@ -401,7 +401,13 @@ fn probe_check_pending(origin: &str, timeout: Duration, ssl_cert_file: Option<&P
     let Some(obj) = parsed.as_object() else {
         return false;
     };
-    obj.get("pending").and_then(Value::as_bool).is_some() && !obj.contains_key("error")
+    let rejected_reason = matches!(
+        obj.get("reason").and_then(Value::as_str),
+        Some("no_active_grant" | "grant_revoked")
+    );
+    !rejected_reason
+        && obj.get("pending").and_then(Value::as_bool).is_some()
+        && !obj.contains_key("error")
 }
 
 /// Parse an explicit `recovery_port = <port>` from `colliesocket/config.toml` text.
@@ -2497,6 +2503,7 @@ exit 1"#,
         );
         let origin = format!("https://127.0.0.1:{tls_port}");
 
+        // no_active_grant must NEVER arm recovery.
         assert_eq!(
             recovery_reachability_with_tls(
                 Some(tls_port),
@@ -2504,7 +2511,7 @@ exit 1"#,
                 Duration::from_secs(2),
                 Some(&ca_path),
             ),
-            RecoveryReachability::Armed
+            RecoveryReachability::Unreachable
         );
         assert_eq!(
             recovery_reachability_with_tls(

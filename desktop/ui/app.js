@@ -283,7 +283,214 @@ function formatExpiryPreview(ttlSeconds) {
 }
 
 function isValidUuidV4(value) {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
+function decodeCanonicalBase64Url(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const pad = (4 - (value.length % 4)) % 4;
+  if (pad === 3) return null;
+  const b64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(pad);
+  let raw;
+  try {
+    raw = atob(b64);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const reencoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  if (reencoded !== value) return null;
+  return bytes;
+}
+
+function recoveryPublicKeyFingerprint(publicKeyB64) {
+  const bytes = decodeCanonicalBase64Url(publicKeyB64);
+  if (!bytes || bytes.length !== 32) return null;
+  const parts = [];
+  for (let i = 0; i < 12; i += 2) {
+    parts.push(
+      bytes[i].toString(16).toUpperCase().padStart(2, '0') +
+      bytes[i + 1].toString(16).toUpperCase().padStart(2, '0')
+    );
+  }
+  return parts.join('-');
+}
+
+function showRecoveryReachability(state) {
+  if (!desktopTransport) return;
+  const badge = $('recovery-reachability-badge');
+  const summary = $('recovery-reachability-summary');
+  if (!badge || !summary) return;
+  if (state === 'armed') {
+    badge.textContent = 'Armed';
+    badge.className = 'badge';
+    summary.textContent = 'Recovery check/ack listener is reachable and backed by a recorded phone-authenticated check on an enrolled receipt.';
+  } else if (state === 'unreachable') {
+    badge.textContent = 'Unreachable';
+    badge.className = 'badge warn';
+    summary.textContent = 'Recovery endpoint is configured, but no phone-authenticated check has succeeded or the local recovery listener is unreachable.';
+  } else if (state === 'unsupported') {
+    badge.textContent = 'Unsupported';
+    badge.className = 'badge neutral';
+    summary.textContent = 'Recovery check/ack reachability is unsupported until a recovery port and HTTPS public route are configured.';
+  } else {
+    badge.textContent = 'Unavailable';
+    badge.className = 'badge neutral';
+    summary.textContent = 'Recovery reachability status is not available yet.';
+  }
+}
+
+async function refreshRecoveryReachability() {
+  if (!desktopTransport) return;
+  try {
+    const state = await invoke('recovery_reachability', { recoveryOrigin: null });
+    showRecoveryReachability(state);
+  } catch (error) {
+    const badge = $('recovery-reachability-badge');
+    const summary = $('recovery-reachability-summary');
+    if (badge) {
+      badge.textContent = 'Error';
+      badge.className = 'badge warn';
+    }
+    if (summary) summary.textContent = errorDetail(error) || 'Could not check recovery reachability.';
+  }
+}
+
+let inspectedReceiptState = null;
+
+function inspectRecoveryReceiptInput() {
+  if (!desktopTransport) return null;
+  const input = $('recovery-receipt-input');
+  const preview = $('recovery-receipt-preview');
+  const validation = $('recovery-enroll-validation');
+  const confirmBox = $('recovery-receipt-confirm');
+  const submit = $('recovery-enroll-submit');
+  if (!input || !preview || !validation || !confirmBox || !submit) return null;
+
+  const raw = input.value.trim();
+  inspectedReceiptState = null;
+  if (!raw) {
+    preview.hidden = true;
+    validation.hidden = true;
+    validation.textContent = '';
+    submit.disabled = true;
+    return null;
+  }
+
+  const showValidation = (msg) => {
+    validation.textContent = msg;
+    validation.hidden = false;
+    submit.disabled = true;
+  };
+
+  if (new TextEncoder().encode(raw).length > 4096) {
+    preview.hidden = true;
+    showValidation('Recovery receipt is too large.');
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    preview.hidden = true;
+    showValidation('Recovery receipt must be valid JSON.');
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt must be a JSON object.');
+    return null;
+  }
+  if (parsed.protocol !== 'remote-control/v1') {
+    preview.hidden = true;
+    showValidation('Unsupported recovery receipt protocol (expected remote-control/v1).');
+    return null;
+  }
+  if (!Array.isArray(parsed.capabilities) || !parsed.capabilities.includes('remote-control/v1')) {
+    preview.hidden = true;
+    showValidation('Recovery receipt is missing the remote-control/v1 capability.');
+    return null;
+  }
+  if (!isValidUuidV4(parsed.account_id) || !isValidUuidV4(parsed.receiver_id) || !isValidUuidV4(parsed.installation_id)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt account_id, receiver_id, and installation_id must be valid lowercase UUIDv4 values.');
+    return null;
+  }
+  if (typeof parsed.product !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(parsed.product)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt has an invalid product identifier.');
+    return null;
+  }
+  if (!Number.isInteger(parsed.enrollment_generation) || parsed.enrollment_generation < 1) {
+    preview.hidden = true;
+    showValidation('Recovery receipt enrollment_generation must be 1 or higher.');
+    return null;
+  }
+  if (!['armed', 'unreachable', 'unsupported'].includes(parsed.reachability)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt has an invalid reachability value.');
+    return null;
+  }
+  if (typeof parsed.erase_allowed !== 'boolean' || typeof parsed.erase_after_unlink_consented !== 'boolean') {
+    preview.hidden = true;
+    showValidation('Recovery receipt permission flags must be booleans.');
+    return null;
+  }
+  if (parsed.erase_after_unlink_consented && !parsed.erase_allowed) {
+    preview.hidden = true;
+    showValidation('Recovery receipt cannot consent to post-unlink erase when erase_allowed is false.');
+    return null;
+  }
+  const ctrlPk = decodeCanonicalBase64Url(parsed.controller_public_key);
+  if (!ctrlPk || ctrlPk.length !== 32) {
+    preview.hidden = true;
+    showValidation('Recovery receipt controller_public_key is malformed.');
+    return null;
+  }
+  const deviceFingerprint = recoveryPublicKeyFingerprint(parsed.device_public_key);
+  if (!deviceFingerprint) {
+    preview.hidden = true;
+    showValidation('Recovery receipt device_public_key is malformed.');
+    return null;
+  }
+  const devSig = decodeCanonicalBase64Url(parsed.device_signature);
+  if (!devSig || devSig.length !== 64) {
+    preview.hidden = true;
+    showValidation('Recovery receipt device_signature is malformed.');
+    return null;
+  }
+
+  $('recovery-receipt-fingerprint').textContent = deviceFingerprint;
+  $('recovery-receipt-label').textContent = (typeof parsed.label === 'string' && parsed.label.trim()) ? parsed.label.trim() : 'Unnamed linked device';
+  $('recovery-receipt-product').textContent = parsed.product;
+  $('recovery-receipt-install').textContent = parsed.installation_id;
+  $('recovery-receipt-generation').textContent = String(parsed.enrollment_generation);
+  $('recovery-receipt-permissions').textContent = parsed.erase_allowed
+    ? (parsed.erase_after_unlink_consented
+      ? 'Lock and erase (post-unlink erase consented)'
+      : 'Lock and erase (only while linked)')
+    : 'Lock only';
+  $('recovery-receipt-reachability').textContent = parsed.reachability;
+  preview.hidden = false;
+
+  if (!recoveryKeyInfo) {
+    showValidation('Create a local owner recovery key above before enrolling a recovery receipt.');
+    return null;
+  }
+  if (parsed.controller_public_key !== recoveryKeyInfo.public_key) {
+    showValidation('This receipt’s controller public key does not match this computer’s owner recovery key.');
+    return null;
+  }
+
+  validation.hidden = true;
+  validation.textContent = '';
+  inspectedReceiptState = { raw, parsed, deviceFingerprint };
+  submit.disabled = recoveryBusy || !confirmBox.checked;
+  return inspectedReceiptState;
 }
 
 function showRecoveryKey(info) {
@@ -301,6 +508,7 @@ function showRecoveryKey(info) {
     $('recovery-fingerprint').textContent = '';
     $('recovery-keygen').textContent = 'Create owner recovery key';
   }
+  inspectRecoveryReceiptInput();
 }
 
 async function refreshRecoveryKey() {
@@ -450,6 +658,95 @@ if (desktopTransport) {
       feedback('recovery-key-msg', 'Owner recovery public key copied.', 'ok');
     } catch {
       feedback('recovery-key-msg', 'Could not copy the public key. Select and copy it manually.', 'bad');
+    }
+  });
+  $('recovery-reachability-refresh')?.addEventListener('click', () => {
+    void refreshRecoveryReachability();
+  });
+  $('recovery-enroll-toggle')?.addEventListener('click', () => {
+    const form = $('recovery-enroll-form');
+    const toggle = $('recovery-enroll-toggle');
+    if (!form || !toggle) return;
+    const opening = form.hidden;
+    form.hidden = !opening;
+    toggle.setAttribute('aria-expanded', String(opening));
+    if (opening) {
+      feedback('recovery-enroll-msg', '');
+      $('recovery-receipt-input')?.focus();
+    }
+  });
+  $('recovery-enroll-cancel')?.addEventListener('click', () => {
+    const form = $('recovery-enroll-form');
+    const toggle = $('recovery-enroll-toggle');
+    if (form) form.hidden = true;
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
+    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+    inspectRecoveryReceiptInput();
+    toggle?.focus();
+  });
+  $('recovery-receipt-load')?.addEventListener('click', () => {
+    $('recovery-receipt-file')?.click();
+  });
+  $('recovery-receipt-file')?.addEventListener('change', async ({ currentTarget }) => {
+    const file = currentTarget.files?.[0];
+    currentTarget.value = '';
+    if (!file) return;
+    feedback('recovery-enroll-msg', '');
+    if (file.size > 4096) {
+      if ($('recovery-receipt-preview')) $('recovery-receipt-preview').hidden = true;
+      if ($('recovery-enroll-validation')) {
+        $('recovery-enroll-validation').textContent = 'Selected receipt file is too large (max 4096 bytes).';
+        $('recovery-enroll-validation').hidden = false;
+      }
+      if ($('recovery-enroll-submit')) $('recovery-enroll-submit').disabled = true;
+      return;
+    }
+    try {
+      const text = await file.text();
+      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = text;
+      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+      inspectRecoveryReceiptInput();
+    } catch {
+      feedback('recovery-enroll-msg', 'Could not read the selected receipt file.', 'bad');
+    }
+  });
+  $('recovery-receipt-input')?.addEventListener('input', () => {
+    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+    feedback('recovery-enroll-msg', '');
+    inspectRecoveryReceiptInput();
+  });
+  $('recovery-receipt-confirm')?.addEventListener('change', () => {
+    inspectRecoveryReceiptInput();
+  });
+  $('recovery-enroll-submit')?.addEventListener('click', async () => {
+    if (recoveryBusy) return;
+    const inspected = inspectRecoveryReceiptInput();
+    if (!inspected || !$('recovery-receipt-confirm')?.checked) return;
+    recoveryBusy = true;
+    syncHostControls();
+    feedback('recovery-enroll-msg', '');
+    try {
+      const res = await invoke('recovery_enroll_receipt', { receiptJson: inspected.raw });
+      const form = $('recovery-enroll-form');
+      const toggle = $('recovery-enroll-toggle');
+      if (form) form.hidden = true;
+      if (toggle) toggle.setAttribute('aria-expanded', 'false');
+      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
+      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+      inspectRecoveryReceiptInput();
+      const fp = res?.device_fingerprint || inspected.deviceFingerprint;
+      const relayNote = res?.relay_confirmed
+        ? `Confirmed with CollieSocket (grant revision ${res.grant_revision ?? '1'}).`
+        : 'Saved locally (CollieSocket relay configuration is not initialized yet).';
+      feedback('recovery-enroll-msg', `Enrolled recovery receipt for device fingerprint ${fp}. ${relayNote}`, 'ok');
+      void refreshRecoveryReachability();
+      void refreshHosting();
+    } catch (error) {
+      feedback('recovery-enroll-msg', errorDetail(error) || 'Could not enroll recovery receipt.', 'bad');
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
     }
   });
 }
@@ -1305,12 +1602,26 @@ function syncHostControls() {
     button.disabled = any || recoveryBusy || button.dataset.modeDisabled === '1';
   }
   if ($('recovery-keygen')) $('recovery-keygen').disabled = recoveryBusy;
+  if ($('recovery-enroll-toggle')) $('recovery-enroll-toggle').disabled = recoveryBusy;
+  if ($('recovery-receipt-load')) $('recovery-receipt-load').disabled = recoveryBusy;
+  if ($('recovery-reachability-refresh')) $('recovery-reachability-refresh').disabled = recoveryBusy;
+  if ($('recovery-enroll-submit')) {
+    $('recovery-enroll-submit').disabled = recoveryBusy || !inspectedReceiptState || !$('recovery-receipt-confirm')?.checked;
+  }
   if (desktopTransport) showBarkup(hosting);
   updatePairingControls();
 }
 
+let lastRecoveryReachabilityRouteUrl;
 function showHosting(st) {
   hosting = st;
+  if (desktopTransport) {
+    const nextRouteUrl = st?.remote?.public_url || null;
+    if (nextRouteUrl !== lastRecoveryReachabilityRouteUrl) {
+      lastRecoveryReachabilityRouteUrl = nextRouteUrl;
+      void refreshRecoveryReachability();
+    }
+  }
   if (st && pairingSession && pairingBoundRouteFingerprint !== null
     && pairingBoundRouteFingerprint !== routeFingerprint(st)) {
     const staleSession = pairingSession;
@@ -2904,5 +3215,8 @@ window.addEventListener('pagehide', () => {
 });
 showView(false);
 tick();
-if (desktopTransport) void refreshRecoveryKey();
+if (desktopTransport) {
+  void refreshRecoveryKey();
+  void refreshRecoveryReachability();
+}
 setInterval(tick, 2000);

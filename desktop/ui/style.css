@@ -296,6 +296,10 @@ textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui
 .device-recovery-status { margin-top: .6rem; padding: .6rem .75rem; border: 1px solid var(--rule); border-radius: .5rem; background: var(--soft); }
 .device-recovery-status p { margin: .25rem 0 0; font-size: .84rem; color: var(--ink); }
 .recovery-erase-confirm-field { margin-top: .85rem; }
+.recovery-subpanel { margin-top: .85rem; border-block-start: 1px solid var(--rule); padding-top: .75rem; }
+.recovery-enroll-form { margin-top: .6rem; }
+.recovery-confirm-check { display: flex; gap: .45rem; align-items: flex-start; margin-top: .65rem; font-size: .9rem; cursor: pointer; }
+.recovery-confirm-check input { width: auto; margin-top: .2rem; }
 /* Shared web sign-in and consequence-aware confirmations. */
 .web-auth {
   background: var(--soft);

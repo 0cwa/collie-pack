@@ -1047,6 +1047,8 @@ fn recovery_command_with_input(
                     "Enrollment generation: {}",
                     enrolled.receipt.enrollment_generation
                 );
+                println!("Device fingerprint: {}", enrolled.device_fingerprint);
+                println!("Compare this device fingerprint with the phone screen out-of-band.");
                 println!("Erase allowed: {}", enrolled.receipt.erase_allowed);
                 println!(
                     "Erase after unlink consented: {}",

@@ -297,6 +297,46 @@
       </dl>
       <p class="row"><button id="recovery-keygen" type="button" class="secondary">Create owner recovery key</button></p>
       <p id="recovery-key-msg" role="status" hidden></p>
+      <div id="recovery-reachability-box" class="recovery-subpanel" data-capability="desktop">
+        <dl class="facts">
+          <div>
+            <dt>Recovery reachability</dt>
+            <dd><span id="recovery-reachability-badge" class="badge neutral">Checking…</span> <span id="recovery-reachability-summary" class="note"></span></dd>
+          </div>
+        </dl>
+        <p class="row"><button id="recovery-reachability-refresh" type="button" class="secondary">Check recovery reachability</button></p>
+      </div>
+      <div id="recovery-enroll-box" class="recovery-subpanel" data-capability="desktop">
+        <p class="row"><button id="recovery-enroll-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="recovery-enroll-form">Enroll recovery receipt</button></p>
+        <div id="recovery-enroll-form" class="recovery-enroll-form" data-capability="desktop" hidden>
+          <p class="note">Paste the signed recovery receipt JSON from Collie IM on your phone, or load it from a saved file. Compare the device fingerprint shown below with your phone screen before confirming.</p>
+          <p class="row">
+            <button id="recovery-receipt-load" type="button" class="secondary">Load receipt file…</button>
+            <input id="recovery-receipt-file" type="file" accept=".json,application/json" hidden>
+          </p>
+          <label for="recovery-receipt-input">Signed recovery receipt (JSON)
+            <textarea id="recovery-receipt-input" rows="5" autocomplete="off" spellcheck="false" placeholder='{"protocol":"remote-control/v1",...}'></textarea>
+          </label>
+          <div id="recovery-receipt-preview" class="device-recovery-status" hidden>
+            <dl class="facts">
+              <div><dt>Device fingerprint</dt><dd><code id="recovery-receipt-fingerprint"></code></dd></div>
+              <div><dt>Device label</dt><dd id="recovery-receipt-label"></dd></div>
+              <div><dt>App edition</dt><dd id="recovery-receipt-product"></dd></div>
+              <div><dt>Installation ID</dt><dd><code id="recovery-receipt-install"></code></dd></div>
+              <div><dt>Enrollment generation</dt><dd id="recovery-receipt-generation"></dd></div>
+              <div><dt>Permissions</dt><dd id="recovery-receipt-permissions"></dd></div>
+              <div><dt>Phone check status</dt><dd id="recovery-receipt-reachability"></dd></div>
+            </dl>
+            <label class="recovery-confirm-check"><input id="recovery-receipt-confirm" type="checkbox"> I compared this device fingerprint with my phone screen and confirmed they match.</label>
+          </div>
+          <p id="recovery-enroll-validation" role="status" class="bad" hidden></p>
+          <p class="row">
+            <button id="recovery-enroll-submit" type="button" disabled>Confirm &amp; enroll recovery receipt</button>
+            <button id="recovery-enroll-cancel" type="button" class="secondary">Cancel</button>
+          </p>
+        </div>
+        <p id="recovery-enroll-msg" role="status" hidden></p>
+      </div>
     </details>
     <datalist id="recovery-products">
       <option value="collieim-android"></option>

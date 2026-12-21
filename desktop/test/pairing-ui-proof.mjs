@@ -599,7 +599,7 @@ try {
   await click('#confirm-cancel');
   assert.equal(await evaluate('window.copied.length'), 0);
   await click('#pair-copy');
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Pair/);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false, 'Paste must stay available while Signal is listening');
   // Signal rotates the provisioning address about every 90 seconds: draw each new QR.
@@ -710,7 +710,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Linked device');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Add device/);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap Add device/);
   assert.equal(await evaluate("document.querySelector('#pair-new').innerText"), 'New linked-device QR');
   Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');

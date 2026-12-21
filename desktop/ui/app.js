@@ -1972,7 +1972,7 @@ async function newPairing() {
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
     const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
-    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
+    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap ${confirmLabel}. Keep the code private.`, 'ok');
     pairingSignal = { offer_seq: detail.signal?.offer_seq || 0, rejected_seq: detail.signal?.rejected_seq || 0, error: null };
     pairingFinishWaits = 0;
     $('pair-route-help').textContent = detail.transport === 'signal'

@@ -139,8 +139,10 @@ linked-device pairing and revocation remain to be verified.
 In the desktop window, open **Accounts & devices → Using Molly as your primary phone**.
 Link the Collie phone to Molly’s Signal account and configure separate
 UnifiedPush endpoints on the same HTTPS server. Choose **Show Molly QR**,
-scan in Molly, then paste the private server parameters into Pack’s masked
-field. Confirm the account and server before choosing **Enable notifications**.
+scan the code in Molly’s UnifiedPush settings, then enter your **Push server URL**.
+Paste the full `connection add` line from Molly into **Connection details from Molly**.
+Keep this line private. Choose **Connect Molly**, then check the account and
+server before choosing **Enable notifications**.
 Use **Add linked device** for Collie. The web dashboard does not accept
 Molly credentials.
 

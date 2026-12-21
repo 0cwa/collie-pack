@@ -1850,25 +1850,22 @@ fn target_status(
 }
 
 fn matches_grant(receipt: &RecoveryOptInReceipt, value: &Value) -> bool {
-    if value["enrolled"] != true
-        || value["revoked"] != false
-        || value["account_id"] != receipt.account_id
-        || value["receiver_id"] != receipt.receiver_id
-        || value["installation_id"] != receipt.installation_id
-        || value["product"] != receipt.product
-        || value["enrollment_generation"] != receipt.enrollment_generation
-        || value["erase_allowed"] != receipt.erase_allowed
-        || value["erase_after_unlink_consented"] != receipt.erase_after_unlink_consented
-        || !matches!(
-            value["link_state"].as_str(),
-            Some("linked") | Some("unlinked")
-        )
-        || (value["link_state"] == "unlinked"
-            && (!receipt.erase_after_unlink_consented || value["scope"] != "erase_only"))
-    {
-        return false;
-    }
-    true
+    value["enrolled"] == true
+        && value["revoked"] == false
+        && value["account_id"] == receipt.account_id
+        && value["receiver_id"] == receipt.receiver_id
+        && value["installation_id"] == receipt.installation_id
+        && value["product"] == receipt.product
+        && value["enrollment_generation"] == receipt.enrollment_generation
+        && value["erase_allowed"] == receipt.erase_allowed
+        && value["erase_after_unlink_consented"] == receipt.erase_after_unlink_consented
+        && match value["link_state"].as_str() {
+            Some("linked") => true,
+            Some("unlinked") => {
+                receipt.erase_after_unlink_consented && value["scope"] == "erase_only"
+            }
+            _ => false,
+        }
 }
 
 fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryReachability {

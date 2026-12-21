@@ -14,6 +14,10 @@ same private network, scan Pack’s temporary QR from **Link to existing device
 screens. If they match, scan the new QR in Molly or Signal under **Linked
 devices**, then return to Collie. Only use a computer you trust.
 
+To pair notifications without a camera, choose **Copy pairing offer** while
+the notification QR is visible. Paste into Collie’s UnifiedPush setup and
+clear clipboard history. The offer changes when the QR changes.
+
 ## Back up a phone
 
 In **Overview → Collie Barkup (Experimental)**, choose **Enable phone backups**, then

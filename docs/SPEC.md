@@ -59,6 +59,9 @@ enforce the user's choice or consent to later changes.
   computer hostname do not identify a phone. CollieSocket's `pairing listen-signal`
   receives the sealed request through Signal without an inbound port.
   A local submit listener requires explicit `--listen`.
+- **Copy pairing offer** requires confirmation and a fresh status check.
+  Copy the exact current UnifiedPush QR JSON, including the transport wrapper
+  when present. Rotation requires fresh consent.
 - If Signal delivery fails, Devices accepts sealed text while the QR is
   active. Require HTTPS outside trusted local networks. Compose retains
   local container exec pairing and the CLI supports file recovery.

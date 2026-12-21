@@ -1782,10 +1782,55 @@ function updatePairingControls() {
   $('pair-new').disabled = pairingBusy || serviceWritePending || !eligible || !hosting || (!canUseExternal && !managedPushReady);
   $('pair-submit').disabled = pairingBusy || serviceWritePending || !pairingSession || !pairingRequestBytes?.length;
   $('pair-request').disabled = pairingBusy || serviceWritePending || !pairingSession;
+  $('pair-copy').disabled = pairingBusy || serviceWritePending || !eligible || !sameTarget;
   $('pair-cancel').hidden = !pairingSession;
   $('pair-cancel').disabled = pairingBusy || serviceWritePending;
 }
+// Keep exactly the outgoing QR bytes, including Signal's rotating delivery address.
+let pairingPayload = null;
+function setPairingPayload(payload) {
+  pairingPayload = payload;
+  $('pair-copy').hidden = !payload;
+  feedback('pair-copy-status', '');
+}
+$('pair-copy').addEventListener('click', async ({ currentTarget }) => {
+  const session = pairingSession;
+  const payload = pairingPayload;
+  const current = () => payload && payload === pairingPayload && session === pairingSession &&
+    session.expires_at * 1000 > Date.now() && !currentTarget.disabled && currentTarget.getClientRects().length > 0;
+  if (!current()) return;
+  const accepted = await confirmAction({
+    title: 'Copy pairing offer?', trigger: currentTarget, confirmLabel: 'Copy offer', guard: current,
+    paragraphs: ['Paste only into Collie IM’s UnifiedPush setup on a device you trust. Anyone with this offer can try to pair before it expires.',
+      'Clipboard history and synced devices may keep a copy.']
+  });
+  if (!accepted || !current()) return;
+  let verified = false;
+  async function checkedOffer() {
+    const status = await invoke('pairing_status', {sessionId: session.session_id});
+    if (!current() || status.session_id !== session.session_id || status.state !== 'active' ||
+        !(status.expires_at * 1000 > Date.now()) ||
+        ((status.signal || pairingSignal?.offer_seq) && status.signal?.payload_json !== payload)) {
+      throw new Error('Offer changed');
+    }
+    verified = true;
+    return payload;
+  }
+  try {
+    // WebKit requires the write call itself to stay inside the confirmation gesture.
+    if (navigator.clipboard.write && window.ClipboardItem) {
+      const data = checkedOffer().then(text => new Blob([text], {type: 'text/plain'}));
+      await navigator.clipboard.write([new ClipboardItem({'text/plain': data})]);
+    } else {
+      await navigator.clipboard.writeText(await checkedOffer());
+    }
+    if (current()) feedback('pair-copy-status', 'Offer copied. Paste it in Collie IM, then clear your clipboard.', 'ok');
+  } catch {
+    if (current()) feedback('pair-copy-status', verified ? 'Couldn’t copy the offer. Allow clipboard access or scan the QR code.' : 'Couldn’t verify this offer. Check the current QR and try again.', 'bad');
+  }
+});
 function retirePairing() {
+  setPairingPayload(null);
   pairingSession = null;
   pairingSignal = null;
   pairingRequestBytes = null;
@@ -1864,6 +1909,7 @@ function applyPairingSignal(signal, state) {
   if (!pairingSignal || !signal) return;
   if (signal.offer_seq > pairingSignal.offer_seq && signal.payload_json) {
     pairingSignal.offer_seq = signal.offer_seq;
+    setPairingPayload(signal.payload_json);
     drawPairingQr(signal.size, signal.path);
   }
   if (signal.rejected_seq > pairingSignal.rejected_seq) {
@@ -1917,6 +1963,7 @@ async function newPairing() {
     const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
     pairingBoundRouteFingerprint = routeFingerprint(hosting);
+    setPairingPayload(detail.payload_json || detail.offer_json);
     drawPairingQr(detail.size, detail.path);
     $('pair-host').textContent = selectedAccountId ? 'Linked device' : 'Primary phone';
     $('pair-provider').textContent = offer.provider_origin ? ` · ${offer.provider_origin}` : '';
@@ -1945,6 +1992,7 @@ function updatePairingClock() {
   $('pair-route-help').hidden = remaining === 0;
   $('pair-fallback').hidden = remaining === 0;
   if (remaining === 0) {
+    setPairingPayload(null);
     pairingRequestBytes = null;
     $('pair-request').value = '';
     $('pair-submit').disabled = true;
@@ -1977,6 +2025,7 @@ async function refreshPairing() {
     const { state, enrollment: device, signal } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session !== pairingSession || pairingBusy) return;
     applyPairingSignal(signal, state);
+    if (state !== 'active') setPairingPayload(null);
     // Give Pack a moment to record a Signal-delivered enrollment before showing the result.
     if (state === 'consumed' && signal && !signal.finished && pairingFinishWaits++ < 5) return;
     if (state === 'consumed') {
@@ -2062,6 +2111,7 @@ $('pair-cancel').addEventListener('click', async () => {
       feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
     }
   } catch (error) {
+    setPairingPayload(null);
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Accounts & devices before pairing again.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }

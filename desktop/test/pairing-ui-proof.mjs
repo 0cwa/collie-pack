@@ -589,6 +589,16 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-result').hidden"), true, 'a previous pairing result leaked into Add account');
   await screenshot('add-account');
   await showQr(3);
+  await evaluate("window.copied=[]; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText: async text => window.copied.push(text)}})");
+  await screenshot('copy-offer');
+  await click('#pair-copy');
+  await evaluate("window.realInvoke = invoke; invoke = async (command, args) => command === 'pairing_status' ? {state:'cancelled'} : window.realInvoke(command,args); $('confirm-ok').click(); queueMicrotask(() => { invoke = window.realInvoke; })");
+  await waitFor(() => evaluate("$('pair-copy-status').innerText.includes('verify')"), 'cancelled offer was not rejected');
+  assert.equal(await evaluate('window.copied.length'), 0);
+  await click('#pair-copy');
+  await click('#confirm-cancel');
+  assert.equal(await evaluate('window.copied.length'), 0);
+  await click('#pair-copy');
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false, 'Paste must stay available while Signal is listening');
@@ -596,6 +606,12 @@ try {
   currentPayload = currentPayload.replace('address-3-1', 'address-3-2');
   Object.assign(signalState, { offer_seq: 2, payload_json: currentPayload, path: 'M3 1h1v1z' });
   await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M3 1h1v1z'"), 'a rotated Signal QR was not redrawn');
+  if (await evaluate("$('confirm-dialog').open")) await click('#confirm-ok');
+  assert.equal(await evaluate('window.copied.length'), 0, 'rotation must invalidate clipboard consent');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'active offer was not copied');
+  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(currentPayload)), true);
   // A rejected request keeps the session open and explains the fix.
   Object.assign(signalState, { rejected: 'invalid_endpoint', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('rejected a pairing request that arrived through Signal')"), 'a Signal rejection was not shown');
@@ -610,17 +626,23 @@ try {
   await waitFor(() => evaluate("document.querySelector('#setup-cta').hidden && !document.querySelector('#paired-help').hidden"), 'a verified paired user did not get device-management and delivery-test help');
   await waitFor(() => evaluate("!!document.querySelector('.add-linked')"), 'linked pairing did not become available');
   await showQr(4);
+  await evaluate("navigator.clipboard.write = async ([item]) => window.copied.push(await (await item.getType('text/plain')).text())");
   // Signal stops while the session is still active: show the offline QR and keep Paste usable.
   Object.assign(signalState, { error: 'signal_unavailable', finished: true, offer_seq: 2, payload_json: offer_json_for(offer), path: 'M4 9h1v1z' });
   await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M4 9h1v1z' && document.querySelector('#pair-route-help').textContent.includes('Pack could not reach Signal')"), 'losing Signal did not switch to the offline QR');
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Signal delivery stopped.*Share pairing request/);
   assert.equal(await evaluate("!document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').disabled"), true, 'Paste must stay usable after signal_unavailable');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'offline offer was not copied');
+  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(signalState.payload_json)), true);
   nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled')"), 're-pair was not cancelled');
   assert.deepEqual(cancelled, [ids[3]]);
+  assert.equal(await evaluate("$('pair-copy').hidden && pairingPayload === null"), true);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
 
   await click('#pair-page a');

@@ -8,7 +8,7 @@ if [ "$#" -ne 4 ]; then
 fi
 provider=$1 socket=$2 build=$3 out=$4
 provider_pin=aa672a84b0d104db7cbd209be8cac0ab3f8978bc
-socket_pin=541b531975fbda8d06c716f21578fdec5566b502
+socket_pin=09c0ba6c979afb23ced9f54f68828c652669ab5a
 barkup_pin=e43686c2f6a818d8f1c6b88ec751e95042c91942
 
 check_output() {

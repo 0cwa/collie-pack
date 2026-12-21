@@ -54,6 +54,14 @@ inside the container, so ordinary published ports cannot reach it. HTTP admin
 is not exposed by default; never publish it beyond loopback. The headless
 Quadlet unit uses its own named volume and the locally built image.
 
+In the default headless Compose and Quadlet deployments, Whistle listens on
+container loopback (`127.0.0.1:18081`) and no host ports are published. Host-side
+Tailscale Funnel and host HTTPS reverse proxies cannot reach that origin and are
+not supported in this layout. For Pack-managed outbound routes (`ntfy.sh`,
+`tuns.sh`, `sish`, or Cloudflare Tunnel), use `compose.headless.yml`. For
+Tailscale Funnel or a custom HTTPS reverse proxy, use the multi-container
+`compose.yml` stack with `--profile tailscale` or `--profile caddy`, respectively.
+
 The headless daemon does not manage Collie Barkup. For encrypted backups, set a
 long random `BARKUP_TOKEN` in the mode-0600 `.env` file, then start only Barkup
 from the separate Compose stack (after `cd compose`):

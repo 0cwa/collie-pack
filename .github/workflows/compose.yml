@@ -147,6 +147,7 @@ jobs:
             headless)
               cid=$(docker run -d --rm "$IMAGE")
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              docker exec "$cid" /usr/local/lib/collie-pack/bin/cloudflared --version
               for _ in $(seq 1 30); do
                 if docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and .colliesocket.state == "not-enrolled" and .whistle.state == "stopped"' >/dev/null; then
                   logs=$(docker logs "$cid" 2>&1)

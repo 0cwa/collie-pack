@@ -1,0 +1,16 @@
+[Unit]
+Description=Collie Pack headless supervisor
+Wants=network-online.target
+After=network-online.target
+
+[Container]
+Image=localhost/collie-pack-headless:0.3.0
+Pull=never
+Volume=collie-pack-headless-data:/var/lib/collie-pack
+
+[Service]
+Restart=always
+TimeoutStartSec=0
+
+[Install]
+WantedBy=default.target

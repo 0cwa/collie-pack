@@ -11,11 +11,11 @@ import sys
 import tempfile
 
 
-def config(*arguments, env_file=".env.example"):
+def config(*arguments, env_file=".env.example", compose_file="compose.yml"):
     directory = Path(__file__).resolve().parent
     command = sys.argv[1:] or ["podman", "compose"]
     output = subprocess.check_output(
-        [*command, "-f", "compose.yml", "--env-file", str(env_file),
+        [*command, "-f", compose_file, "--env-file", str(env_file),
          *arguments, "config", "--format", "json"],
         cwd=directory,
     )
@@ -130,6 +130,29 @@ def check_env_overrides():
     assert caddy_ports == {"8080", "8443"}, caddy_ports
 
 
+def check_headless():
+    model = config(compose_file="compose.headless.yml")
+    assert set(model["services"]) == {"pack-headless"}
+    service = model["services"]["pack-headless"]
+    assert service["image"] == "localhost/collie-pack-headless:0.3.0"
+    assert Path(service["build"]["context"]).resolve() == Path(__file__).resolve().parent.parent
+    assert service["build"]["dockerfile"] == "compose/Containerfile.pack-headless"
+    assert service["user"] == "65532:65532"
+    assert not service.get("ports")
+    assert set(model["volumes"]).isdisjoint(config()["volumes"])
+    directory = Path(__file__).resolve().parent
+    with tempfile.NamedTemporaryFile("w", dir=directory, suffix=".env") as tmp:
+        tmp.write("IMAGE_REGISTRY=registry.example.test\n")
+        tmp.flush()
+        override = config(env_file=Path(tmp.name).name, compose_file="compose.headless.yml")
+    assert override["services"]["pack-headless"]["image"] == "registry.example.test/collie-pack-headless:0.3.0"
+    unit = parse_quadlet(directory / "quadlet/collie-pack-headless.container")
+    assert section_values(unit, "Container", "Image") == ["localhost/collie-pack-headless:0.3.0"]
+    assert section_values(unit, "Container", "Pull") == ["never"]
+    assert section_values(unit, "Container", "Volume") == ["collie-pack-headless-data:/var/lib/collie-pack"]
+    assert not section_values(unit, "Container", "PublishPort")
+
+
 def check_quadlet_units():
     quadlet_dir = Path(__file__).resolve().parent / "quadlet"
     network = parse_quadlet(quadlet_dir / "collie-pack.network")
@@ -210,6 +233,7 @@ def main():
     check_compose_profiles()
     check_env_overrides()
     check_quadlet_units()
+    check_headless()
     print("Validated all seven Compose service selections, env overrides, and modular Quadlet units.")
 
 

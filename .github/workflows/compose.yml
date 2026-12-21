@@ -3,9 +3,9 @@ name: compose
 on:
   push:
     branches: [main]
-    paths: ['compose/**', '.github/workflows/compose.yml']
+    paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   pull_request:
-    paths: ['compose/**', '.github/workflows/compose.yml']
+    paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   release:
     types: [published]
   workflow_dispatch:
@@ -56,6 +56,10 @@ jobs:
           - name: tuns
             file: Containerfile.tuns
             tag: "1"
+          - name: headless
+            file: Containerfile.pack-headless
+            tag: "0.3.0"
+            context: .
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,7 +67,7 @@ jobs:
       - uses: docker/setup-buildx-action@v3
       - uses: docker/build-push-action@v6
         with:
-          context: compose
+          context: ${{ matrix.context || 'compose' }}
           file: compose/${{ matrix.file }}
           load: true
           push: false
@@ -140,6 +144,19 @@ jobs:
             tuns)
               docker run --rm --entrypoint sh "$IMAGE" -c 'sh -n /usr/local/bin/tuns-entrypoint && ssh -V'
               ;;
+            headless)
+              cid=$(docker run -d --rm "$IMAGE")
+              trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              for _ in $(seq 1 30); do
+                if docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and (.colliesocket | type == "object") and (.whistle | type == "object")' >/dev/null; then
+                  if docker logs "$cid" 2>&1 | grep -Fq "Session token:"; then exit 1; fi
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid"
+              exit 1
+              ;;
           esac
 
   publish-images:
@@ -170,6 +187,10 @@ jobs:
           - name: tuns
             file: Containerfile.tuns
             tag: "1"
+          - name: headless
+            file: Containerfile.pack-headless
+            tag: "0.3.0"
+            context: .
     steps:
       - uses: actions/checkout@v4
         with:
@@ -190,7 +211,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: compose
+          context: ${{ matrix.context || 'compose' }}
           file: compose/${{ matrix.file }}
           platforms: linux/amd64,linux/arm64
           push: true

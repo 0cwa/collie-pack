@@ -33,9 +33,26 @@ The `Containerfile.whistle` build verifies the pinned commit and compiles `colli
 
 ### Prebuilt images and custom overrides
 
-Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`. Note also that `collie-pack-headless` and `pack-tunnel` are not yet integrated into this Compose setup.
+Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`.
 
 All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).
+
+## Headless supervisor
+
+The separate headless stack manages its own sidecars and state in the
+`collie-pack-headless-data` volume. It does not share state with `compose.yml`.
+Build locally first; no GHCR image or container engine socket is needed:
+
+```sh
+podman compose -f compose.headless.yml up -d --build
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless status
+```
+
+Use `collie-pack-headless` commands such as `pair`, `route`, and `devices` via
+`compose exec` for administration. The `web` command binds to `127.0.0.1`
+inside the container, so ordinary published ports cannot reach it. HTTP admin
+is not exposed by default; never publish it beyond loopback. The headless
+Quadlet unit uses its own named volume and the locally built image.
 
 ## Run CollieSocket
 

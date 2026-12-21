@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
-      pull-requests: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -85,7 +85,7 @@ jobs:
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
           echo "rust_branch=$rust_branch" >> "$GITHUB_OUTPUT"
 
-      - name: Update files and open or refresh pull request
+      - name: Prepare update branch and link it from a tracking issue
         if: steps.check.outputs.update_needed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -107,6 +107,11 @@ jobs:
           rust_branch = os.environ["RUST_BRANCH"]
 
           replacements = [
+              (
+                  Path("docs/SPEC.md"),
+                  f"Flatpak uses GNOME {current} runtime",
+                  f"Flatpak uses GNOME {latest} runtime",
+              ),
               (
                   Path("desktop/flatpak/dev.collie.Pack.yml"),
                   f"runtime-version: '{current}'",
@@ -175,20 +180,20 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
-            echo "Branch $branch already exists on origin; skipping duplicate PR."
-            exit 0
+          # Never overwrite a branch that a maintainer may already be reviewing.
+          existing=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [ -z "$existing" ]; then
+            git checkout -b "$branch"
+            git add desktop/flatpak/dev.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh docs/SPEC.md
+            git commit -m "Update Flatpak runtime to GNOME $LATEST"
+            git push origin "$branch"
           fi
 
-          git checkout -b "$branch"
-          git add desktop/flatpak/dev.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh
-          git commit -m "Update Flatpak runtime to GNOME $LATEST"
-          git push origin "$branch"
+          # Actions cannot open PRs here. A maintainer opens the comparison to run normal CI.
+          title="Update Flatpak runtime to GNOME $LATEST"
+          found=$(gh issue list --state all --search "in:title $title" --json title --jq ".[] | select(.title == \"$title\") | .title")
+          if [ -z "$found" ]; then
+            gh issue create --title "$title" --body "Flathub has GNOME $LATEST with Rust SDK extension $RUST_BRANCH. Review the changes from GNOME $CURRENT, open a pull request and verify the Flatpak installation before merging.
 
-          gh pr create \
-            --base main \
-            --head "$branch" \
-            --title "Update Flatpak runtime to GNOME $LATEST" \
-            --body "Flathub reports \`org.gnome.Platform//$LATEST\` as the latest stable runtime (replacing \`$CURRENT\`), with matching Rust SDK extension \`org.freedesktop.Sdk.Extension.rust-stable//$RUST_BRANCH\`.
-
-          Dependabot does not natively support Flatpak manifests, so this PR was opened by \`.github/workflows/gnome-runtime-update.yml\`."
+          $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+          fi

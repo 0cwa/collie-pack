@@ -677,7 +677,7 @@ dependencies = [
 [[package]]
 name = "colliesocket-recovery"
 version = "0.1.0"
-source = "git+https://github.com/0cwa/colliesocket?rev=23e937562082b34482f82d87e4884a6414e9faf8#23e937562082b34482f82d87e4884a6414e9faf8"
+source = "git+https://github.com/0cwa/colliesocket?rev=b16b04ed1797ce84b513166c27ee049dd737ba22#b16b04ed1797ce84b513166c27ee049dd737ba22"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
@@ -3327,6 +3327,7 @@ dependencies = [
  "libc",
  "p256 0.13.2",
  "qrcodegen",
+ "rcgen",
  "ring",
  "rustls",
  "serde",

@@ -132,6 +132,9 @@ impl Dirs {
     pub fn recovery_key(&self) -> PathBuf {
         self.recovery_dir().join("owner-ed25519.key")
     }
+    pub fn recovery_grants_dir(&self) -> PathBuf {
+        self.recovery_dir().join("grants")
+    }
     pub fn colliesocket_config(&self) -> PathBuf {
         self.colliesocket_dir().join("config.toml")
     }

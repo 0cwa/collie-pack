@@ -80,6 +80,18 @@ Validate schema, instance, version, epoch, expiry and
 replay before side effects. Preserve ordered v3 import intents, exact replay
 handling, durable transition recovery and receiver-level observer admission.
 
+Opt-in lost-device recovery uses a separate signed receipt per installation.
+Only the local controller signs commands. Ordinary unlink ends messaging.
+Explicitly consented erase-only recovery can remain available through a
+separate HTTPS origin. The operator forwards only POST requests for
+`/v1/recovery/check-pending` and `/v1/recovery/ack` to the configured
+loopback port. Set this in the desktop recovery panel or run
+`collie-pack-headless recovery configure https://recovery.example.org 18022`
+and restart the daemon. Use `recovery configure off` and restart to disable
+the managed listener. This does not revoke grants or cancel pending commands.
+Keep signing keys on a trusted local computer. A phone check-in confirms
+reachability at that time only. An acknowledgment cannot prove data removal.
+
 Legacy MollySocket is a separate per-enrollment choice. It sends plaintext
 wakes without message text and requires manual endpoint changes.
 

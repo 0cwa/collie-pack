@@ -674,7 +674,9 @@ struct Observation {
     failure: Option<String>,
 }
 
-fn tls_config_for(ssl_cert_file: Option<&Path>) -> Result<ureq::tls::TlsConfig, &'static str> {
+pub(crate) fn tls_config_for(
+    ssl_cert_file: Option<&Path>,
+) -> Result<ureq::tls::TlsConfig, &'static str> {
     let root_certs = match ssl_cert_file {
         Some(path) => {
             let pem = fs::read(path).map_err(|_| "tls_failure")?;

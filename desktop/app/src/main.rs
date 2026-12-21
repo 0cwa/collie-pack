@@ -489,6 +489,174 @@ fn set_relay(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
     route_request(&app, Request::SetRelay { enabled })
 }
 
+fn parse_delivery_mode(value: Option<&str>) -> Result<pack_core::recovery::DeliveryMode, String> {
+    match value.unwrap_or("bounded_ttl") {
+        "bounded_ttl" => Ok(pack_core::recovery::DeliveryMode::BoundedTtl),
+        "until_reconnect" => Ok(pack_core::recovery::DeliveryMode::UntilReconnect),
+        other => Err(format!("Unsupported recovery delivery mode {other:?}")),
+    }
+}
+
+#[tauri::command]
+fn recovery_endpoint(
+    app: tauri::State<App>,
+) -> Result<Option<pack_core::recovery::RecoveryEndpoint>, String> {
+    pack_core::recovery::recovery_endpoint(&app.dirs)
+}
+
+#[tauri::command]
+fn configure_recovery_endpoint(
+    app: tauri::State<App>,
+    endpoint: Option<pack_core::recovery::RecoveryEndpoint>,
+) -> Result<(), String> {
+    pack_core::recovery::configure_endpoint(&app.dirs, endpoint)
+}
+
+#[tauri::command]
+fn recovery_key_info(
+    app: tauri::State<App>,
+) -> Result<Option<pack_core::recovery::KeyInfo>, String> {
+    pack_core::recovery::key_info(&app.dirs)
+}
+
+#[tauri::command]
+async fn recovery_keygen(
+    app: tauri::State<'_, App>,
+    passphrase: String,
+    replace: Option<bool>,
+) -> Result<pack_core::recovery::KeyInfo, String> {
+    let passphrase = pack_core::recovery::Zeroizing::new(passphrase);
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::keygen(&dirs, &passphrase, replace.unwrap_or(false))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn recovery_lock(
+    app: tauri::State<'_, App>,
+    account_id: Option<String>,
+    receiver_id: Option<String>,
+    product: String,
+    installation_id: String,
+    enrollment_generation: u64,
+    delivery_mode: Option<String>,
+    ttl_seconds: Option<i64>,
+    passphrase: String,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let passphrase = pack_core::recovery::Zeroizing::new(passphrase);
+    let delivery_mode = parse_delivery_mode(delivery_mode.as_deref())?;
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::sign_and_relay_lock(
+            &dirs,
+            pack_core::recovery::RecoveryCommandParams {
+                account_id,
+                receiver_id,
+                product,
+                installation_id,
+                enrollment_generation,
+                delivery_mode,
+                ttl_seconds,
+            },
+            &passphrase,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn recovery_erase(
+    app: tauri::State<'_, App>,
+    account_id: Option<String>,
+    receiver_id: Option<String>,
+    product: String,
+    installation_id: String,
+    enrollment_generation: u64,
+    delivery_mode: Option<String>,
+    ttl_seconds: Option<i64>,
+    confirmation: String,
+    passphrase: String,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let passphrase = pack_core::recovery::Zeroizing::new(passphrase);
+    let delivery_mode = parse_delivery_mode(delivery_mode.as_deref())?;
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::sign_and_relay_erase(
+            &dirs,
+            pack_core::recovery::RecoveryCommandParams {
+                account_id,
+                receiver_id,
+                product,
+                installation_id,
+                enrollment_generation,
+                delivery_mode,
+                ttl_seconds,
+            },
+            &confirmation,
+            &passphrase,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_status(
+    app: tauri::State<'_, App>,
+    command_id: String,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::recovery_status(&dirs, &command_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_cancel(
+    app: tauri::State<'_, App>,
+    command_id: String,
+) -> Result<pack_core::recovery::RecoveryCancelResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::recovery_cancel(&dirs, &command_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_enroll_receipt(
+    app: tauri::State<'_, App>,
+    receipt_json: String,
+) -> Result<pack_core::recovery::RecoveryReceiptEnrollResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::enroll_recovery_receipt(&dirs, receipt_json.as_bytes())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_targets(
+    app: tauri::State<'_, App>,
+) -> Result<Vec<pack_core::recovery::RecoveryTargetView>, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::recovery_targets(&dirs, &Bins::locate())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
     route_request(&app, Request::SetLocalProvider { enabled })
@@ -849,7 +1017,17 @@ fn window() {
             check_route,
             logs_info,
             tuns_ssh_key,
-            phone_login
+            phone_login,
+            recovery_endpoint,
+            configure_recovery_endpoint,
+            recovery_key_info,
+            recovery_keygen,
+            recovery_enroll_receipt,
+            recovery_targets,
+            recovery_lock,
+            recovery_erase,
+            recovery_status,
+            recovery_cancel
         ])
         .build(tauri::generate_context!())
         .expect("error while building the window")

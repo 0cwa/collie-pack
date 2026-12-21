@@ -287,6 +287,65 @@
       <p class="row"><button id="molly-import" type="button" disabled>Connect Molly</button></p>
       <p id="molly-message" role="status" hidden></p>
     </details>
+    <details id="recovery-key-panel" class="pairing" data-capability="desktop">
+      <summary>Lost phone recovery</summary>
+      <p class="note">Lock Collie IM or erase its local data on an enrolled phone. Your private key stays on this computer. Enter your passphrase each time you send a request.</p>
+      <p id="recovery-key-state" role="status">Checking local recovery key…</p>
+      <dl id="recovery-key-facts" class="facts" hidden>
+        <div><dt>Public key</dt><dd><code id="recovery-public-key"></code> <button id="recovery-copy-key" type="button" class="secondary">Copy public key</button></dd></div>
+        <div><dt>Fingerprint</dt><dd><code id="recovery-fingerprint"></code></dd></div>
+      </dl>
+      <p class="row"><button id="recovery-keygen" type="button" class="secondary">Create owner recovery key</button></p>
+      <p id="recovery-key-msg" role="status" hidden></p>
+      <div id="recovery-reachability-box" class="recovery-subpanel" data-capability="desktop">
+        <details>
+          <summary>Set up recovery after unlinking</summary>
+          <p class="note">Choose a separate HTTPS address for phones to check in with CollieSocket. Configure your reverse proxy to forward only POST requests to /v1/recovery/check-pending and /v1/recovery/ack on the local port. Pack does not set up the proxy.</p>
+          <div class="fields">
+            <label>Recovery address<input id="recovery-origin" type="url" placeholder="https://recovery.example.org"></label>
+            <label>Local port<input id="recovery-port" type="number" min="1024" max="65535" value="18022"></label>
+          </div>
+          <p class="row"><button type="button" id="recovery-enable">Save and enable</button>
+          <button type="button" id="recovery-disable" class="secondary">Disable listener</button></p>
+          <p role="status" id="recovery-config-msg" hidden></p>
+        </details>
+        <h3>Phones enrolled for recovery</h3>
+        <div id="recovery-targets" aria-live="polite"></div>
+        <p class="row"><button id="recovery-reachability-refresh" type="button" class="secondary">Refresh enrolled phones</button></p>
+      </div>
+      <div id="recovery-enroll-box" class="recovery-subpanel" data-capability="desktop">
+        <p class="row"><button id="recovery-enroll-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="recovery-enroll-form">Enroll recovery receipt</button></p>
+        <div id="recovery-enroll-form" class="recovery-enroll-form" data-capability="desktop" hidden>
+          <p class="note">Paste the signed recovery receipt JSON from Collie IM on your phone, or load it from a saved file. Compare the device fingerprint shown below with your phone screen before confirming.</p>
+          <p class="row">
+            <button id="recovery-receipt-load" type="button" class="secondary">Load receipt file…</button>
+            <input id="recovery-receipt-file" type="file" accept=".json,application/json" hidden>
+          </p>
+          <label for="recovery-receipt-input">Signed recovery receipt (JSON)
+            <textarea id="recovery-receipt-input" rows="5" autocomplete="off" spellcheck="false" placeholder='{"protocol":"remote-control/v1",...}'></textarea>
+          </label>
+          <div id="recovery-receipt-preview" class="device-recovery-status" hidden>
+            <dl class="facts">
+              <div><dt>Device fingerprint</dt><dd><code id="recovery-receipt-fingerprint"></code></dd></div>
+              <div><dt>Device label</dt><dd id="recovery-receipt-label"></dd></div>
+              <div><dt>App edition</dt><dd id="recovery-receipt-product"></dd></div>
+              <div><dt>Installation ID</dt><dd><code id="recovery-receipt-install"></code></dd></div>
+              <div><dt>Enrollment generation</dt><dd id="recovery-receipt-generation"></dd></div>
+              <div><dt>Permissions</dt><dd id="recovery-receipt-permissions"></dd></div>
+              <div><dt>Phone check status</dt><dd id="recovery-receipt-reachability"></dd></div>
+            </dl>
+            <label class="recovery-confirm-check"><input id="recovery-receipt-confirm" type="checkbox"> I compared this device fingerprint with my phone screen and confirmed they match.</label>
+          </div>
+          <p id="recovery-enroll-validation" role="status" class="bad" hidden></p>
+          <p class="row">
+            <button id="recovery-enroll-submit" type="button" disabled>Confirm &amp; enroll recovery receipt</button>
+            <button id="recovery-enroll-cancel" type="button" class="secondary">Cancel</button>
+          </p>
+        </div>
+        <p id="recovery-enroll-msg" role="status" hidden></p>
+      </div>
+    </details>
+
       <h3>Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts notifications and can update your push address automatically. Legacy MollySocket sends unencrypted alerts without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>
@@ -395,6 +454,43 @@
   <h2 id="confirm-title"></h2>
   <div id="confirm-body" class="confirm-body"></div>
   <p class="row confirm-actions"><button id="confirm-cancel" type="button" class="secondary">Cancel</button> <button id="confirm-ok" type="button" class="danger"></button></p>
+</dialog>
+<dialog id="recovery-keygen-dialog" class="confirm-dialog" aria-labelledby="recovery-keygen-title" aria-describedby="recovery-keygen-body">
+  <h2 id="recovery-keygen-title">Create owner recovery key</h2>
+  <div id="recovery-keygen-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-keygen-passphrase">Passphrase (required for every lock or erase command)
+      <input id="recovery-keygen-passphrase" type="password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <label for="recovery-keygen-passphrase-confirm">Confirm passphrase
+      <input id="recovery-keygen-passphrase-confirm" type="password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <p id="recovery-keygen-dialog-msg" role="status" class="bad" hidden></p>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-keygen-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-keygen-ok" type="button" disabled>Create key</button></p>
+</dialog>
+<dialog id="recovery-lock-dialog" class="confirm-dialog" aria-labelledby="recovery-lock-title" aria-describedby="recovery-lock-body">
+  <h2 id="recovery-lock-title">Lock linked device?</h2>
+  <div id="recovery-lock-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-lock-passphrase-input">Owner recovery key passphrase
+      <input id="recovery-lock-passphrase-input" type="password" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-lock-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-lock-ok" type="button" disabled>Send lock command</button></p>
+</dialog>
+<dialog id="recovery-erase-dialog" class="confirm-dialog" aria-labelledby="recovery-erase-title" aria-describedby="recovery-erase-body">
+  <h2 id="recovery-erase-title">Erase linked device?</h2>
+  <div id="recovery-erase-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-erase-confirm-input">Type <code id="recovery-erase-expected"></code> to confirm
+      <input id="recovery-erase-confirm-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <label for="recovery-erase-passphrase-input">Owner recovery key passphrase
+      <input id="recovery-erase-passphrase-input" type="password" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-erase-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-erase-ok" type="button" class="danger" disabled>Send erase command</button></p>
 </dialog>
 <script src="app.js"></script>
 </body>

@@ -9,6 +9,7 @@
 //! * [`remote`] is the optional public route to a second, token-guarded provider: tuns.sh, Cloudflare Tunnel,
 //!   Tailscale Funnel or a URL the user serves.
 //! * [`enrollment`] stages a CLI enrollment file as a private copy and hands it to CollieSocket.
+//! * [`recovery`] manages the local owner Ed25519 key and signs `remote-control/v1` commands locally.
 
 mod barkup;
 pub mod client;
@@ -24,6 +25,7 @@ pub mod portal;
 mod private;
 mod process;
 pub mod proto;
+pub mod recovery;
 pub mod remote;
 pub mod sidecar;
 pub mod supervisor;

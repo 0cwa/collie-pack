@@ -249,6 +249,901 @@ $('confirm-cancel').addEventListener('click', () => finishConfirm(false));
 $('confirm-ok').addEventListener('click', () => finishConfirm(true));
 $('confirm-dialog').addEventListener('cancel', (event) => { event.preventDefault(); finishConfirm(false); });
 $('confirm-dialog').addEventListener('click', (event) => { if (event.target === $('confirm-dialog')) finishConfirm(false); });
+
+let recoveryKeyInfo = null;
+let recoveryBusy = false;
+const recoveryDrafts = new Map();
+let activeKeygenPrompt = null;
+let activeLockPrompt = null;
+let activeEraseConfirm = null;
+
+function recoveryDeliveryText(state, outcome) {
+  if (state === 'acked') {
+    return {
+      rejected: 'The phone rejected the request.',
+      failed: 'The phone reported a failure.',
+      locked: 'The phone reported that Collie IM was locked.'
+    }[outcome] || 'The phone acknowledged the request. Data removal cannot be confirmed.';
+  }
+  return {
+    queued: 'Waiting for delivery through CollieSocket.',
+    accepted_by_provider: 'Accepted by push provider — not proof the device received or ran it',
+    expired: 'Expired before the push provider accepted it.',
+    provider_rejected: 'Rejected by the push provider (HTTP 401/403).',
+    gone: 'Push address is gone (HTTP 404/410) — linked device route marked stale.',
+    cancelled: 'Cancelled on CollieSocket relay. Cancellation is best-effort until the device commits.',
+    failed: 'Delivery failed before provider acceptance.',
+    unknown: 'Unknown command ID — no record in CollieSocket.'
+  }[state] || 'Unknown command ID — no record in CollieSocket.';
+}
+
+function recoveryDeviceKey(device) {
+  return `${device.account_id || ''}:${device.receiver_id || ''}`;
+}
+
+function formatExpiryPreview(ttlSeconds) {
+  const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const utc = new Date(expiresAt * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  return { expiresAt, utc };
+}
+
+function isValidUuidV4(value) {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
+function decodeCanonicalBase64Url(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  const pad = (4 - (value.length % 4)) % 4;
+  if (pad === 3) return null;
+  const b64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(pad);
+  let raw;
+  try {
+    raw = atob(b64);
+  } catch {
+    return null;
+  }
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  let binary = '';
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  const reencoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  if (reencoded !== value) return null;
+  return bytes;
+}
+
+function recoveryPublicKeyFingerprint(publicKeyB64) {
+  const bytes = decodeCanonicalBase64Url(publicKeyB64);
+  if (!bytes || bytes.length !== 32) return null;
+  const parts = [];
+  for (let i = 0; i < 12; i += 2) {
+    parts.push(
+      bytes[i].toString(16).toUpperCase().padStart(2, '0') +
+      bytes[i + 1].toString(16).toUpperCase().padStart(2, '0')
+    );
+  }
+  return parts.join('-');
+}
+
+let recoveryRefresh = 0;
+async function refreshRecoveryReachability() {
+  if (!desktopTransport) return;
+  const seq = ++recoveryRefresh;
+  const list = $('recovery-targets');
+  if (!list) return;
+  try {
+    const targets = await invoke('recovery_targets');
+    if (seq !== recoveryRefresh) return;
+    list.replaceChildren(...targets.map(recoveryTargetDetails));
+    if (!targets.length) list.textContent = 'No phones enrolled for recovery on this computer.';
+  } catch {
+    if (seq === recoveryRefresh) list.textContent = 'Could not check enrolled phones. Refresh to try again.';
+  }
+}
+
+function recoveryTargetDetails(device) {
+  const edition = { 'collieim-android': 'Collie IM', 'collieim-android-trailblazer': 'TrailBlazer Beta' }[device.product] || device.product;
+  const accessibleName = edition + ' · …' + device.installation_id.slice(-8);
+  const details = document.createElement('details');
+  details.className = 'device-recovery-details';
+  const summary = document.createElement('summary');
+  summary.textContent = accessibleName + (device.unlinked ? ' · Unlinked, erase only' : '') + (device.pending?.length ? ' · Pending requests' : '');
+  const recKey = recoveryDeviceKey(device) + ":" + device.installation_id + ":" + device.enrollment_generation;
+  const savedDraft = recoveryDrafts.get(recKey) || {};
+  const timed = device.messaging_active === true && !device.unlinked;
+  const durable = device.erase_allowed && device.erase_after_unlink_consented && device.reachability === 'armed';
+  const draft = {
+    deliveryMode: !timed ? 'until_reconnect' : 'bounded_ttl',
+    ttlSeconds: savedDraft.ttlSeconds ?? '3600',
+    open: savedDraft.open ?? false
+  };
+  details.open = !!draft.open;
+  details.addEventListener('toggle', () => {
+    draft.open = details.open;
+    recoveryDrafts.set(recKey, draft);
+  });
+
+  const fields = document.createElement('div');
+  fields.className = 'fields device-recovery-fields';
+
+  const modeLabel = document.createElement('label');
+  modeLabel.textContent = 'Delivery mode';
+  const modeSelect = document.createElement('select');
+  for (const [modeVal, label] of [
+    ['bounded_ttl', 'For up to 24 hours'],
+    ['until_reconnect', 'Until reconnect (erase only)']
+  ]) {
+    if (modeVal === 'bounded_ttl' && !timed) continue;
+    if (modeVal === 'until_reconnect' && !durable) continue;
+    const opt = document.createElement('option');
+    opt.value = modeVal;
+    opt.textContent = label;
+    modeSelect.append(opt);
+  }
+  modeSelect.value = draft.deliveryMode;
+  modeLabel.append(modeSelect);
+  modeLabel.hidden = modeSelect.options.length < 2;
+
+  const ttlLabel = document.createElement('label');
+  ttlLabel.textContent = 'Delivery window (up to 24h)';
+  const ttlSelect = document.createElement('select');
+  for (const [secs, label] of [['3600', '1 hour'], ['21600', '6 hours'], ['86400', '24 hours']]) {
+    const opt = document.createElement('option');
+    opt.value = secs;
+    opt.textContent = label;
+    ttlSelect.append(opt);
+  }
+  ttlSelect.value = draft.ttlSeconds;
+  ttlLabel.append(ttlSelect);
+
+  const modeNote = document.createElement('p');
+  modeNote.className = 'note';
+  modeNote.textContent = 'CollieSocket keeps the erase request until the phone reconnects or you cancel. Once the phone accepts, cancellation may be too late.';
+
+  fields.append(modeLabel, ttlLabel);
+
+  const actions = document.createElement('div');
+  actions.className = 'row';
+  const lockBtn = document.createElement('button');
+  lockBtn.type = 'button';
+  lockBtn.className = 'secondary device-recovery-lock';
+  lockBtn.textContent = 'Lock Collie IM';
+  lockBtn.hidden = !timed;
+  lockBtn.setAttribute('aria-label', `Lock linked device ${accessibleName}`);
+
+  const eraseBtn = document.createElement('button');
+  eraseBtn.type = 'button';
+  eraseBtn.className = 'danger device-recovery-erase';
+  eraseBtn.textContent = 'Erase Collie IM data…';
+  eraseBtn.hidden = !device.erase_allowed;
+  eraseBtn.setAttribute('aria-label', `Erase linked device ${accessibleName}`);
+  actions.append(lockBtn, eraseBtn);
+
+  const syncModeState = () => {
+    const untilReconnect = modeSelect.value === 'until_reconnect';
+    ttlSelect.disabled = untilReconnect;
+    ttlLabel.hidden = untilReconnect;
+    modeNote.hidden = !untilReconnect;
+    lockBtn.dataset.modeDisabled = untilReconnect ? '1' : '';
+    lockBtn.disabled = untilReconnect || recoveryBusy || pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  };
+  const syncDraft = () => {
+    draft.deliveryMode = modeSelect.value;
+    draft.ttlSeconds = ttlSelect.value;
+    recoveryDrafts.set(recKey, draft);
+    syncModeState();
+  };
+  for (const input of [modeSelect, ttlSelect]) {
+    input.addEventListener('input', syncDraft);
+    input.addEventListener('change', syncDraft);
+  }
+  syncModeState();
+
+  const msg = document.createElement('p');
+  msg.setAttribute('role', 'status');
+  msg.hidden = true;
+
+  const statuses = document.createElement('div');
+  const boxes = new Map();
+  const renderRecoveryStatus = (res, cancelNoteText = '') => {
+    let statusBox = boxes.get(res.command_id);
+    if (!statusBox) {
+      statusBox = document.createElement('div');
+      statusBox.className = 'device-recovery-status';
+      boxes.set(res.command_id, statusBox);
+      statuses.append(statusBox);
+    }
+    statusBox.replaceChildren();
+    const stateLine = document.createElement('p');
+    const stateBadge = document.createElement('strong');
+    stateBadge.textContent = res.action === 'erase' ? 'Erase' : 'Lock';
+    stateLine.append(stateBadge, ' — ', recoveryDeliveryText(res.state, res.ack_outcome));
+    const metaLine = document.createElement('p');
+    metaLine.className = 'note';
+    const parts = [`Command: ${res.command_id}`];
+    if (res.delivery_mode) parts.push(`Mode: ${res.delivery_mode}`);
+    if (typeof res.expires_at === 'number' && res.expires_at > 0) {
+      const utc = new Date(res.expires_at * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+      parts.push(`Expires: ${utc}`);
+    } else if (res.delivery_mode === 'until_reconnect') {
+      parts.push('Expires: until reconnect');
+    }
+    if (typeof res.http_status === 'number') parts.push(`HTTP ${res.http_status}`);
+    metaLine.textContent = parts.join(' · ');
+    const checkRow = document.createElement('p');
+    checkRow.className = 'row';
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'secondary device-recovery-check';
+    checkBtn.textContent = 'Refresh delivery status';
+    checkBtn.addEventListener('click', async () => {
+      if (recoveryBusy) return;
+      recoveryBusy = true;
+      syncHostControls();
+      msg.hidden = true;
+      try {
+        const updated = await invoke('recovery_status', { commandId: res.command_id });
+        const merged = { ...res, ...updated, device_receipt_verified: false };
+        renderRecoveryStatus(merged);
+      } catch (error) {
+        msg.className = 'bad';
+        msg.textContent = errorDetail(error) || 'Could not refresh delivery status.';
+        msg.hidden = false;
+      } finally {
+        recoveryBusy = false;
+        syncHostControls();
+      }
+    });
+    checkRow.append(checkBtn);
+    if (res.state === 'queued' || res.state === 'accepted_by_provider') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'secondary device-recovery-cancel';
+      cancelBtn.textContent = 'Cancel pending command';
+      cancelBtn.addEventListener('click', async () => {
+        if (recoveryBusy) return;
+        recoveryBusy = true;
+        syncHostControls();
+        msg.hidden = true;
+        try {
+          const cancelled = await invoke('recovery_cancel', { commandId: res.command_id });
+          const note = `${cancelled.warning} (cancelled_on_relay=${cancelled.cancelled_on_relay}, device_cancelled_verified=false).`;
+          const next = cancelled.cancelled_on_relay
+            ? { ...res, state: 'cancelled', device_receipt_verified: false }
+            : res;
+          renderRecoveryStatus(next, note);
+        } catch (error) {
+          msg.className = 'bad';
+          msg.textContent = errorDetail(error) || 'Could not cancel recovery command.';
+          msg.hidden = false;
+        } finally {
+          recoveryBusy = false;
+          syncHostControls();
+        }
+      });
+      checkRow.append(cancelBtn);
+    }
+    statusBox.append(stateLine, metaLine);
+    if (cancelNoteText) {
+      const cancelNote = document.createElement('p');
+      cancelNote.className = 'note';
+      cancelNote.textContent = cancelNoteText;
+      statusBox.append(cancelNote);
+    }
+    statusBox.append(checkRow);
+  };
+  for (const command of device.pending || []) renderRecoveryStatus(command);
+
+  const readValidatedInputs = (forAction) => {
+    msg.hidden = true;
+    if (!recoveryKeyInfo) {
+      msg.className = 'bad';
+      msg.textContent = 'Create an owner recovery key above before sending a lock or erase command.';
+      msg.hidden = false;
+      return null;
+    }
+    const product = device.product;
+    const installationId = device.installation_id;
+    const generation = device.enrollment_generation;
+    const deliveryMode = modeSelect.value === 'until_reconnect' ? 'until_reconnect' : 'bounded_ttl';
+    const ttlSeconds = deliveryMode === 'bounded_ttl' ? Number(ttlSelect.value) : null;
+    if (deliveryMode === 'until_reconnect' && forAction !== 'erase') {
+      msg.className = 'bad';
+      msg.textContent = 'Until-reconnect delivery is only allowed for erase commands (lock requires Bounded TTL).';
+      msg.hidden = false;
+      return null;
+    }
+    if (!product || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(product)) {
+      msg.className = 'bad';
+      msg.textContent = 'Enter a valid product identifier (for example collieim-android).';
+      msg.hidden = false;
+      return null;
+    }
+    if (!isValidUuidV4(installationId)) {
+      msg.className = 'bad';
+      msg.textContent = 'Enter the valid lowercase UUIDv4 installation ID from Collie IM.';
+      msg.hidden = false;
+      return null;
+    }
+    if (!Number.isInteger(generation) || generation < 1) {
+      msg.className = 'bad';
+      msg.textContent = 'Enrollment generation must be a whole number of 1 or higher.';
+      msg.hidden = false;
+      return null;
+    }
+    if (deliveryMode === 'bounded_ttl' && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400)) {
+      msg.className = 'bad';
+      msg.textContent = 'Delivery window must be between 1 second and 24 hours.';
+      msg.hidden = false;
+      return null;
+    }
+    return { product, installationId, generation, deliveryMode, ttlSeconds };
+  };
+
+  lockBtn.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    const params = readValidatedInputs('lock');
+    if (!params) return;
+    const expiry = formatExpiryPreview(params.ttlSeconds);
+    const passphrase = await confirmRecoveryLock({
+      title: `Lock ${accessibleName}?`,
+      trigger: currentTarget,
+      paragraphs: [
+        `Product: ${params.product}`,
+        `Installation ID: ${params.installationId}`,
+        `Enrollment generation: ${params.generation}`,
+        `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`,
+        'CollieSocket will encrypt and forward the signed lock command to the push server. Push server acceptance is not proof that the linked device received or ran it.'
+      ]
+    });
+    if (!passphrase) return;
+    recoveryBusy = true;
+    syncHostControls();
+    msg.hidden = true;
+    try {
+      const res = await invoke('recovery_lock', {
+        accountId: device.account_id,
+        receiverId: device.receiver_id,
+        product: params.product,
+        installationId: params.installationId,
+        enrollmentGeneration: params.generation,
+        deliveryMode: params.deliveryMode,
+        ttlSeconds: params.ttlSeconds,
+        passphrase
+      });
+      renderRecoveryStatus(res);
+    } catch (error) {
+      msg.className = 'bad';
+      msg.textContent = errorDetail(error) || 'Could not send lock command.';
+      msg.hidden = false;
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+
+  eraseBtn.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    const params = readValidatedInputs('erase');
+    if (!params) return;
+    const windowSummary = params.deliveryMode === 'until_reconnect'
+      ? 'Delivery mode: until_reconnect (erase-only; queued until device reconnects or cancelled)'
+      : (() => {
+        const expiry = formatExpiryPreview(params.ttlSeconds);
+        return `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`;
+      })();
+    const allowedConfirmations = [params.installationId];
+    const expectedHint = params.installationId;
+    const unlocked = await confirmRecoveryErase({
+      title: `Erase ${accessibleName}?`,
+      trigger: currentTarget,
+      allowedConfirmations,
+      expectedHint,
+      paragraphs: [
+        'Every local Collie account in this installation will be cleared. Nothing deletes the Signal account, linked peers, external backups, exports, or other apps.',
+        `Product: ${params.product} · Installation ID: ${params.installationId} · Generation: ${params.generation}`,
+        windowSummary,
+        'Push server acceptance is not proof that the linked device received or erased its data.'
+      ]
+    });
+    if (!unlocked) return;
+    recoveryBusy = true;
+    syncHostControls();
+    msg.hidden = true;
+    try {
+      const res = await invoke('recovery_erase', {
+        accountId: device.account_id,
+        receiverId: device.receiver_id,
+        product: params.product,
+        installationId: params.installationId,
+        enrollmentGeneration: params.generation,
+        deliveryMode: params.deliveryMode,
+        ttlSeconds: params.ttlSeconds,
+        confirmation: unlocked.confirmation,
+        passphrase: unlocked.passphrase
+      });
+      renderRecoveryStatus(res);
+    } catch (error) {
+      msg.className = 'bad';
+      msg.textContent = errorDetail(error) || 'Could not send erase command.';
+      msg.hidden = false;
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+
+  const ready = device.reachability === 'armed';
+  const unavailable = !timed && !durable;
+  fields.hidden = actions.hidden = unavailable;
+  if (unavailable) modeNote.hidden = true;
+  const note = document.createElement('p');
+  note.textContent = ready ? 'This phone has checked in with CollieSocket. Delivery is not guaranteed.'
+    : unavailable ? 'Recovery unavailable. Check the enrollment and refresh this list.'
+    : 'Waiting for this phone to check in. Only timed delivery is available.';
+  details.append(summary, note, fields, modeNote, actions, msg, statuses);
+  return details;
+}
+
+let inspectedReceiptState = null;
+
+function inspectRecoveryReceiptInput() {
+  if (!desktopTransport) return null;
+  const input = $('recovery-receipt-input');
+  const preview = $('recovery-receipt-preview');
+  const validation = $('recovery-enroll-validation');
+  const confirmBox = $('recovery-receipt-confirm');
+  const submit = $('recovery-enroll-submit');
+  if (!input || !preview || !validation || !confirmBox || !submit) return null;
+
+  const raw = input.value.trim();
+  inspectedReceiptState = null;
+  if (!raw) {
+    preview.hidden = true;
+    validation.hidden = true;
+    validation.textContent = '';
+    submit.disabled = true;
+    return null;
+  }
+
+  const showValidation = (msg) => {
+    validation.textContent = msg;
+    validation.hidden = false;
+    submit.disabled = true;
+  };
+
+  if (new TextEncoder().encode(raw).length > 3072) {
+    preview.hidden = true;
+    showValidation('Recovery receipt is too large.');
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    preview.hidden = true;
+    showValidation('Recovery receipt must be valid JSON.');
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt must be a JSON object.');
+    return null;
+  }
+  if (parsed.protocol !== 'remote-control/v1') {
+    preview.hidden = true;
+    showValidation('Unsupported recovery receipt protocol (expected remote-control/v1).');
+    return null;
+  }
+  if (!Array.isArray(parsed.capabilities) || !parsed.capabilities.includes('remote-control/v1')) {
+    preview.hidden = true;
+    showValidation('Recovery receipt is missing the remote-control/v1 capability.');
+    return null;
+  }
+  if (!isValidUuidV4(parsed.account_id) || !isValidUuidV4(parsed.receiver_id) || !isValidUuidV4(parsed.installation_id)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt account_id, receiver_id, and installation_id must be valid lowercase UUIDv4 values.');
+    return null;
+  }
+  if (typeof parsed.product !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(parsed.product)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt has an invalid product identifier.');
+    return null;
+  }
+  if (!Number.isInteger(parsed.enrollment_generation) || parsed.enrollment_generation < 1) {
+    preview.hidden = true;
+    showValidation('Recovery receipt enrollment_generation must be 1 or higher.');
+    return null;
+  }
+  if (!['armed', 'unreachable', 'unsupported'].includes(parsed.reachability)) {
+    preview.hidden = true;
+    showValidation('Recovery receipt has an invalid reachability value.');
+    return null;
+  }
+  if (typeof parsed.erase_allowed !== 'boolean' || typeof parsed.erase_after_unlink_consented !== 'boolean') {
+    preview.hidden = true;
+    showValidation('Recovery receipt permission flags must be booleans.');
+    return null;
+  }
+  if (parsed.erase_after_unlink_consented && !parsed.erase_allowed) {
+    preview.hidden = true;
+    showValidation('Recovery receipt cannot consent to post-unlink erase when erase_allowed is false.');
+    return null;
+  }
+  const ctrlPk = decodeCanonicalBase64Url(parsed.controller_public_key);
+  if (!ctrlPk || ctrlPk.length !== 32) {
+    preview.hidden = true;
+    showValidation('Recovery receipt controller_public_key is malformed.');
+    return null;
+  }
+  const deviceFingerprint = recoveryPublicKeyFingerprint(parsed.device_public_key);
+  if (!deviceFingerprint) {
+    preview.hidden = true;
+    showValidation('Recovery receipt device_public_key is malformed.');
+    return null;
+  }
+  const devSig = decodeCanonicalBase64Url(parsed.device_signature);
+  if (!devSig || devSig.length !== 64) {
+    preview.hidden = true;
+    showValidation('Recovery receipt device_signature is malformed.');
+    return null;
+  }
+
+  $('recovery-receipt-fingerprint').textContent = deviceFingerprint;
+  $('recovery-receipt-label').textContent = (typeof parsed.label === 'string' && parsed.label.trim()) ? parsed.label.trim() : 'Unnamed linked device';
+  $('recovery-receipt-product').textContent = parsed.product;
+  $('recovery-receipt-install').textContent = parsed.installation_id;
+  $('recovery-receipt-generation').textContent = String(parsed.enrollment_generation);
+  $('recovery-receipt-permissions').textContent = parsed.erase_allowed
+    ? (parsed.erase_after_unlink_consented
+      ? 'Lock and erase (post-unlink erase consented)'
+      : 'Lock and erase (only while linked)')
+    : 'Lock only';
+  $('recovery-receipt-reachability').textContent = parsed.reachability;
+  preview.hidden = false;
+
+  if (!recoveryKeyInfo) {
+    showValidation('Create a local owner recovery key above before enrolling a recovery receipt.');
+    return null;
+  }
+  if (parsed.controller_public_key !== recoveryKeyInfo.public_key) {
+    showValidation('This receipt’s controller public key does not match this computer’s owner recovery key.');
+    return null;
+  }
+
+  validation.hidden = true;
+  validation.textContent = '';
+  inspectedReceiptState = { raw, parsed, deviceFingerprint };
+  submit.disabled = recoveryBusy || !confirmBox.checked;
+  return inspectedReceiptState;
+}
+
+function showRecoveryKey(info) {
+  recoveryKeyInfo = info || null;
+  if (!desktopTransport) return;
+  $('recovery-key-facts').hidden = !recoveryKeyInfo;
+  if (recoveryKeyInfo) {
+    say($('recovery-key-state'), 'Passphrase-encrypted owner recovery key is stored locally on this computer.');
+    $('recovery-public-key').textContent = recoveryKeyInfo.public_key;
+    $('recovery-fingerprint').textContent = recoveryKeyInfo.fingerprint;
+    $('recovery-keygen').textContent = 'Rotate owner recovery key';
+  } else {
+    say($('recovery-key-state'), 'No owner recovery key created on this computer yet.');
+    $('recovery-public-key').textContent = '';
+    $('recovery-fingerprint').textContent = '';
+    $('recovery-keygen').textContent = 'Create owner recovery key';
+  }
+  inspectRecoveryReceiptInput();
+}
+
+async function refreshRecoveryKey() {
+  if (!desktopTransport) return;
+  try {
+    showRecoveryKey(await invoke('recovery_key_info'));
+  } catch (error) {
+    say($('recovery-key-state'), errorDetail(error) || 'Could not inspect local recovery key.', 'bad');
+  }
+}
+
+function finishKeygenPrompt(confirmed) {
+  if (!activeKeygenPrompt) return;
+  const { resolve, trigger } = activeKeygenPrompt;
+  const p1 = $('recovery-keygen-passphrase').value;
+  const p2 = $('recovery-keygen-passphrase-confirm').value;
+  if (confirmed && (!p1 || p1 !== p2)) return;
+  activeKeygenPrompt = null;
+  $('recovery-keygen-passphrase').value = '';
+  $('recovery-keygen-passphrase-confirm').value = '';
+  $('recovery-keygen-dialog-msg').hidden = true;
+  $('recovery-keygen-dialog-msg').textContent = '';
+  $('recovery-keygen-ok').disabled = true;
+  $('recovery-keygen-dialog').close();
+  resolve(confirmed ? p1 : null);
+  if (confirmed) $(view + '-title').focus();
+  else if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+  else $(view + '-title').focus();
+}
+
+function promptRecoveryKeygen({ title, confirmLabel, paragraphs, trigger }) {
+  if (activeKeygenPrompt || activeLockPrompt || activeEraseConfirm || activeConfirm) return Promise.resolve(null);
+  $('recovery-keygen-title').textContent = title;
+  $('recovery-keygen-ok').textContent = confirmLabel;
+  const body = $('recovery-keygen-body');
+  body.replaceChildren(...paragraphs.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+  $('recovery-keygen-passphrase').value = '';
+  $('recovery-keygen-passphrase-confirm').value = '';
+  $('recovery-keygen-dialog-msg').hidden = true;
+  $('recovery-keygen-dialog-msg').textContent = '';
+  $('recovery-keygen-ok').disabled = true;
+  return new Promise((resolve) => {
+    activeKeygenPrompt = { resolve, trigger };
+    $('recovery-keygen-dialog').showModal();
+    $('recovery-keygen-passphrase').focus();
+  });
+}
+
+function syncKeygenPromptInputs() {
+  if (!activeKeygenPrompt) return;
+  const p1 = $('recovery-keygen-passphrase').value;
+  const p2 = $('recovery-keygen-passphrase-confirm').value;
+  const msg = $('recovery-keygen-dialog-msg');
+  if (p1.length > 0 && p2.length > 0 && p1 !== p2) {
+    msg.textContent = 'Passphrases do not match.';
+    msg.hidden = false;
+    $('recovery-keygen-ok').disabled = true;
+  } else {
+    msg.hidden = true;
+    msg.textContent = '';
+    $('recovery-keygen-ok').disabled = !(p1.length > 0 && p1 === p2);
+  }
+}
+
+$('recovery-keygen-passphrase')?.addEventListener('input', syncKeygenPromptInputs);
+$('recovery-keygen-passphrase-confirm')?.addEventListener('input', syncKeygenPromptInputs);
+$('recovery-keygen-cancel')?.addEventListener('click', () => finishKeygenPrompt(false));
+$('recovery-keygen-ok')?.addEventListener('click', () => finishKeygenPrompt(true));
+$('recovery-keygen-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); finishKeygenPrompt(false); });
+$('recovery-keygen-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-keygen-dialog')) finishKeygenPrompt(false); });
+
+function finishLockPrompt(confirmed) {
+  if (!activeLockPrompt) return;
+  const { resolve, trigger } = activeLockPrompt;
+  const passphrase = $('recovery-lock-passphrase-input').value;
+  if (confirmed && !passphrase) return;
+  activeLockPrompt = null;
+  $('recovery-lock-passphrase-input').value = '';
+  $('recovery-lock-ok').disabled = true;
+  $('recovery-lock-dialog').close();
+  resolve(confirmed ? passphrase : null);
+  if (confirmed) $(view + '-title').focus();
+  else if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+  else $(view + '-title').focus();
+}
+
+function confirmRecoveryLock({ title, paragraphs, trigger }) {
+  if (activeKeygenPrompt || activeLockPrompt || activeEraseConfirm || activeConfirm) return Promise.resolve(null);
+  $('recovery-lock-title').textContent = title;
+  const body = $('recovery-lock-body');
+  body.replaceChildren(...paragraphs.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+  $('recovery-lock-passphrase-input').value = '';
+  $('recovery-lock-ok').disabled = true;
+  return new Promise((resolve) => {
+    activeLockPrompt = { resolve, trigger };
+    $('recovery-lock-dialog').showModal();
+    $('recovery-lock-passphrase-input').focus();
+  });
+}
+
+$('recovery-lock-passphrase-input')?.addEventListener('input', ({ currentTarget }) => {
+  if (!activeLockPrompt) return;
+  $('recovery-lock-ok').disabled = currentTarget.value.length === 0;
+});
+$('recovery-lock-cancel')?.addEventListener('click', () => finishLockPrompt(false));
+$('recovery-lock-ok')?.addEventListener('click', () => finishLockPrompt(true));
+$('recovery-lock-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); finishLockPrompt(false); });
+$('recovery-lock-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-lock-dialog')) finishLockPrompt(false); });
+
+if (desktopTransport) {
+  const originField = $('recovery-origin');
+  const portField = $('recovery-port');
+  const saveEndpoint = async enabled => {
+    const endpoint = enabled ? { origin: originField.value.trim(), port: Number(portField.value) } : null;
+    try {
+      await invoke('configure_recovery_endpoint', { endpoint });
+      if (!enabled) originField.value = '';
+      feedback('recovery-config-msg', 'Restart Pack background services to apply this change. Changing the address also requires updating the phone.', 'ok');
+    } catch (error) {
+      feedback('recovery-config-msg', errorDetail(error) || 'Could not save recovery settings.', 'bad');
+    }
+  };
+  $('recovery-enable')?.addEventListener('click', () => saveEndpoint(true));
+  $('recovery-disable')?.addEventListener('click', () => saveEndpoint(false));
+  void invoke('recovery_endpoint').then(endpoint => {
+    if (endpoint && !originField.value) {
+      originField.value = endpoint.origin;
+      portField.value = endpoint.port;
+    }
+  }).catch(() => feedback('recovery-config-msg', 'Could not load recovery settings.', 'bad'));
+  $('recovery-keygen')?.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    const isRotate = !!recoveryKeyInfo;
+    const paragraphs = isRotate ? [
+      'Creating a new owner recovery key replaces the encrypted private signing key stored on this computer.',
+      'Any linked device still holding the old public key will reject new recovery commands until you pair the new public key on that device.',
+      'Your passphrase encrypts the key on disk and is never saved or echoed.'
+    ] : [
+      'Choose a passphrase to encrypt your local owner recovery signing key on this computer.',
+      'Your passphrase is never stored or echoed and must be entered each time you sign a lock or erase command.'
+    ];
+    const passphrase = await promptRecoveryKeygen({
+      title: isRotate ? 'Rotate owner recovery key?' : 'Create owner recovery key',
+      confirmLabel: isRotate ? 'Rotate key' : 'Create key',
+      trigger: currentTarget,
+      paragraphs
+    });
+    if (!passphrase) return;
+    recoveryBusy = true;
+    syncHostControls();
+    feedback('recovery-key-msg', '');
+    try {
+      const info = await invoke('recovery_keygen', { passphrase, replace: isRotate });
+      showRecoveryKey(info);
+      feedback('recovery-key-msg', 'Passphrase-sealed owner recovery key saved locally on this computer.', 'ok');
+    } catch (error) {
+      feedback('recovery-key-msg', errorDetail(error) || 'Could not create owner recovery key.', 'bad');
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+  $('recovery-copy-key')?.addEventListener('click', async () => {
+    if (!recoveryKeyInfo?.public_key) return;
+    try {
+      await navigator.clipboard.writeText(recoveryKeyInfo.public_key);
+      feedback('recovery-key-msg', 'Owner recovery public key copied.', 'ok');
+    } catch {
+      feedback('recovery-key-msg', 'Could not copy the public key. Select and copy it manually.', 'bad');
+    }
+  });
+  $('recovery-reachability-refresh')?.addEventListener('click', () => {
+    void refreshRecoveryReachability();
+  });
+  $('recovery-enroll-toggle')?.addEventListener('click', () => {
+    const form = $('recovery-enroll-form');
+    const toggle = $('recovery-enroll-toggle');
+    if (!form || !toggle) return;
+    const opening = form.hidden;
+    form.hidden = !opening;
+    toggle.setAttribute('aria-expanded', String(opening));
+    if (opening) {
+      feedback('recovery-enroll-msg', '');
+      $('recovery-receipt-input')?.focus();
+    }
+  });
+  $('recovery-enroll-cancel')?.addEventListener('click', () => {
+    const form = $('recovery-enroll-form');
+    const toggle = $('recovery-enroll-toggle');
+    if (form) form.hidden = true;
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
+    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+    inspectRecoveryReceiptInput();
+    toggle?.focus();
+  });
+  $('recovery-receipt-load')?.addEventListener('click', () => {
+    $('recovery-receipt-file')?.click();
+  });
+  $('recovery-receipt-file')?.addEventListener('change', async ({ currentTarget }) => {
+    const file = currentTarget.files?.[0];
+    currentTarget.value = '';
+    if (!file) return;
+    feedback('recovery-enroll-msg', '');
+    if (file.size > 3072) {
+      if ($('recovery-receipt-preview')) $('recovery-receipt-preview').hidden = true;
+      if ($('recovery-enroll-validation')) {
+        $('recovery-enroll-validation').textContent = 'Selected receipt file is too large (max 3072 bytes).';
+        $('recovery-enroll-validation').hidden = false;
+      }
+      if ($('recovery-enroll-submit')) $('recovery-enroll-submit').disabled = true;
+      return;
+    }
+    try {
+      const text = await file.text();
+      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = text;
+      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+      inspectRecoveryReceiptInput();
+    } catch {
+      feedback('recovery-enroll-msg', 'Could not read the selected receipt file.', 'bad');
+    }
+  });
+  $('recovery-receipt-input')?.addEventListener('input', () => {
+    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+    feedback('recovery-enroll-msg', '');
+    inspectRecoveryReceiptInput();
+  });
+  $('recovery-receipt-confirm')?.addEventListener('change', () => {
+    inspectRecoveryReceiptInput();
+  });
+  $('recovery-enroll-submit')?.addEventListener('click', async () => {
+    if (recoveryBusy) return;
+    const inspected = inspectRecoveryReceiptInput();
+    if (!inspected || !$('recovery-receipt-confirm')?.checked) return;
+    recoveryBusy = true;
+    syncHostControls();
+    feedback('recovery-enroll-msg', '');
+    try {
+      const res = await invoke('recovery_enroll_receipt', { receiptJson: inspected.raw });
+      const form = $('recovery-enroll-form');
+      const toggle = $('recovery-enroll-toggle');
+      if (form) form.hidden = true;
+      if (toggle) toggle.setAttribute('aria-expanded', 'false');
+      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
+      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
+      inspectRecoveryReceiptInput();
+      const fp = res?.device_fingerprint || inspected.deviceFingerprint;
+      const relayNote = res?.relay_confirmed
+        ? `Confirmed with CollieSocket (grant revision ${res.grant_revision ?? '1'}).`
+        : 'Saved locally (CollieSocket relay configuration is not initialized yet).';
+      feedback('recovery-enroll-msg', `Enrolled recovery receipt for device fingerprint ${fp}. ${relayNote}`, 'ok');
+      void refreshRecoveryReachability();
+      void refreshHosting();
+    } catch (error) {
+      feedback('recovery-enroll-msg', errorDetail(error) || 'Could not enroll recovery receipt.', 'bad');
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+}
+
+function finishEraseConfirm(confirmed) {
+  if (!activeEraseConfirm) return;
+  const { resolve, trigger, allowed } = activeEraseConfirm;
+  const typed = $('recovery-erase-confirm-input').value;
+  const passphrase = $('recovery-erase-passphrase-input').value;
+  if (confirmed && (!typed || !allowed.includes(typed) || !passphrase)) return;
+  activeEraseConfirm = null;
+  $('recovery-erase-dialog').close();
+  $('recovery-erase-confirm-input').value = '';
+  $('recovery-erase-passphrase-input').value = '';
+  $('recovery-erase-ok').disabled = true;
+  resolve(confirmed ? { confirmation: typed, passphrase } : null);
+  if (confirmed) $(view + '-title').focus();
+  else if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+  else $(view + '-title').focus();
+}
+
+function confirmRecoveryErase({ title, paragraphs, allowedConfirmations, expectedHint, trigger }) {
+  if (activeKeygenPrompt || activeLockPrompt || activeEraseConfirm || activeConfirm) return Promise.resolve(null);
+  const allowed = allowedConfirmations.filter(v => typeof v === 'string' && v.length > 0);
+  if (!allowed.length) return Promise.resolve(null);
+  $('recovery-erase-title').textContent = title;
+  const body = $('recovery-erase-body');
+  body.replaceChildren(...paragraphs.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+  $('recovery-erase-expected').textContent = expectedHint;
+  $('recovery-erase-confirm-input').value = '';
+  $('recovery-erase-passphrase-input').value = '';
+  $('recovery-erase-ok').disabled = true;
+  return new Promise((resolve) => {
+    activeEraseConfirm = { resolve, trigger, allowed };
+    $('recovery-erase-dialog').showModal();
+    $('recovery-erase-confirm-input').focus();
+  });
+}
+
+function syncEraseDialogInputs() {
+  if (!activeEraseConfirm) return;
+  const val = $('recovery-erase-confirm-input').value;
+  const passphrase = $('recovery-erase-passphrase-input').value;
+  $('recovery-erase-ok').disabled = !(val.length > 0 && activeEraseConfirm.allowed.includes(val) && passphrase.length > 0);
+}
+
+$('recovery-erase-confirm-input')?.addEventListener('input', syncEraseDialogInputs);
+$('recovery-erase-passphrase-input')?.addEventListener('input', syncEraseDialogInputs);
+$('recovery-erase-cancel')?.addEventListener('click', () => finishEraseConfirm(false));
+$('recovery-erase-ok')?.addEventListener('click', () => finishEraseConfirm(true));
+$('recovery-erase-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); finishEraseConfirm(false); });
+$('recovery-erase-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-erase-dialog')) finishEraseConfirm(false); });
 const views = kdeDesktop ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
 let setupStep = 'pushes';
@@ -670,12 +1565,30 @@ function syncHostControls() {
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
   for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
+  for (const button of document.querySelectorAll('.device-recovery-lock, .device-recovery-erase, .device-recovery-check, .device-recovery-cancel')) {
+    button.disabled = any || recoveryBusy || button.dataset.modeDisabled === '1';
+  }
+  if ($('recovery-keygen')) $('recovery-keygen').disabled = recoveryBusy;
+  if ($('recovery-enroll-toggle')) $('recovery-enroll-toggle').disabled = recoveryBusy;
+  if ($('recovery-receipt-load')) $('recovery-receipt-load').disabled = recoveryBusy;
+  if ($('recovery-reachability-refresh')) $('recovery-reachability-refresh').disabled = recoveryBusy;
+  if ($('recovery-enroll-submit')) {
+    $('recovery-enroll-submit').disabled = recoveryBusy || !inspectedReceiptState || !$('recovery-receipt-confirm')?.checked;
+  }
   if (desktopTransport) showBarkup(hosting);
   updatePairingControls();
 }
 
+let lastRecoveryReachabilityRouteUrl;
 function showHosting(st) {
   hosting = st;
+  if (desktopTransport) {
+    const nextRouteUrl = st?.remote?.public_url || null;
+    if (nextRouteUrl !== lastRecoveryReachabilityRouteUrl) {
+      lastRecoveryReachabilityRouteUrl = nextRouteUrl;
+      void refreshRecoveryReachability();
+    }
+  }
   if (st && pairingSession && pairingBoundRouteFingerprint !== null
     && pairingBoundRouteFingerprint !== routeFingerprint(st)) {
     const staleSession = pairingSession;
@@ -2269,4 +3182,8 @@ window.addEventListener('pagehide', () => {
 });
 showView(false);
 tick();
+if (desktopTransport) {
+  void refreshRecoveryKey();
+  void refreshRecoveryReachability();
+}
 setInterval(tick, 2000);

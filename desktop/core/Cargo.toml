@@ -18,10 +18,12 @@ headless = []
 
 [dependencies]
 base64 = "0.21"
+colliesocket-recovery = { git = "https://github.com/0cwa/colliesocket", rev = "129a6db93346032804f8c75ba615a0149971b1c1" }
 getrandom = "0.4"
 libc = "0.2"
 p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
 qrcodegen = "1.8"
+ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -30,6 +32,10 @@ ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "g
 tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
+zeroize = "1"
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", optional = true }
 

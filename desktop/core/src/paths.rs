@@ -126,6 +126,15 @@ impl Dirs {
     pub fn colliesocket_dir(&self) -> PathBuf {
         self.data.join("colliesocket")
     }
+    pub fn recovery_dir(&self) -> PathBuf {
+        self.data.join("recovery")
+    }
+    pub fn recovery_key(&self) -> PathBuf {
+        self.recovery_dir().join("owner-ed25519.key")
+    }
+    pub fn recovery_grants_dir(&self) -> PathBuf {
+        self.recovery_dir().join("grants")
+    }
     pub fn colliesocket_config(&self) -> PathBuf {
         self.colliesocket_dir().join("config.toml")
     }
@@ -279,6 +288,9 @@ pub struct Settings {
     pub public_whistle_port: u16,
     pub colliesocket_port: u16,
     pub ready_port: u16,
+    /// Optional loopback-only port for CollieSocket's isolated `/v1/recovery/check-pending`
+    /// and `/v1/recovery/ack` endpoints. Closed (`None`) by default.
+    pub recovery_port: Option<u16>,
     /// Bind loopback listener sockets in `pack-core` and pass them to sidecars as inherited FDs
     /// (`WHISTLE_LISTEN_FD`, `READY_LISTEN_FD`) instead of inspecting `/proc/<pid>/net/tcp`.
     /// Enabled by default on Android where `/proc/*/net/tcp` is blocked by SELinux.
@@ -292,6 +304,7 @@ impl Default for Settings {
             public_whistle_port: PUBLIC_WHISTLE_PORT,
             colliesocket_port: COLLIESOCKET_PORT,
             ready_port: COLLIESOCKET_READY_PORT,
+            recovery_port: None,
             inherit_listener_fds: cfg!(target_os = "android"),
         }
     }

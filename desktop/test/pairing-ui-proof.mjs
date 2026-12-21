@@ -248,7 +248,14 @@ const server = http.createServer(async (req, res) => {
     const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true,
       barkup: { available: true, enabled: true, phone: true, service: { responding: true, pid: 123 }, data_dir: '/example/backups' } });
     const syntheticBackground = JSON.stringify(backgroundStatus);
-    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    const phones = ['linked', 'unlinked'].map((state, index) => ({
+      account_id: '11111111-1111-4111-8111-111111111111',
+      receiver_id: '22222222-2222-4222-8222-22222222222' + index,
+      product: 'collieim-android', installation_id: '33333333-3333-4333-8333-33333333333' + index,
+      enrollment_generation: 1, unlinked: state === 'unlinked', reachability: index ? 'armed' : 'unreachable',
+      erase_allowed: Boolean(index), erase_after_unlink_consented: Boolean(index)
+    }));
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint'||command==='recovery_key_info')return null;if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
@@ -1064,10 +1071,31 @@ try {
   await waitFor(() => cancelledCreates.includes(creatingId), 'leaving the page did not cancel a QR that was still being created');
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response (this session): start at login allowed.')"),
     'synthetic portal answer was not shown as a current-session response');
+  await waitFor(() => evaluate("document.querySelectorAll('#recovery-targets details').length === 2"), 'recovery phones did not load');
+  assert.deepEqual(await evaluate(`[...document.querySelectorAll('#recovery-targets details')].map(d => [
+    d.querySelector('.device-recovery-lock').hidden, d.querySelector('.device-recovery-erase').hidden,
+    [...d.querySelector('select').options].map(o => o.value), d.querySelectorAll('input').length
+  ])`), [[false, true, ['bounded_ttl'], 0], [true, false, ['until_reconnect'], 0]]);
+  assert.equal(await evaluate("recoveryDeliveryText('acked','rejected')"), 'The phone rejected the request.');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');
   assert.equal(await evaluate("document.querySelector('#phone-whistle-status').textContent"), 'Off (optional)', 'phone server state must be independent from KDE');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').textContent"), 'Ready on this computer', 'KDE server state must be independent from the phone server');
   assert.equal(await evaluate("!document.querySelector('a[href=\"#kup\"][data-capability=desktop]').hidden"), true, 'desktop Overview must link to login settings');
+  if (process.env.PACK_RECOVERY_SCREENSHOTS) {
+    await evaluate("location.hash = 'enroll'");
+    await waitFor(() => evaluate("!$('enroll').hidden && !$('account-home').hidden"), 'could not show recovery setup');
+    await evaluate("document.querySelectorAll('#recovery-key-panel, #recovery-key-panel details').forEach(d => d.open = true)");
+    for (const width of [560, 360]) {
+      await cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+      await evaluate('document.fonts.ready.then(() => window.scrollTo(0, 0))');
+      const clip = await evaluate("(() => {const {x,y,width,height} = $('recovery-key-panel').getBoundingClientRect(); return {x,y,width,height,scale:1};})()");
+      const { data } = await cdp('Page.captureScreenshot', { captureBeyondViewport: true, clip });
+      await writeFile(path.join(process.env.PACK_RECOVERY_SCREENSHOTS, 'recovery-' + width + '.png'), Buffer.from(data, 'base64'));
+    }
+    await cdp('Emulation.clearDeviceMetricsOverride');
+    await evaluate("location.hash = 'kup'");
+    await waitFor(() => evaluate("!$('kup').hidden"), 'could not return to background settings');
+  }
   backgroundStatus = { ...backgroundStatus, outcome: null, error: 'synthetic portal transport failure' };
   await evaluate(`window.__proofBackgroundStatus=${JSON.stringify(backgroundStatus)}; refreshBackground()`);
   await waitFor(() => evaluate("document.querySelector('#bg-text').textContent.includes('earlier in this session')"),

@@ -55,7 +55,7 @@ Usage:\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
   collie-pack-headless recovery keygen [--replace] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery fingerprint [--json]\n\
-  collie-pack-headless recovery enroll-receipt (--receipt-file <path> | --stdin) [--json]\n\
+  collie-pack-headless recovery enroll-receipt --device-fingerprint <shown-on-phone> (--receipt-file <path> | --stdin) [--json]\n\
   collie-pack-headless recovery reachability [--origin https://<host>] [--json]\n\
   collie-pack-headless recovery lock [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> [--delivery-mode bounded_ttl] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery erase [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> --confirm <label-or-installation-id> [--delivery-mode bounded_ttl|until_reconnect] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
@@ -998,13 +998,21 @@ fn recovery_command_with_input(
         }
         "enroll-receipt" => {
             const ENROLL_USAGE: &str =
-                "usage: collie-pack-headless recovery enroll-receipt (--receipt-file <path> | --stdin) [--json]";
+                "usage: collie-pack-headless recovery enroll-receipt --device-fingerprint <shown-on-phone> (--receipt-file <path> | --stdin) [--json]";
+            let mut expected = None;
             let mut receipt_file: Option<std::path::PathBuf> = None;
             let mut use_stdin = false;
             let mut as_json = false;
             let mut i = 1;
             while i < args.len() {
                 match args[i].as_str() {
+                    "--device-fingerprint" => {
+                        if expected.is_some() {
+                            return Err("provide only one device fingerprint".into());
+                        }
+                        i += 1;
+                        expected = Some(args.get(i).ok_or(ENROLL_USAGE)?);
+                    }
                     "--receipt-file" => {
                         i += 1;
                         receipt_file = Some(std::path::PathBuf::from(
@@ -1019,6 +1027,8 @@ fn recovery_command_with_input(
                 }
                 i += 1;
             }
+            let expected = expected
+                .ok_or("enter the fingerprint shown on the phone with --device-fingerprint")?;
             let receipt_bytes = match (receipt_file, use_stdin) {
                 (Some(_), true) => return Err("choose --receipt-file <path> or --stdin".into()),
                 (None, false) => return Err(ENROLL_USAGE.into()),
@@ -1032,6 +1042,16 @@ fn recovery_command_with_input(
                     None => read_bounded_receipt(&mut std::io::stdin().lock())?,
                 },
             };
+            // Compare the independent phone display before saving or forwarding the receipt.
+            let receipt: recovery::RecoveryOptInReceipt =
+                serde_json::from_slice(&receipt_bytes).map_err(|_| "Invalid recovery receipt")?;
+            let key = colliesocket_recovery::b64url_decode_canonical(&receipt.device_public_key)
+                .map_err(|_| "Invalid device public key")?
+                .try_into()
+                .map_err(|_| "Invalid device public key length")?;
+            if !colliesocket_recovery::public_key_fingerprint(&key).eq_ignore_ascii_case(expected) {
+                return Err("Device fingerprint does not match the phone".into());
+            }
             let enrolled = recovery::enroll_recovery_receipt_with(dirs, bins, &receipt_bytes)?;
             if as_json {
                 println!(
@@ -3239,6 +3259,7 @@ exit 1"#
         }))
         .unwrap();
 
+        let fingerprint = colliesocket_recovery::public_key_fingerprint(&dev_pk);
         // Missing or conflicting input flags must be rejected.
         assert!(recovery_command_with_input(
             &dirs,
@@ -3252,6 +3273,8 @@ exit 1"#
             &missing_bins,
             &[
                 "enroll-receipt".into(),
+                "--device-fingerprint".into(),
+                fingerprint.clone(),
                 "--receipt-file".into(),
                 d.path().join("r.json").display().to_string(),
                 "--stdin".into(),
@@ -3260,11 +3283,36 @@ exit 1"#
         )
         .is_err());
 
+        for args in [
+            vec!["enroll-receipt".into(), "--stdin".into()],
+            vec![
+                "enroll-receipt".into(),
+                "--stdin".into(),
+                "--device-fingerprint".into(),
+                "wrong".into(),
+            ],
+        ] {
+            let err = recovery_command_with_input(
+                &dirs,
+                &missing_bins,
+                &args,
+                Some(&mut receipt_json.as_slice()),
+            )
+            .unwrap_err();
+            assert!(err.contains("fingerprint"));
+            assert!(!recovery::has_consented_unlinked_erase_grant(&dirs, acct, recv).unwrap());
+        }
         // --stdin saves locally without invoking colliesocket when relay config is absent.
         recovery_command_with_input(
             &dirs,
             &missing_bins,
-            &["enroll-receipt".into(), "--stdin".into(), "--json".into()],
+            &[
+                "enroll-receipt".into(),
+                "--device-fingerprint".into(),
+                fingerprint.clone(),
+                "--stdin".into(),
+                "--json".into(),
+            ],
             Some(&mut receipt_json.as_slice()),
         )
         .unwrap();
@@ -3309,6 +3357,8 @@ exit 1
             &relay_bins,
             &[
                 "enroll-receipt".into(),
+                "--device-fingerprint".into(),
+                fingerprint.clone(),
                 "--receipt-file".into(),
                 receipt_file.display().to_string(),
             ],

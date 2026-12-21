@@ -6,8 +6,6 @@ on:
     paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   pull_request:
     paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
-  release:
-    types: [published]
   workflow_dispatch:
     inputs:
       push_images:
@@ -177,9 +175,7 @@ jobs:
 
   publish-images:
     needs: [validate, smoke-build]
-    if: >-
-      (github.event_name == 'release' && !github.event.release.prerelease) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.push_images == true)
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.push_images == true
     runs-on: ubuntu-24.04
     permissions:
       contents: read

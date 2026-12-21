@@ -187,13 +187,18 @@ jobs:
             git add desktop/flatpak/dev.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh docs/SPEC.md
             git commit -m "Update Flatpak runtime to GNOME $LATEST"
             git push origin "$branch"
+            proposal=$(git rev-parse HEAD)
+          else
+            proposal=${existing%%[[:space:]]*}
           fi
 
           # Actions cannot open PRs here. A maintainer opens the comparison to run normal CI.
           title="Update Flatpak runtime to GNOME $LATEST"
           found=$(gh issue list --state all --search "in:title $title" --json title --jq ".[] | select(.title == \"$title\") | .title")
           if [ -z "$found" ]; then
-            gh issue create --title "$title" --body "Flathub has GNOME $LATEST with Rust SDK extension $RUST_BRANCH. Review the changes from GNOME $CURRENT, open a pull request and verify the Flatpak installation before merging.
+            gh issue create --title "$title" --body "Flathub has GNOME $LATEST. Review the runtime and Rust extension in the proposed commit. Check for subsequent branch changes before opening a pull request and verify the Flatpak installation before merging.
+
+          Proposed commit: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$proposal
 
           $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
           fi

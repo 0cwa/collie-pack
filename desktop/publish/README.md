@@ -14,6 +14,11 @@ by ref, allow the release tags and `main`. GitHub requires an eligible plan
 to serve Pages from a private repository. Choose the public Pages URL before
 the first release and keep it stable for installed clients.
 
+When changing the GNOME runtime, coordinate the merge with the replacement
+signed release. Both publication and manual retries use the runtime check
+from `main` against the latest stable release. While the versions differ,
+the existing page stays online but the workflow cannot restage that release.
+
 Build the app with the pinned sidecars, then sign the exported OSTree app
 commit and repository summary with the same release key used for previous
 builds. Publish the exact Pack source and complete corresponding source for

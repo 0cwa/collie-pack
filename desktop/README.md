@@ -212,8 +212,10 @@ cd desktop && cargo test --locked --workspace          # needs dbus-daemon for t
 cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GTK 3 development packages
 ```
 
-[`test/build-sidecars.sh`](test/build-sidecars.sh) selects the desktop sidecar
-revisions. Collie Whistle is private, so the Flatpak takes prebuilt binaries.
+[`test/build-sidecars.sh`](test/build-sidecars.sh) selects and compiles the
+pinned desktop sidecar revisions (`colliesocket`, `collie-whistle`, and
+`collie-barkup`) ahead of time so the offline Flatpak build can package
+prebuilt binaries.
 The Flatpak manifest ([`flatpak/dev.collie.Pack.yml`](flatpak/dev.collie.Pack.yml))
 also bundles `cloudflared` 2026.10.7, pinned by its release digest.
 Hosted builds select their revisions separately in

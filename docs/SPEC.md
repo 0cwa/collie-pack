@@ -169,7 +169,7 @@ Apply the configured destination policy to every route.
 | Tailscale Funnel | Users run `tailscale funnel` outside the sandbox. TLS ends on their computer. |
 | Own HTTPS URL | Existing server, LAN, port forwarding or tunnel. |
 
-[Desktop public routes](../desktop/README.md#push-server--public-access)
+[Desktop public routes](../desktop/README.md#collie-whistle--public-access)
 target token-guarded Whistle on `127.0.0.1:18081`. KDE stays on loopback
 port 18080. Enforce the public origin and `up=1` unless the operator allows
 external destinations. Reject name collisions. Preserve hostname and enrollment
@@ -237,8 +237,8 @@ Provider readiness and HTTP success alone cannot establish phone delivery.
 
 - Parallel wake senders: a second CollieSocket as its own linked device.
 - Remote pause, quiet hours and revoke, as control messages.
-- Path switching, iroh and third-party failover belong to Collie Fetch. See the
-  [Collie Fetch spec](https://github.com/0cwa/collie-fetch/blob/main/docs/SPEC.md).
+- Path switching, iroh and third-party failover belong to Collie Fetch, the
+  separate planned Android distributor.
 
 Exclude P2P push meshes, an embedded distributor in Collie IM and outbound
 Signal messages from CollieSocket.

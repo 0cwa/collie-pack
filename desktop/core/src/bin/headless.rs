@@ -1315,6 +1315,12 @@ fn print_recovery_result(
             result.state.as_str(),
             result.state.summary()
         );
+        if let Some(outcome) = &result.ack_outcome {
+            println!("Device reply reported by CollieSocket: {outcome}");
+            if result.action.as_deref() == Some("erase") {
+                println!("Erasure has not been independently verified.");
+            }
+        }
         if let Some(expires_at) = result.expires_at {
             println!("Expires at (Unix UTC): {expires_at}");
         }

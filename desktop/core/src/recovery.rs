@@ -96,6 +96,7 @@ pub struct KeyInfo {
 pub enum DeliveryState {
     Queued,
     AcceptedByProvider,
+    Acked,
     Expired,
     ProviderRejected,
     Gone,
@@ -109,6 +110,7 @@ impl DeliveryState {
         match value {
             "queued" => Ok(Self::Queued),
             "accepted_by_provider" => Ok(Self::AcceptedByProvider),
+            "acked" => Ok(Self::Acked),
             "expired" => Ok(Self::Expired),
             "provider_rejected" => Ok(Self::ProviderRejected),
             "gone" => Ok(Self::Gone),
@@ -123,6 +125,7 @@ impl DeliveryState {
         match self {
             Self::Queued => "queued",
             Self::AcceptedByProvider => "accepted_by_provider",
+            Self::Acked => "acked",
             Self::Expired => "expired",
             Self::ProviderRejected => "provider_rejected",
             Self::Gone => "gone",
@@ -138,6 +141,7 @@ impl DeliveryState {
             Self::AcceptedByProvider => {
                 "Accepted by push provider — not proof the device received or ran it"
             }
+            Self::Acked => "CollieSocket reported a device reply. This does not verify completion.",
             Self::Expired => "Expired before the push provider accepted it.",
             Self::ProviderRejected => "Rejected by the push provider (HTTP 401/403).",
             Self::Gone => "Push address is gone (HTTP 404/410) — device route marked stale.",
@@ -225,6 +229,11 @@ pub struct RecoveryDeliveryResult {
     pub http_status: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<i64>,
+    /// The relay reports the outcome. Pack has no independently verified device signature here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ack_outcome: Option<String>,
+    #[serde(default)]
+    pub wipe_completion_verified: bool,
     pub device_receipt_verified: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
@@ -1570,6 +1579,8 @@ pub fn sign_and_relay_with(
                 state: DeliveryState::Failed,
                 http_status: None,
                 updated_at: Some(unix_now()),
+                ack_outcome: None,
+                wipe_completion_verified: false,
                 device_receipt_verified: false,
                 detail: Some("delivery_failed".into()),
             });
@@ -1618,6 +1629,8 @@ pub fn sign_and_relay_with(
             .as_u64()
             .and_then(|v| u16::try_from(v).ok()),
         updated_at: value["updated_at"].as_i64(),
+        ack_outcome: None,
+        wipe_completion_verified: false,
         device_receipt_verified: false,
         detail: None,
     })
@@ -1655,6 +1668,20 @@ pub fn recovery_status_with(
         .ok_or("CollieSocket recovery status is missing state.")?;
     let state = DeliveryState::parse(state_str)?;
 
+    let ack_outcome = if state == DeliveryState::Acked {
+        if value["command_id"].as_str() != Some(command_id) {
+            return Err("CollieSocket returned a reply for a different command.".into());
+        }
+        match value["ack_outcome"].as_str() {
+            Some(outcome @ ("accepted" | "rejected" | "failed" | "locked" | "erased")) => {
+                Some(outcome.to_owned())
+            }
+            _ => return Err("CollieSocket returned an unknown device reply.".into()),
+        }
+    } else {
+        None
+    };
+
     Ok(RecoveryDeliveryResult {
         command_id: value["command_id"]
             .as_str()
@@ -1674,6 +1701,8 @@ pub fn recovery_status_with(
             .as_u64()
             .and_then(|v| u16::try_from(v).ok()),
         updated_at: value["updated_at"].as_i64(),
+        ack_outcome,
+        wipe_completion_verified: false,
         device_receipt_verified: false,
         detail: None,
     })
@@ -2280,7 +2309,7 @@ if [ "$3" = recovery ] && [ "$4" = relay ]; then
 fi
 if [ "$3" = recovery ] && [ "$4" = status ]; then
   st=$(cat "{state_file}")
-  printf '{{"command_id":"%s","state":"%s","device_receipt_verified":true}}' "$6" "$st"
+  printf '{{"command_id":"%s","state":"%s","ack_outcome":"rejected","device_receipt_verified":true,"wipe_completion_verified":true}}' "$6" "$st"
   exit 0
 fi
 exit 1"#,
@@ -2364,7 +2393,14 @@ exit 1"#,
             let st = recovery_status_with(&dirs, &bins, INSTALL_ID).unwrap();
             assert_eq!(st.state, DeliveryState::parse(state_name).unwrap());
             assert!(!st.device_receipt_verified);
+            assert!(st.ack_outcome.is_none());
         }
+        fs::write(&state_file, "acked").unwrap();
+        let reply = recovery_status_with(&dirs, &bins, INSTALL_ID).unwrap();
+        assert_eq!(reply.state, DeliveryState::Acked);
+        assert_eq!(reply.ack_outcome.as_deref(), Some("rejected"));
+        assert!(!reply.device_receipt_verified);
+        assert!(!reply.wipe_completion_verified);
     }
 
     #[test]

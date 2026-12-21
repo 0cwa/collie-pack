@@ -124,7 +124,7 @@ linked-device pairing and revocation remain to be verified.
 
 ### Molly as the primary phone
 
-In the desktop window, open **Accounts & devices → Use Molly as your primary phone**.
+In the desktop window, open **Accounts & devices → Using Molly as your primary phone**.
 Link the Collie phone to Molly’s Signal account and configure separate
 UnifiedPush endpoints on the same HTTPS server. Choose **Show Molly QR**,
 scan in Molly, then paste the private server parameters into Pack’s masked

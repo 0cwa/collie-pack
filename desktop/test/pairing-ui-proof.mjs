@@ -14,11 +14,42 @@ const offer_json_for = value => ' ' + JSON.stringify(value) + ' ';
 const offerJson = (sessionId, label, intent, origin) => ' ' + JSON.stringify({
   pairing_version: 1, session_id: sessionId, intent, expires_at: Math.floor(Date.now() / 1000) + 300,
   host_label: label, ...(origin ? { provider_origin: 'https://push.example.test' } : {}),
-  vapid_public_key: 'public', server_public_key: 'server'
+  vapid_public_key: 'BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI',
+  server_public_key: 'j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8'
 }) + ' ';
 const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222',
   '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444',
   '55555555-5555-4555-8555-555555555555'];
+// Decode independently using Node buffers, including every byte of the routing fields.
+function checkCompact(text, payload) {
+  const envelope = JSON.parse(payload);
+  const {offer, bridge_device_id: device, signal_provisioning_uuid: address, submit_url: submit} = envelope;
+  assert.match(text, /^collie-pair-2:[A-Za-z0-9_-]+$/);
+  assert.ok(text.length < payload.length);
+  const bytes = Buffer.from(text.slice('collie-pair-2:'.length), 'base64url');
+  assert.equal('collie-pair-2:' + bytes.toString('base64url'), text);
+  assert.equal(bytes[0], 2);
+  assert.equal(bytes[1], (device ? 1 : 0) + (offer.provider_origin ? 2 : 0) + (submit ? 4 : 0));
+  assert.equal(bytes.toString('hex', 2, 18), offer.session_id.replaceAll('-', ''));
+  assert.equal(bytes.readBigUInt64BE(18), BigInt(offer.expires_at));
+  assert.equal(bytes.toString('base64url', 26, 91), offer.vapid_public_key);
+  assert.equal(bytes.toString('base64url', 91, 123), offer.server_public_key);
+  let offset = 123;
+  function field(expected, width = 1) {
+    const length = bytes.readUIntBE(offset, width);
+    offset += width;
+    assert.equal(bytes.toString('utf8', offset, offset + length), expected);
+    offset += length;
+  }
+  if (device) {
+    assert.equal(bytes.readUInt32BE(offset), device);
+    offset += 4;
+  } else field(address);
+  field(offer.host_label);
+  if (offer.provider_origin) field(offer.provider_origin, 2);
+  if (submit) field(submit, 2);
+  assert.equal(offset, bytes.length);
+}
 let offer;
 let currentPayload;
 // What the fake supervisor reports from its Signal listener for the current offer (null when offline).
@@ -611,7 +642,13 @@ try {
   await click('#pair-copy');
   await click('#confirm-ok');
   await waitFor(() => evaluate("window.copied.length === 1"), 'active offer was not copied');
-  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(currentPayload)), true);
+  checkCompact(await evaluate("window.copied.pop()"), currentPayload);
+  const extended = {...JSON.parse(currentPayload), submit_url: 'https://example.test/' + 'a'.repeat(260),
+    offer: {...offer, host_label: 'München 🐾', expires_at: Number.MAX_SAFE_INTEGER}};
+  checkCompact(await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(extended)) + ')'), JSON.stringify(extended));
+  delete extended.offer.provider_origin;
+  delete extended.submit_url;
+  checkCompact(await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(extended)) + ')'), JSON.stringify(extended));
   // A rejected request keeps the session open and explains the fix.
   Object.assign(signalState, { rejected: 'invalid_endpoint', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('rejected a pairing request that arrived through Signal')"), 'a Signal rejection was not shown');
@@ -712,6 +749,10 @@ try {
   delayPairingCreate = false;
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap Add device/);
   assert.equal(await evaluate("document.querySelector('#pair-new').innerText"), 'New linked-device QR');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'linked offer was not copied');
+  checkCompact(await evaluate("window.copied.pop()"), currentPayload);
   Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');
   // Cancel loses the race to a Signal import: show the pairing instead of "cancelled".

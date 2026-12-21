@@ -1788,7 +1788,62 @@ function updatePairingControls() {
   $('pair-cancel').hidden = !pairingSession;
   $('pair-cancel').disabled = pairingBusy || serviceWritePending;
 }
-// Keep exactly the outgoing QR bytes, including Signal's rotating delivery address.
+// Only the clipboard uses this representation. Keep the original JSON for QR
+// rendering and compare it byte-for-byte with fresh status before encoding.
+function clipboardOffer(payload) {
+  const transport = JSON.parse(payload);
+  if (transport.collie_pairing_transport !== 2) return payload;
+  const {offer, signal_provisioning_uuid: address, bridge_device_id: device, submit_url: submit} = transport;
+  const linked = offer.intent === 'add_receiver';
+  const origin = offer.provider_origin;
+  const invalid = () => { throw new Error('Invalid pairing offer'); };
+  if (offer.pairing_version !== 1 || (!linked && offer.intent !== 'pair_bridge') ||
+      !Number.isSafeInteger(offer.expires_at) || offer.expires_at < 1 ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(offer.session_id)) invalid();
+
+  const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  function key(value, length) {
+    const bytes = Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+    if (bytes.length !== length || base64url(bytes) !== value) invalid();
+    return bytes;
+  }
+  const header = new Uint8Array(123);
+  const view = new DataView(header.buffer);
+  header[0] = 2;
+  header[1] = (linked ? 1 : 0) | (origin !== undefined ? 2 : 0) | (submit !== undefined ? 4 : 0);
+  header.set(offer.session_id.replaceAll('-', '').match(/../g).map(hex => parseInt(hex, 16)), 2);
+  view.setBigUint64(18, BigInt(offer.expires_at));
+  header.set(key(offer.vapid_public_key, 65), 26);
+  if (header[26] !== 4) invalid();
+  header.set(key(offer.server_public_key, 32), 91);
+
+  const bytes = [...header];
+  function field(text, wide = false) {
+    if (typeof text !== 'string') invalid();
+    const encoded = new TextEncoder().encode(text);
+    if (!encoded.length || encoded.length > (wide ? 2048 : 64)) invalid();
+    if (wide) bytes.push(encoded.length >> 8);
+    bytes.push(encoded.length & 255, ...encoded);
+  }
+  if (linked) {
+    if (transport.signal_bridge_submit !== true || address !== undefined || submit !== undefined ||
+        !Number.isInteger(device) || device < 2 || device > 0x7fffffff) invalid();
+    const route = new DataView(new ArrayBuffer(4));
+    route.setUint32(0, device);
+    bytes.push(...new Uint8Array(route.buffer));
+  } else {
+    if (device !== undefined || transport.signal_bridge_submit !== undefined ||
+        typeof address !== 'string' || !/^[A-Za-z0-9_=-]{1,64}$/.test(address)) invalid();
+    field(address);
+  }
+  field(offer.host_label);
+  if (origin !== undefined) field(origin, true);
+  if (submit !== undefined) field(submit, true);
+  const compact = 'collie-pair-2:' + base64url(bytes);
+  if (compact.length > 4096) invalid();
+  return compact;
+}
+
 let pairingPayload = null;
 function setPairingPayload(payload) {
   pairingPayload = payload;
@@ -1815,8 +1870,9 @@ $('pair-copy').addEventListener('click', async ({ currentTarget }) => {
         ((status.signal || pairingSignal?.offer_seq) && status.signal?.payload_json !== payload)) {
       throw new Error('Offer changed');
     }
+    const copy = clipboardOffer(payload);
     verified = true;
-    return payload;
+    return copy;
   }
   try {
     // WebKit requires the write call itself to stay inside the confirmation gesture.

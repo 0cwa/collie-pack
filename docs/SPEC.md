@@ -60,8 +60,9 @@ enforce the user's choice or consent to later changes.
   receives the sealed request through Signal without an inbound port.
   A local submit listener requires explicit `--listen`.
 - **Copy pairing offer** requires confirmation and a fresh status check.
-  Copy the exact current UnifiedPush QR JSON, including the transport wrapper
-  when present. Rotation requires fresh consent.
+  Encode the current transport v2 offer as `collie-pair-2:` plus unpadded
+  base64url. Preserve JSON for older transports, offline offers and all QR
+  codes. Rotation requires fresh consent.
 - If Signal delivery fails, Devices accepts sealed text while the QR is
   active. Require HTTPS outside trusted local networks. Compose retains
   local container exec pairing and the CLI supports file recovery.

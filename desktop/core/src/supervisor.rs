@@ -1084,7 +1084,7 @@ impl Supervisor {
             PairingIntent::PairBridge => None,
             PairingIntent::AddReceiver => {
                 let Some(devices) = self.read_devices(&services.relay_env) else {
-                    return Err("Could not verify active encrypted account bridges".into());
+                    return Err("CollieSocket could not verify which accounts are paired. Check Accounts & devices.".into());
                 };
                 let selected = enrollment::select_bridge(&devices, account_id)
                     .map(|(id, device)| (id.to_owned(), device))?;
@@ -1970,7 +1970,9 @@ impl Supervisor {
                     fs::write(path, b"")
                 };
                 if let Err(e) = saved {
-                    return Reply::err(format!("Could not save the relay pause setting: {e}"));
+                    return Reply::err(format!(
+                        "Could not save the pause setting for CollieSocket: {e}"
+                    ));
                 }
                 self.invalidate_devices();
                 let services = self.services.lock().unwrap();

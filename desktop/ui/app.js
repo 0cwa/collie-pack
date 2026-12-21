@@ -283,7 +283,7 @@ function renderSetup() {
   else if (hostingState === 'unreachable') recovery = 'Pack could not verify its current status. Check that the headless web server is running, then retry.';
   else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
   else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
-  else if (!hosting?.devices_verified) recovery = 'Pack could not verify authorized devices. Open Accounts & devices to check the relay before deciding whether a phone needs setup.';
+  else if (!hosting?.devices_verified) recovery = 'Pack couldn’t check which devices are paired. Open Accounts & devices to review them.';
   else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
   else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
   else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
@@ -426,7 +426,7 @@ function deviceLabel(device) {
 function deviceBaseTitle(device) {
   if (device.mode === 'molly_primary') return 'Molly primary';
   return deviceLabel(device) || (device.is_primary === true ? 'Primary phone'
-    : device.is_primary === false ? 'Linked device' : 'Notification receiver');
+    : device.is_primary === false ? 'Linked device' : 'Device');
 }
 
 function deviceStateText(device) {
@@ -536,7 +536,7 @@ function showDevices(st) {
     const header = document.createElement('div');
     header.className = 'account-header row';
     const name = document.createElement('h3');
-    name.textContent = accountNames.get(id) || 'Other receivers';
+    name.textContent = accountNames.get(id) || 'Other devices';
     header.append(name);
     if (bridges.get(id)) {
       let route = [...accountRoutes].find(([, account]) => account === id)?.[0];
@@ -554,8 +554,8 @@ function showDevices(st) {
     const bridge = document.createElement('p');
     bridge.className = 'note';
     bridge.textContent = bridges.get(id)
-      ? 'This computer · Signal bridge #' + bridges.get(id)
-      : 'No verified active bridge on this computer';
+      ? 'Paired with CollieSocket on this computer'
+      : 'CollieSocket couldn’t verify this account’s pairing';
     const receivers = document.createElement('ul');
     receivers.className = 'device-list';
     groups.set(id, receivers);
@@ -591,7 +591,7 @@ function showDevices(st) {
     const heading = document.createElement('div');
     heading.className = 'row';
     const title = document.createElement('strong');
-    const role = device.is_primary === true ? 'Primary phone' : device.is_primary === false ? 'Linked receiver' : '';
+    const role = device.is_primary === true ? 'Primary phone' : device.is_primary === false ? 'Linked device' : '';
     const baseTitle = deviceBaseTitle(device);
     title.textContent = titleCounts.get(baseTitle) > 1 && device.receiver_id
       ? `${baseTitle} · …${device.receiver_id.slice(-8)}` : baseTitle;
@@ -601,14 +601,14 @@ function showDevices(st) {
     badge.textContent = mode;
     heading.append(title, badge);
     const endpoint = document.createElement('p');
-    const activity = device.mode === 'molly_primary' && !st?.molly_origin ? 'Molly wakes off' : deviceStateText(device);
+    const activity = device.mode === 'molly_primary' && !st?.molly_origin ? 'Molly notifications off' : deviceStateText(device);
     const originText = device.endpoint_origin || (device.active === true ? 'Push server unverified' : '');
     endpoint.textContent = [role === baseTitle ? '' : role, activity, originText].filter(Boolean).join(' · ');
     item.append(heading, endpoint);
     if (device.state === 'provider_rejected') {
       const hint = document.createElement('p');
       hint.className = 'note';
-      hint.textContent = 'The push server rejected wakes for this device. Check ntfy and your push server settings.';
+      hint.textContent = 'The push server rejected notifications for this device. Check ntfy and your push server settings.';
       item.append(hint);
     } else if (device.state === 'stale') {
       const hint = document.createElement('p');
@@ -618,7 +618,7 @@ function showDevices(st) {
     }
     if (device.mode === 'encrypted_v4' && device.active === true && device.account_id && device.receiver_id) {
       const accessibleName = titleCounts.get(baseTitle) > 1
-        ? `${baseTitle} (receiver ID ending in ${device.receiver_id.slice(-8)})`
+        ? `${baseTitle} (ID ending in ${device.receiver_id.slice(-8)})`
         : baseTitle;
       const revoke = document.createElement('button');
       revoke.className = 'secondary device-revoke';
@@ -759,7 +759,7 @@ function showHosting(st) {
     $(id).hidden = !visible;
     $(id).textContent = label;
   };
-  customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause relay' : 'Resume relay');
+  customize('relay-toggle', !!st, st?.relay_enabled ? 'Pause CollieSocket' : 'Resume CollieSocket');
   customize('local-toggle', !!st, local ? 'Turn off local server' : 'Turn on local server');
   customize('start-stop', desktopTransport || (!!webToken && !['loading', 'unreachable'].includes(hostingState)), st ? 'Stop all background services' : 'Start background services');
 
@@ -1047,11 +1047,11 @@ $('relay-toggle').addEventListener('click', ({ currentTarget }) => {
   if (!hosting) return;
   const enabling = !hosting.relay_enabled;
   hostAction('relay', currentTarget, 'services-message', 'set_relay', { enabled: enabling }, {
-    pending: enabling ? 'Resuming CollieSocket relay…' : 'Pausing CollieSocket relay…',
+    pending: enabling ? 'Resuming CollieSocket…' : 'Pausing CollieSocket…',
     success: enabling
-      ? (hosting.enrolled ? 'CollieSocket relay resumed.' : 'CollieSocket relay is ready to start once a device is paired.')
-      : 'CollieSocket relay paused. Push servers and other services stay running.',
-    failurePrefix: enabling ? 'Could not resume the relay' : 'Could not pause the relay'
+      ? (hosting.enrolled ? 'CollieSocket resumed.' : 'CollieSocket is ready to start once a device is paired.')
+      : 'CollieSocket paused. Push servers and other services stay running.',
+    failurePrefix: enabling ? 'Could not resume CollieSocket' : 'Could not pause CollieSocket'
   });
 });
 $('local-toggle').addEventListener('click', ({ currentTarget }) => {
@@ -1575,9 +1575,9 @@ function syncMolly(busy) {
   if (fixed) origin.value = fixed;
   else if (!origin.value) origin.value = primary?.endpoint_origin || hosting?.remote?.public_url || '';
   origin.readOnly = !!fixed;
-  $('molly-state').textContent = active ? 'Molly wakes on · ' + active : 'Molly wakes off';
+  $('molly-state').textContent = active ? 'Molly notifications on · ' + active : 'Molly notifications off';
   $('molly-toggle').hidden = !active && !primary;
-  $('molly-toggle').textContent = active ? 'Turn off Molly wakes' : 'Resume Molly wakes';
+  $('molly-toggle').textContent = active ? 'Turn off Molly notifications' : 'Resume Molly notifications';
   $('molly-toggle').disabled = busy || (!active && !origin.value.trim());
   $('molly-qr-show').disabled = busy;
   $('molly-import').disabled = busy || !origin.value.trim() || !$('molly-input').value.trim();
@@ -1596,7 +1596,7 @@ $('molly-qr-show').addEventListener('click', async () => {
     $('molly-box').hidden = false;
     $('molly-qr-show').textContent = 'Hide Molly QR';
     feedback('molly-message', '');
-  } catch { feedback('molly-message', 'Could not load the relay key. Check background services.', 'bad'); }
+  } catch { feedback('molly-message', 'Couldn’t create the Molly QR code. Check that CollieSocket is running.', 'bad'); }
 });
 async function saveMolly(trigger, importing) {
   if (!desktopTransport || trigger.disabled) return;
@@ -1614,13 +1614,13 @@ async function saveMolly(trigger, importing) {
     return;
   }
   const replace = importing && (hosting.devices || []).some(d => d.mode === 'molly_primary' && d.account_id === account);
-  const title = replace ? 'Replace Molly registration?' : origin ? 'Enable Molly wakes?' : 'Turn off Molly wakes?';
+  const title = replace ? 'Replace Molly registration?' : origin ? 'Enable Molly notifications?' : 'Turn off Molly notifications?';
   const paragraphs = origin ? [
-    (account ? 'Account ending in ' + account.slice(-8) + '. ' : '') + 'Molly will receive generic, unencrypted wakes through ' + origin + '. Only current accounts and this server will be allowed.',
-    replace ? 'All linked Collie receivers for this account will lose push access. Pair them again after replacing Molly.' : 'Collie devices keep their encrypted wakes.'
-  ] : ['Molly will stop receiving wakes. Linked Collie receivers can continue receiving encrypted wakes.'];
+    (account ? 'Account ending in ' + account.slice(-8) + '. ' : '') + 'Molly will receive unencrypted notifications without message text through ' + origin + '. Only current accounts and this server will be allowed.',
+    replace ? 'Linked Collie devices on this account will stop receiving notifications. Pair them again after replacing Molly.' : 'Collie notifications stay encrypted.'
+  ] : ['CollieSocket will stop sending notifications to Molly. Linked Collie devices will still receive encrypted notifications.'];
   const fingerprint = routeFingerprint();
-  if (!await confirmAction({title, paragraphs, trigger, confirmLabel: replace ? 'Replace registration' : origin ? 'Enable wakes' : 'Turn off wakes',
+  if (!await confirmAction({title, paragraphs, trigger, confirmLabel: replace ? 'Replace registration' : origin ? 'Enable notifications' : 'Turn off notifications',
     guard: () => view === 'enroll' && !!hosting && routeFingerprint() === fingerprint && !pairingSession && !pendingActions.size})) return;
   pendingActions.add('molly');
   hostingStateEpoch++;
@@ -1630,8 +1630,8 @@ async function saveMolly(trigger, importing) {
     const result = await invoke('set_molly', {origin, parameters, replace});
     clearMolly();
     showHosting(result.status);
-    feedback('molly-message', result.provider_accepted === false ? 'Registered, but the server did not accept the test wake. Check your push server.'
-      : !origin ? 'Molly wakes turned off.' : 'Molly wakes enabled. Choose Add linked device to pair Collie.', result.provider_accepted === false ? 'bad' : 'ok');
+    feedback('molly-message', result.provider_accepted === false ? 'Registered, but the server did not accept the test notification. Check your push server.'
+      : !origin ? 'Molly notifications turned off.' : 'Molly notifications enabled. Choose Add linked device to pair Collie.', result.provider_accepted === false ? 'bad' : 'ok');
   } catch (error) {
     feedback('molly-message', typeof error === 'string' ? error : 'Check Accounts & devices and try again.', 'bad');
   } finally {
@@ -1654,7 +1654,7 @@ function updatePairingControls() {
     : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
     : !hosting ? 'Start background services in Overview to pair a phone.'
     : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
-    : hosting.molly_origin && !selectedAccount ? 'To add a new Collie account, turn off Molly wakes first in Accounts & devices. You can resume them after pairing.'
+    : hosting.molly_origin && !selectedAccount ? 'To add a new Collie account, turn off Molly notifications first in Accounts & devices. You can resume them after pairing.'
     : hosting.molly_origin ? 'Use ' + hosting.molly_origin + ' in your distributor.'
     : !canUseExternal ? 'Configure ntfy or Collie Fetch on your phone with Pack’s server below, then pair.'
     : managedPushReady ? 'Use Pack’s push server below (with ntfy or Collie Fetch) or any UnifiedPush distributor (ntfy, Sunup, Cheogram, Collie Fetch) on your phone.'
@@ -1668,8 +1668,8 @@ function updatePairingControls() {
   $('collie-link-help').hidden = !linked || !eligible;
   $('pair-intro').textContent = linked
     ? eligible ? `Keep your primary app. After linking Collie IM to ${label}, scan this computer’s QR in Collie to enable encrypted notifications.`
-      : 'This account has no verified active bridge. Return to Accounts & devices and check the account.'
-    : 'Scan with your primary phone. This gives the CollieSocket relay on this computer linked-device access to your Signal account. Only pair a computer you trust.';
+      : 'CollieSocket couldn’t verify this pairing. Go back to Accounts & devices and check the account.'
+    : 'Scan with your primary phone. This links CollieSocket on this computer to your Signal account as a device. Only pair a computer you trust.';
   const sameTarget = pairingAccount === selectedAccount;
   if (!sameTarget && pairingSession) {
     $('pair-other').textContent = $('pair-msg').classList.contains('bad')
@@ -1726,11 +1726,11 @@ function pairingErrorText(error, fallback) {
     case 'signal_protocol_error':
       return 'Pack could not reach Signal to receive the pairing request. Create a new QR, or use Share pairing request in Collie IM and paste it here.';
     case 'bridge_unavailable':
-      return 'The CollieSocket relay isn’t running, so a linked device can’t send its request through Signal. Start the relay, or use Share pairing request in Collie IM and paste it here.';
+      return 'CollieSocket isn’t running, so a linked device can’t send its request through Signal. Start CollieSocket, or use Share pairing request in Collie IM and paste it here.';
     case 'cancelled':
       return 'This QR was cancelled. Create a new QR when you’re ready to pair.';
     case 'not_found':
-      return 'No active encrypted Signal account is available for a linked device.';
+      return 'Pair your account with CollieSocket before adding a linked device.';
     case 'epoch_conflict':
     case 'idempotency_conflict':
     case 'invalid_enrollment':
@@ -1750,7 +1750,7 @@ function pairingErrorText(error, fallback) {
 }
 function signalUnavailableText(code) {
   return code === 'bridge_unavailable'
-    ? 'The CollieSocket relay isn’t running, so the linked device can’t send its request through Signal. Use Share pairing request in Collie IM and paste the request below.'
+    ? 'CollieSocket isn’t running, so the linked device can’t send its request through Signal. Use Share pairing request in Collie IM and paste the request below.'
     : 'Pack could not reach Signal, so Collie IM can’t send the request automatically. Use Share pairing request in Collie IM and paste the request below.';
 }
 const linkedAccountAdvice = 'Check that this device is linked to the selected Signal account. For a different account, choose Add account and scan with its primary phone.';
@@ -1827,7 +1827,7 @@ async function newPairing() {
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
     const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
-    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → Notification relay. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
+    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
     pairingSignal = { offer_seq: detail.signal?.offer_seq || 0, rejected_seq: detail.signal?.rejected_seq || 0, error: null };
     pairingFinishWaits = 0;
     $('pair-route-help').textContent = detail.transport === 'signal'

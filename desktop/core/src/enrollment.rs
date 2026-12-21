@@ -118,7 +118,9 @@ pub(crate) fn select_bridge<'a>(
             && account.is_none_or(|account| account == id))
         .then_some((id, bridge))
     });
-    let selected = bridges.next().ok_or("No active account bridge found")?;
+    let selected = bridges
+        .next()
+        .ok_or("CollieSocket could not find a paired account. Check Accounts & devices.")?;
     if bridges.any(|bridge| bridge != selected) {
         return Err("Choose an account to add a linked device".into());
     }

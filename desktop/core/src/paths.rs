@@ -168,7 +168,7 @@ pub fn logs_info(
     use crate::proto::{LogFileInfo, LogsInfo};
     let files = [
         ("supervisor", "supervisor.log", "Supervisor"),
-        ("colliesocket", "colliesocket.log", "CollieSocket relay"),
+        ("colliesocket", "colliesocket.log", "CollieSocket"),
         ("whistle_local", "whistle.log", "Local KDE push server"),
         (
             "whistle_public",

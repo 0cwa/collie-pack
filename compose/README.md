@@ -33,6 +33,8 @@ The `Containerfile.whistle` build verifies the pinned commit and compiles `colli
 
 ### Prebuilt images and custom overrides
 
+Maintainers publish images separately from app releases. Run the `compose` workflow on `main` with `push_images` enabled to publish to GHCR.
+
 Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`.
 
 All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).

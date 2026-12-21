@@ -660,6 +660,10 @@ fn relay(
     ready_listener: Option<Arc<TcpListener>>,
     wanted: bool,
 ) -> Sidecar {
+    let mut envs = env.to_vec();
+    if let Ok(Some(endpoint)) = crate::recovery::recovery_endpoint(dirs) {
+        envs.push(("MOLLY_RECOVERY_PORT".into(), endpoint.port.to_string()));
+    }
     let inherited_fds = ready_listener
         .map(|listener| {
             vec![InheritedFd {
@@ -677,7 +681,7 @@ fn relay(
                 dirs.colliesocket_config().display().to_string(),
                 "server".into(),
             ],
-            envs: env.to_vec(),
+            envs,
             inherited_fds,
             log: dirs.logs().join("colliesocket.log"),
             backoff: BACKOFF,
@@ -2010,7 +2014,14 @@ impl Supervisor {
                 let services = self.services.lock().unwrap();
                 let (devices, verified) = self.devices(&services.relay_env);
                 let enrolled = has_enrollment(&self.dirs, verified.then_some(&devices));
-                services.colliesocket.set_wanted(enabled && enrolled);
+                services.colliesocket.set_wanted(
+                    enabled
+                        && (enrolled
+                            || matches!(
+                                crate::recovery::recovery_endpoint(&self.dirs),
+                                Ok(Some(_))
+                            )),
+                );
                 drop(services);
                 self.status_reply()
             }
@@ -2445,7 +2456,9 @@ fn run_impl(
         &bins,
         &env,
         ready_listener.clone(),
-        !dirs.relay_paused().exists() && has_enrollment(&dirs, devices.as_deref()),
+        !dirs.relay_paused().exists()
+            && (has_enrollment(&dirs, devices.as_deref())
+                || matches!(crate::recovery::recovery_endpoint(&dirs), Ok(Some(_)))),
     );
     let mut route_error = None;
     let barkup = desktop_integration.then(|| {

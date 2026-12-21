@@ -498,6 +498,21 @@ fn parse_delivery_mode(value: Option<&str>) -> Result<pack_core::recovery::Deliv
 }
 
 #[tauri::command]
+fn recovery_endpoint(
+    app: tauri::State<App>,
+) -> Result<Option<pack_core::recovery::RecoveryEndpoint>, String> {
+    pack_core::recovery::recovery_endpoint(&app.dirs)
+}
+
+#[tauri::command]
+fn configure_recovery_endpoint(
+    app: tauri::State<App>,
+    endpoint: Option<pack_core::recovery::RecoveryEndpoint>,
+) -> Result<(), String> {
+    pack_core::recovery::configure_endpoint(&app.dirs, endpoint)
+}
+
+#[tauri::command]
 fn recovery_key_info(
     app: tauri::State<App>,
 ) -> Result<Option<pack_core::recovery::KeyInfo>, String> {
@@ -631,18 +646,15 @@ async fn recovery_enroll_receipt(
 }
 
 #[tauri::command]
-async fn recovery_reachability(
+async fn recovery_targets(
     app: tauri::State<'_, App>,
-    recovery_origin: Option<String>,
-) -> Result<pack_core::recovery::RecoveryReachability, String> {
+) -> Result<Vec<pack_core::recovery::RecoveryTargetView>, String> {
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let origin =
-            pack_core::recovery::configured_recovery_origin(&dirs, recovery_origin.as_deref());
-        pack_core::recovery::recovery_reachability_for_dirs(&dirs, origin.as_deref())
+        pack_core::recovery::recovery_targets(&dirs, &Bins::locate())
     })
     .await
-    .map_err(|error| error.to_string())
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -1006,10 +1018,12 @@ fn window() {
             logs_info,
             tuns_ssh_key,
             phone_login,
+            recovery_endpoint,
+            configure_recovery_endpoint,
             recovery_key_info,
             recovery_keygen,
             recovery_enroll_receipt,
-            recovery_reachability,
+            recovery_targets,
             recovery_lock,
             recovery_erase,
             recovery_status,

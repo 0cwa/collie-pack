@@ -298,13 +298,18 @@
       <p class="row"><button id="recovery-keygen" type="button" class="secondary">Create owner recovery key</button></p>
       <p id="recovery-key-msg" role="status" hidden></p>
       <div id="recovery-reachability-box" class="recovery-subpanel" data-capability="desktop">
-        <dl class="facts">
-          <div>
-            <dt>Recovery reachability</dt>
-            <dd><span id="recovery-reachability-badge" class="badge neutral">Checking…</span> <span id="recovery-reachability-summary" class="note"></span></dd>
-          </div>
-        </dl>
-        <p class="row"><button id="recovery-reachability-refresh" type="button" class="secondary">Check recovery reachability</button></p>
+        <details>
+          <summary>Set up recovery after unlinking</summary>
+          <p class="note">Choose a separate HTTPS address for phones to check in with CollieSocket. Configure your reverse proxy to forward only POST requests to /v1/recovery/check-pending and /v1/recovery/ack on the local port. Pack does not set up the proxy.</p>
+          <label>Recovery address<input id="recovery-origin" type="url" placeholder="https://recovery.example.org"></label>
+          <label>Local port<input id="recovery-port" type="number" min="1024" max="65535" value="18022"></label>
+          <p class="row"><button type="button" id="recovery-enable">Save and enable</button>
+          <button type="button" id="recovery-disable" class="secondary">Disable listener</button></p>
+          <p role="status" id="recovery-config-msg" hidden></p>
+        </details>
+        <h3>Phones enrolled for recovery</h3>
+        <div id="recovery-targets" aria-live="polite"></div>
+        <p class="row"><button id="recovery-reachability-refresh" type="button" class="secondary">Refresh enrolled phones</button></p>
       </div>
       <div id="recovery-enroll-box" class="recovery-subpanel" data-capability="desktop">
         <p class="row"><button id="recovery-enroll-toggle" type="button" class="secondary" aria-expanded="false" aria-controls="recovery-enroll-form">Enroll recovery receipt</button></p>
@@ -338,10 +343,7 @@
         <p id="recovery-enroll-msg" role="status" hidden></p>
       </div>
     </details>
-    <datalist id="recovery-products">
-      <option value="collieim-android"></option>
-      <option value="collieim-android-trailblazer"></option>
-    </datalist>
+
       <h3>Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts notifications and can update your push address automatically. Legacy MollySocket sends unencrypted alerts without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>

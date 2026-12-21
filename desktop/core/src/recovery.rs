@@ -331,14 +331,56 @@ pub fn parse_configured_recovery_port(config_toml: &str) -> Option<u16> {
     None
 }
 
-/// Resolve the explicit HTTPS recovery origin, falling back to the saved
-/// Pack public route URL when `explicit_origin` is absent or blank.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct RecoveryEndpoint {
+    pub origin: String,
+    pub port: u16,
+}
+
+impl RecoveryEndpoint {
+    fn validated(self) -> Result<Self, String> {
+        if self.port < 1024 {
+            return Err("Choose a loopback port from 1024 to 65535.".into());
+        }
+        Ok(Self {
+            origin: crate::remote::https_origin(&self.origin)?,
+            port: self.port,
+        })
+    }
+}
+
+pub fn recovery_endpoint(dirs: &Dirs) -> Result<Option<RecoveryEndpoint>, String> {
+    let path = dirs.recovery_dir().join("endpoint.json");
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let bytes = read_private_bounded_file(&path, "Missing recovery settings", "Recovery settings")?;
+    let endpoint: RecoveryEndpoint =
+        serde_json::from_slice(&bytes).map_err(|_| "Invalid recovery settings")?;
+    endpoint.validated().map(Some)
+}
+
+pub fn configure_endpoint(dirs: &Dirs, endpoint: Option<RecoveryEndpoint>) -> Result<(), String> {
+    let path = dirs.recovery_dir().join("endpoint.json");
+    if let Some(endpoint) = endpoint {
+        let bytes = serde_json::to_vec(&endpoint.validated()?).map_err(|e| e.to_string())?;
+        crate::private::directory(&dirs.recovery_dir()).map_err(|e| e.to_string())?;
+        crate::remote::write_private(&path, &bytes)
+    } else {
+        match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+// The notification origin need not forward recovery requests.
 pub fn configured_recovery_origin(dirs: &Dirs, explicit_origin: Option<&str>) -> Option<String> {
-    explicit_origin
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .or_else(|| dirs.remote().load().map(|c| c.route.public_url()))
+    match explicit_origin {
+        Some(raw) => crate::remote::https_origin(raw).ok(),
+        None => recovery_endpoint(dirs).ok().flatten().map(|e| e.origin),
+    }
 }
 
 /// Configuration alone cannot establish that any particular phone has checked in.
@@ -1014,7 +1056,7 @@ pub fn has_consented_unlinked_erase_grant(
     Ok(read_consented_unlinked_erase_grant(dirs, account_id, receiver_id)?.is_some())
 }
 
-fn list_consented_unlinked_erase_grants(dirs: &Dirs) -> Result<Vec<RecoveryOptInReceipt>, String> {
+fn list_verified_grants(dirs: &Dirs) -> Result<Vec<RecoveryOptInReceipt>, String> {
     let grants_dir = dirs.recovery_grants_dir();
     let entries = match fs::read_dir(&grants_dir) {
         Ok(entries) => entries,
@@ -1039,7 +1081,7 @@ fn list_consented_unlinked_erase_grants(dirs: &Dirs) -> Result<Vec<RecoveryOptIn
         let Some((acct, recv)) = stem.split_once('_') else {
             continue;
         };
-        if let Some(grant) = read_consented_unlinked_erase_grant(dirs, acct, recv)? {
+        if let Some(grant) = read_verified_grant(dirs, acct, recv)? {
             out.push(grant);
         }
     }
@@ -1088,7 +1130,10 @@ pub fn validate_target_for_dirs(
             if active_err.contains("ambiguous") {
                 return Err(active_err);
             }
-            let grants = list_consented_unlinked_erase_grants(dirs)?;
+            let grants: Vec<_> = list_verified_grants(dirs)?
+                .into_iter()
+                .filter(|g| g.erase_allowed && g.erase_after_unlink_consented)
+                .collect();
             let mut all_accounts: BTreeSet<String> =
                 distinct_accounts.iter().map(|s| (*s).to_owned()).collect();
             for g in &grants {
@@ -1653,16 +1698,57 @@ pub fn query_grant_status_with(
     account_id: &str,
     receiver_id: &str,
 ) -> Result<RecoveryReachability, String> {
-    if parse_uuidv4(account_id).is_err() || parse_uuidv4(receiver_id).is_err() {
-        return Err("Account ID and receiver ID must be valid lowercase UUIDv4.".into());
-    }
-    let config_path = dirs.colliesocket_config();
-    if !config_path.is_file() {
-        return Ok(RecoveryReachability::Unsupported);
-    }
     let Some(receipt) = read_verified_grant(dirs, account_id, receiver_id)? else {
         return Ok(RecoveryReachability::Unsupported);
     };
+    Ok(target_status(dirs, bins, &receipt)?.0)
+}
+
+#[derive(Serialize)]
+pub struct RecoveryTargetView {
+    account_id: String,
+    receiver_id: String,
+    product: String,
+    installation_id: String,
+    enrollment_generation: u64,
+    erase_allowed: bool,
+    erase_after_unlink_consented: bool,
+    unlinked: bool,
+    reachability: RecoveryReachability,
+}
+
+/// List verified recovery installations independently of messaging enrollment.
+pub fn recovery_targets(dirs: &Dirs, bins: &Bins) -> Result<Vec<RecoveryTargetView>, String> {
+    list_verified_grants(dirs)?
+        .into_iter()
+        .map(|r| {
+            let (reachability, unlinked) = target_status(dirs, bins, &r)?;
+            Ok(RecoveryTargetView {
+                account_id: r.account_id,
+                receiver_id: r.receiver_id,
+                product: r.product,
+                installation_id: r.installation_id,
+                enrollment_generation: r.enrollment_generation,
+                erase_allowed: r.erase_allowed,
+                erase_after_unlink_consented: r.erase_after_unlink_consented,
+                unlinked,
+                reachability,
+            })
+        })
+        .collect()
+}
+
+fn target_status(
+    dirs: &Dirs,
+    bins: &Bins,
+    receipt: &RecoveryOptInReceipt,
+) -> Result<(RecoveryReachability, bool), String> {
+    let config_path = dirs.colliesocket_config();
+    if !config_path.is_file() {
+        return Ok((RecoveryReachability::Unsupported, false));
+    }
+    let account_id = receipt.account_id.as_str();
+    let receiver_id = receipt.receiver_id.as_str();
     let (status, out, _) = enrollment::run_with_input(
         crate::process::command(&bins.colliesocket)
             .arg("-c")
@@ -1680,11 +1766,14 @@ pub fn query_grant_status_with(
         None,
     )?;
     if !status.success() {
-        return Ok(RecoveryReachability::Unreachable);
+        return Ok((RecoveryReachability::Unsupported, false));
     }
     let value: Value = serde_json::from_str(out.trim())
         .map_err(|_| "CollieSocket returned an invalid recovery grant status.".to_string())?;
-    Ok(observed_status(&receipt, &value))
+    Ok((
+        observed_status(receipt, &value),
+        value["link_state"] == "unlinked",
+    ))
 }
 
 fn observed_status(receipt: &RecoveryOptInReceipt, value: &Value) -> RecoveryReachability {
@@ -2634,6 +2723,35 @@ exit 1"#,
     }
 
     #[test]
+    fn recovery_endpoint_is_opt_in_and_rejects_invalid_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(tmp.path());
+        assert_eq!(recovery_endpoint(&dirs).unwrap(), None);
+        let good = RecoveryEndpoint {
+            origin: "https://recovery.example.org".into(),
+            port: 18022,
+        };
+        configure_endpoint(&dirs, Some(good.clone())).unwrap();
+        for (origin, port) in [
+            ("http://example.org", 18022),
+            ("https://example.org/admin", 18022),
+            ("https://example.org", 0),
+        ] {
+            assert!(configure_endpoint(
+                &dirs,
+                Some(RecoveryEndpoint {
+                    origin: origin.into(),
+                    port
+                })
+            )
+            .is_err());
+            assert_eq!(recovery_endpoint(&dirs).unwrap(), Some(good.clone()));
+        }
+        configure_endpoint(&dirs, None).unwrap();
+        assert_eq!(configured_recovery_origin(&dirs, None), None);
+    }
+
+    #[test]
     fn reachability_helper_distinguishes_unsupported_unreachable_and_armed() {
         assert_eq!(
             recovery_reachability(None, Some("https://push.example.org")),
@@ -3122,6 +3240,10 @@ exit 1"#,
         let local_only =
             enroll_recovery_receipt_with(&dirs, &missing_bins, &receipt_bytes).unwrap();
         assert!(!local_only.relay_confirmed);
+        let targets = recovery_targets(&dirs, &missing_bins).unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].installation_id, INSTALL_ID);
+        assert_eq!(targets[0].reachability, RecoveryReachability::Unsupported);
         assert_eq!(local_only.grant_revision, None);
         assert!(local_only.device_fingerprint.contains('-'));
         assert!(has_consented_unlinked_erase_grant(&dirs, ACCOUNT_A, RECEIVER_1).unwrap());

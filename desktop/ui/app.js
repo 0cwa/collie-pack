@@ -259,9 +259,16 @@ let activeKeygenPrompt = null;
 let activeLockPrompt = null;
 let activeEraseConfirm = null;
 
-function recoveryDeliveryText(state) {
+function recoveryDeliveryText(state, outcome) {
+  if (state === 'acked') {
+    return {
+      rejected: 'The phone rejected the request.',
+      failed: 'The phone reported a failure.',
+      locked: 'The phone reported that Collie IM was locked.'
+    }[outcome] || 'The phone acknowledged the request. Data removal cannot be confirmed.';
+  }
   return {
-    queued: 'Queued locally in CollieSocket — not sent to the push provider yet.',
+    queued: 'Waiting for delivery through CollieSocket.',
     accepted_by_provider: 'Accepted by push provider — not proof the device received or ran it',
     expired: 'Expired before the push provider accepted it.',
     provider_rejected: 'Rejected by the push provider (HTTP 401/403).',
@@ -319,44 +326,365 @@ function recoveryPublicKeyFingerprint(publicKeyB64) {
   return parts.join('-');
 }
 
-function showRecoveryReachability(state) {
+let recoveryRefresh = 0;
+async function refreshRecoveryReachability() {
   if (!desktopTransport) return;
-  const badge = $('recovery-reachability-badge');
-  const summary = $('recovery-reachability-summary');
-  if (!badge || !summary) return;
-  if (state === 'armed') {
-    badge.textContent = 'Armed';
-    badge.className = 'badge';
-    summary.textContent = 'Recovery check/ack listener is reachable and backed by a recorded phone-authenticated check on an enrolled receipt.';
-  } else if (state === 'unreachable') {
-    badge.textContent = 'Unreachable';
-    badge.className = 'badge warn';
-    summary.textContent = 'Recovery endpoint is configured, but no phone-authenticated check has succeeded or the local recovery listener is unreachable.';
-  } else if (state === 'unsupported') {
-    badge.textContent = 'Unsupported';
-    badge.className = 'badge neutral';
-    summary.textContent = 'Recovery check/ack reachability is unsupported until a recovery port and HTTPS public route are configured.';
-  } else {
-    badge.textContent = 'Unavailable';
-    badge.className = 'badge neutral';
-    summary.textContent = 'Recovery reachability status is not available yet.';
+  const seq = ++recoveryRefresh;
+  const list = $('recovery-targets');
+  if (!list) return;
+  try {
+    const targets = await invoke('recovery_targets');
+    if (seq !== recoveryRefresh) return;
+    list.replaceChildren(...targets.map(recoveryTargetDetails));
+    if (!targets.length) list.textContent = 'No phones enrolled for recovery on this computer.';
+  } catch {
+    if (seq === recoveryRefresh) list.textContent = 'Could not check enrolled phones. Refresh to try again.';
   }
 }
 
-async function refreshRecoveryReachability() {
-  if (!desktopTransport) return;
-  try {
-    const state = await invoke('recovery_reachability', { recoveryOrigin: null });
-    showRecoveryReachability(state);
-  } catch (error) {
-    const badge = $('recovery-reachability-badge');
-    const summary = $('recovery-reachability-summary');
-    if (badge) {
-      badge.textContent = 'Error';
-      badge.className = 'badge warn';
-    }
-    if (summary) summary.textContent = errorDetail(error) || 'Could not check recovery reachability.';
+function recoveryTargetDetails(device) {
+  const accessibleName = device.product + ' · installation …' + device.installation_id.slice(-8);
+  const details = document.createElement('details');
+  details.className = 'device-recovery-details';
+  const summary = document.createElement('summary');
+  summary.textContent = accessibleName + (device.unlinked ? ' · Unlinked, erase only' : '');
+  const recKey = recoveryDeviceKey(device) + ":" + device.installation_id + ":" + device.enrollment_generation;
+  const savedDraft = recoveryDrafts.get(recKey) || {};
+  const draft = {
+    deliveryMode: device.unlinked ? 'until_reconnect' : 'bounded_ttl',
+    ttlSeconds: savedDraft.ttlSeconds ?? '3600',
+    open: savedDraft.open ?? false
+  };
+  details.open = !!draft.open;
+  details.addEventListener('toggle', () => {
+    draft.open = details.open;
+    recoveryDrafts.set(recKey, draft);
+  });
+
+  const fields = document.createElement('div');
+  fields.className = 'fields device-recovery-fields';
+
+  const modeLabel = document.createElement('label');
+  modeLabel.textContent = 'Delivery mode';
+  const modeSelect = document.createElement('select');
+  for (const [modeVal, label] of [
+    ['bounded_ttl', 'For up to 24 hours'],
+    ['until_reconnect', 'Until the phone reconnects (erase only)']
+  ]) {
+    if (modeVal === 'bounded_ttl' && device.unlinked) continue;
+    if (modeVal === 'until_reconnect' && (!device.erase_after_unlink_consented || device.reachability !== 'armed')) continue;
+    const opt = document.createElement('option');
+    opt.value = modeVal;
+    opt.textContent = label;
+    modeSelect.append(opt);
   }
+  modeSelect.value = draft.deliveryMode;
+  modeLabel.append(modeSelect);
+
+  const ttlLabel = document.createElement('label');
+  ttlLabel.textContent = 'Delivery window (up to 24h)';
+  const ttlSelect = document.createElement('select');
+  for (const [secs, label] of [['3600', '1 hour (3600s)'], ['21600', '6 hours (21600s)'], ['86400', '24 hours (86400s)']]) {
+    const opt = document.createElement('option');
+    opt.value = secs;
+    opt.textContent = label;
+    ttlSelect.append(opt);
+  }
+  ttlSelect.value = draft.ttlSeconds;
+  ttlLabel.append(ttlSelect);
+
+  const modeNote = document.createElement('p');
+  modeNote.className = 'note';
+  modeNote.textContent = 'The request stays on CollieSocket until the phone checks in or you cancel. Once the phone accepts, cancellation may be too late.';
+
+  fields.append(modeLabel, ttlLabel);
+
+  const actions = document.createElement('div');
+  actions.className = 'row';
+  const lockBtn = document.createElement('button');
+  lockBtn.type = 'button';
+  lockBtn.className = 'secondary device-recovery-lock';
+  lockBtn.textContent = 'Lock Collie IM';
+  lockBtn.hidden = device.unlinked;
+  lockBtn.setAttribute('aria-label', `Lock linked device ${accessibleName}`);
+
+  const eraseBtn = document.createElement('button');
+  eraseBtn.type = 'button';
+  eraseBtn.className = 'danger device-recovery-erase';
+  eraseBtn.textContent = 'Erase Collie IM data…';
+  eraseBtn.hidden = !device.erase_allowed;
+  eraseBtn.setAttribute('aria-label', `Erase linked device ${accessibleName}`);
+  actions.append(lockBtn, eraseBtn);
+
+  const syncModeState = () => {
+    const untilReconnect = modeSelect.value === 'until_reconnect';
+    ttlSelect.disabled = untilReconnect;
+    modeNote.hidden = !untilReconnect;
+    lockBtn.dataset.modeDisabled = untilReconnect ? '1' : '';
+    lockBtn.disabled = untilReconnect || recoveryBusy || pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  };
+  const syncDraft = () => {
+    draft.deliveryMode = modeSelect.value;
+    draft.ttlSeconds = ttlSelect.value;
+    recoveryDrafts.set(recKey, draft);
+    syncModeState();
+  };
+  for (const input of [modeSelect, ttlSelect]) {
+    input.addEventListener('input', syncDraft);
+    input.addEventListener('change', syncDraft);
+  }
+  syncModeState();
+
+  const msg = document.createElement('p');
+  msg.setAttribute('role', 'status');
+  msg.hidden = true;
+
+  const statusBox = document.createElement('div');
+  statusBox.className = 'device-recovery-status';
+  const renderRecoveryStatus = (res) => {
+    statusBox.replaceChildren();
+    if (!res) {
+      statusBox.hidden = true;
+      return;
+    }
+    statusBox.hidden = false;
+    const stateLine = document.createElement('p');
+    const stateBadge = document.createElement('strong');
+    stateBadge.textContent = res.state;
+    stateLine.append(stateBadge, ' — ', recoveryDeliveryText(res.state, res.ack_outcome));
+    const metaLine = document.createElement('p');
+    metaLine.className = 'note';
+    const parts = [`Command: ${res.command_id}`];
+    if (res.delivery_mode) parts.push(`Mode: ${res.delivery_mode}`);
+    if (typeof res.expires_at === 'number' && res.expires_at > 0) {
+      const utc = new Date(res.expires_at * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+      parts.push(`Expires: ${utc}`);
+    } else if (res.delivery_mode === 'until_reconnect') {
+      parts.push('Expires: until reconnect');
+    }
+    if (typeof res.http_status === 'number') parts.push(`HTTP ${res.http_status}`);
+    metaLine.textContent = parts.join(' · ');
+    const cancelNoteText = recoveryCancelNotes.get(recKey);
+    const checkRow = document.createElement('p');
+    checkRow.className = 'row';
+    const checkBtn = document.createElement('button');
+    checkBtn.type = 'button';
+    checkBtn.className = 'secondary device-recovery-check';
+    checkBtn.textContent = 'Refresh delivery status';
+    checkBtn.addEventListener('click', async () => {
+      if (recoveryBusy) return;
+      recoveryBusy = true;
+      syncHostControls();
+      msg.hidden = true;
+      try {
+        const updated = await invoke('recovery_status', { commandId: res.command_id });
+        const merged = { ...res, ...updated, device_receipt_verified: false };
+        recoveryResults.set(recKey, merged);
+        renderRecoveryStatus(merged);
+      } catch (error) {
+        msg.className = 'bad';
+        msg.textContent = errorDetail(error) || 'Could not refresh delivery status.';
+        msg.hidden = false;
+      } finally {
+        recoveryBusy = false;
+        syncHostControls();
+      }
+    });
+    checkRow.append(checkBtn);
+    if (res.state === 'queued' || res.state === 'accepted_by_provider') {
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'secondary device-recovery-cancel';
+      cancelBtn.textContent = 'Cancel pending command';
+      cancelBtn.addEventListener('click', async () => {
+        if (recoveryBusy) return;
+        recoveryBusy = true;
+        syncHostControls();
+        msg.hidden = true;
+        try {
+          const cancelled = await invoke('recovery_cancel', { commandId: res.command_id });
+          const note = `${cancelled.warning} (cancelled_on_relay=${cancelled.cancelled_on_relay}, device_cancelled_verified=false).`;
+          recoveryCancelNotes.set(recKey, note);
+          const next = cancelled.cancelled_on_relay
+            ? { ...res, state: 'cancelled', device_receipt_verified: false }
+            : res;
+          recoveryResults.set(recKey, next);
+          renderRecoveryStatus(next);
+        } catch (error) {
+          msg.className = 'bad';
+          msg.textContent = errorDetail(error) || 'Could not cancel recovery command.';
+          msg.hidden = false;
+        } finally {
+          recoveryBusy = false;
+          syncHostControls();
+        }
+      });
+      checkRow.append(cancelBtn);
+    }
+    statusBox.append(stateLine, metaLine);
+    if (cancelNoteText) {
+      const cancelNote = document.createElement('p');
+      cancelNote.className = 'note';
+      cancelNote.textContent = cancelNoteText;
+      statusBox.append(cancelNote);
+    }
+    statusBox.append(checkRow);
+  };
+  renderRecoveryStatus(recoveryResults.get(recKey));
+
+  const readValidatedInputs = (forAction) => {
+    msg.hidden = true;
+    if (!recoveryKeyInfo) {
+      msg.className = 'bad';
+      msg.textContent = 'Create an owner recovery key above before sending a lock or erase command.';
+      msg.hidden = false;
+      return null;
+    }
+    const product = device.product;
+    const installationId = device.installation_id;
+    const generation = device.enrollment_generation;
+    const deliveryMode = modeSelect.value === 'until_reconnect' ? 'until_reconnect' : 'bounded_ttl';
+    const ttlSeconds = deliveryMode === 'bounded_ttl' ? Number(ttlSelect.value) : null;
+    if (deliveryMode === 'until_reconnect' && forAction !== 'erase') {
+      msg.className = 'bad';
+      msg.textContent = 'Until-reconnect delivery is only allowed for erase commands (lock requires Bounded TTL).';
+      msg.hidden = false;
+      return null;
+    }
+    if (!product || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(product)) {
+      msg.className = 'bad';
+      msg.textContent = 'Enter a valid product identifier (for example collieim-android).';
+      msg.hidden = false;
+      return null;
+    }
+    if (!isValidUuidV4(installationId)) {
+      msg.className = 'bad';
+      msg.textContent = 'Enter the valid lowercase UUIDv4 installation ID from Collie IM.';
+      msg.hidden = false;
+      return null;
+    }
+    if (!Number.isInteger(generation) || generation < 1) {
+      msg.className = 'bad';
+      msg.textContent = 'Enrollment generation must be a whole number of 1 or higher.';
+      msg.hidden = false;
+      return null;
+    }
+    if (deliveryMode === 'bounded_ttl' && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400)) {
+      msg.className = 'bad';
+      msg.textContent = 'Delivery window must be between 1 second and 24 hours (86400s).';
+      msg.hidden = false;
+      return null;
+    }
+    return { product, installationId, generation, deliveryMode, ttlSeconds };
+  };
+
+  lockBtn.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    const params = readValidatedInputs('lock');
+    if (!params) return;
+    const expiry = formatExpiryPreview(params.ttlSeconds);
+    const passphrase = await confirmRecoveryLock({
+      title: `Lock ${accessibleName}?`,
+      trigger: currentTarget,
+      paragraphs: [
+        `Product: ${params.product}`,
+        `Installation ID: ${params.installationId}`,
+        `Enrollment generation: ${params.generation}`,
+        `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`,
+        'CollieSocket will encrypt and forward the signed lock command to the push server. Push server acceptance is not proof that the linked device received or ran it.'
+      ]
+    });
+    if (!passphrase) return;
+    recoveryBusy = true;
+    syncHostControls();
+    msg.hidden = true;
+    try {
+      const res = await invoke('recovery_lock', {
+        accountId: device.account_id,
+        receiverId: device.receiver_id,
+        product: params.product,
+        installationId: params.installationId,
+        enrollmentGeneration: params.generation,
+        deliveryMode: params.deliveryMode,
+        ttlSeconds: params.ttlSeconds,
+        passphrase
+      });
+      recoveryCancelNotes.delete(recKey);
+      recoveryResults.set(recKey, res);
+      renderRecoveryStatus(res);
+    } catch (error) {
+      msg.className = 'bad';
+      msg.textContent = errorDetail(error) || 'Could not send lock command.';
+      msg.hidden = false;
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+
+  eraseBtn.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    const params = readValidatedInputs('erase');
+    if (!params) return;
+    const windowSummary = params.deliveryMode === 'until_reconnect'
+      ? 'Delivery mode: until_reconnect (erase-only; queued until device reconnects or cancelled)'
+      : (() => {
+        const expiry = formatExpiryPreview(params.ttlSeconds);
+        return `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`;
+      })();
+    const allowedConfirmations = [params.installationId];
+    const expectedHint = params.installationId;
+    const unlocked = await confirmRecoveryErase({
+      title: `Erase ${accessibleName}?`,
+      trigger: currentTarget,
+      allowedConfirmations,
+      expectedHint,
+      paragraphs: [
+        'Every local Collie account in this installation will be cleared. Nothing deletes the Signal account, linked peers, external backups, exports, or other apps.',
+        `Product: ${params.product} · Installation ID: ${params.installationId} · Generation: ${params.generation}`,
+        windowSummary,
+        'Push server acceptance is not proof that the linked device received or erased its data.'
+      ]
+    });
+    if (!unlocked) return;
+    recoveryBusy = true;
+    syncHostControls();
+    msg.hidden = true;
+    try {
+      const res = await invoke('recovery_erase', {
+        accountId: device.account_id,
+        receiverId: device.receiver_id,
+        product: params.product,
+        installationId: params.installationId,
+        enrollmentGeneration: params.generation,
+        deliveryMode: params.deliveryMode,
+        ttlSeconds: params.ttlSeconds,
+        confirmation: unlocked.confirmation,
+        passphrase: unlocked.passphrase
+      });
+      recoveryCancelNotes.delete(recKey);
+      recoveryResults.set(recKey, res);
+      renderRecoveryStatus(res);
+    } catch (error) {
+      msg.className = 'bad';
+      msg.textContent = errorDetail(error) || 'Could not send erase command.';
+      msg.hidden = false;
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+
+  const ready = device.reachability === 'armed';
+  const unavailable = device.reachability === 'unsupported' || (device.unlinked && !ready);
+  fields.hidden = actions.hidden = unavailable;
+  if (unavailable) modeNote.hidden = true;
+  const note = document.createElement('p');
+  note.textContent = ready ? 'This phone has checked in with CollieSocket. Delivery is not guaranteed.'
+    : unavailable ? 'Recovery unavailable. Check the enrollment and refresh this list.'
+    : 'Waiting for this phone to check in. Only timed delivery is available.';
+  details.append(summary, note, fields, modeNote, actions, msg, statusBox);
+  return details;
 }
 
 let inspectedReceiptState = null;
@@ -619,6 +947,26 @@ $('recovery-lock-dialog')?.addEventListener('cancel', (event) => { event.prevent
 $('recovery-lock-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-lock-dialog')) finishLockPrompt(false); });
 
 if (desktopTransport) {
+  const originField = $('recovery-origin');
+  const portField = $('recovery-port');
+  const saveEndpoint = async enabled => {
+    const endpoint = enabled ? { origin: originField.value.trim(), port: Number(portField.value) } : null;
+    try {
+      await invoke('configure_recovery_endpoint', { endpoint });
+      if (!enabled) originField.value = '';
+      feedback('recovery-config-msg', 'Restart Pack background services to apply this change. Changing the address also requires updating the phone.', 'ok');
+    } catch (error) {
+      feedback('recovery-config-msg', errorDetail(error) || 'Could not save recovery settings.', 'bad');
+    }
+  };
+  $('recovery-enable')?.addEventListener('click', () => saveEndpoint(true));
+  $('recovery-disable')?.addEventListener('click', () => saveEndpoint(false));
+  void invoke('recovery_endpoint').then(endpoint => {
+    if (endpoint && !originField.value) {
+      originField.value = endpoint.origin;
+      portField.value = endpoint.port;
+    }
+  }).catch(() => feedback('recovery-config-msg', 'Could not load recovery settings.', 'bad'));
   $('recovery-keygen')?.addEventListener('click', async ({ currentTarget }) => {
     if (recoveryBusy) return;
     const isRotate = !!recoveryKeyInfo;
@@ -1191,384 +1539,6 @@ function showDevices(st) {
         } finally { revoke.disabled = false; }
       });
       item.append(revoke);
-      const distinctAccounts = new Set(devices.map(d => d.account_id).filter(Boolean));
-      const recoveryBox = document.createElement('div');
-      recoveryBox.className = 'device-recovery';
-      recoveryBox.dataset.capability = 'desktop';
-      recoveryBox.hidden = !desktopTransport;
-      if (distinctAccounts.size > 1) {
-        const multiNote = document.createElement('p');
-        multiNote.className = 'note';
-        multiNote.textContent = 'Lost-device recovery currently supports only one Signal account per CollieSocket setup.';
-        recoveryBox.append(multiNote);
-      } else {
-        const details = document.createElement('details');
-        details.className = 'device-recovery-details';
-        const summary = document.createElement('summary');
-        summary.textContent = 'Lost-device recovery';
-        const recKey = recoveryDeviceKey(device);
-        const savedDraft = recoveryDrafts.get(recKey) || {};
-        const draft = {
-          product: savedDraft.product ?? device.product ?? 'collieim-android',
-          installationId: savedDraft.installationId ?? device.installation_id ?? '',
-          generation: savedDraft.generation ?? String(device.enrollment_generation ?? 1),
-          deliveryMode: savedDraft.deliveryMode ?? 'bounded_ttl',
-          ttlSeconds: savedDraft.ttlSeconds ?? '3600',
-          open: savedDraft.open ?? false
-        };
-        details.open = !!draft.open;
-        details.addEventListener('toggle', () => {
-          draft.open = details.open;
-          recoveryDrafts.set(recKey, draft);
-        });
-
-        const fields = document.createElement('div');
-        fields.className = 'fields device-recovery-fields';
-
-        const productLabel = document.createElement('label');
-        productLabel.textContent = 'App edition (product)';
-        const productInput = document.createElement('input');
-        productInput.type = 'text';
-        productInput.setAttribute('list', 'recovery-products');
-        productInput.autocomplete = 'off';
-        productInput.spellcheck = false;
-        productInput.value = draft.product;
-        productLabel.append(productInput);
-
-        const installLabel = document.createElement('label');
-        installLabel.textContent = 'Installation ID';
-        const installInput = document.createElement('input');
-        installInput.type = 'text';
-        installInput.placeholder = 'UUIDv4 from Collie IM';
-        installInput.autocomplete = 'off';
-        installInput.spellcheck = false;
-        installInput.value = draft.installationId;
-        installLabel.append(installInput);
-
-        const genLabel = document.createElement('label');
-        genLabel.textContent = 'Enrollment generation';
-        const genInput = document.createElement('input');
-        genInput.type = 'number';
-        genInput.min = '1';
-        genInput.step = '1';
-        genInput.value = draft.generation;
-        genLabel.append(genInput);
-
-        const modeLabel = document.createElement('label');
-        modeLabel.textContent = 'Delivery mode';
-        const modeSelect = document.createElement('select');
-        for (const [modeVal, label] of [
-          ['bounded_ttl', 'Bounded TTL (lock or erase, up to 24h)'],
-          ['until_reconnect', 'Until reconnect (erase only, no fixed TTL)']
-        ]) {
-          const opt = document.createElement('option');
-          opt.value = modeVal;
-          opt.textContent = label;
-          modeSelect.append(opt);
-        }
-        modeSelect.value = draft.deliveryMode;
-        modeLabel.append(modeSelect);
-
-        const ttlLabel = document.createElement('label');
-        ttlLabel.textContent = 'Delivery window (up to 24h)';
-        const ttlSelect = document.createElement('select');
-        for (const [secs, label] of [['3600', '1 hour (3600s)'], ['21600', '6 hours (21600s)'], ['86400', '24 hours (86400s)']]) {
-          const opt = document.createElement('option');
-          opt.value = secs;
-          opt.textContent = label;
-          ttlSelect.append(opt);
-        }
-        ttlSelect.value = draft.ttlSeconds;
-        ttlLabel.append(ttlSelect);
-
-        const modeNote = document.createElement('p');
-        modeNote.className = 'note';
-        modeNote.textContent = 'Until-reconnect delivery is erase-only and requires prior consent on the linked device. Select Bounded TTL to send a lock command.';
-
-        fields.append(productLabel, installLabel, genLabel, modeLabel, ttlLabel);
-
-        const actions = document.createElement('div');
-        actions.className = 'row';
-        const lockBtn = document.createElement('button');
-        lockBtn.type = 'button';
-        lockBtn.className = 'secondary device-recovery-lock';
-        lockBtn.textContent = 'Lock device';
-        lockBtn.setAttribute('aria-label', `Lock linked device ${accessibleName}`);
-
-        const eraseBtn = document.createElement('button');
-        eraseBtn.type = 'button';
-        eraseBtn.className = 'danger device-recovery-erase';
-        eraseBtn.textContent = 'Erase device…';
-        eraseBtn.setAttribute('aria-label', `Erase linked device ${accessibleName}`);
-        actions.append(lockBtn, eraseBtn);
-
-        const syncModeState = () => {
-          const untilReconnect = modeSelect.value === 'until_reconnect';
-          ttlSelect.disabled = untilReconnect;
-          modeNote.hidden = !untilReconnect;
-          lockBtn.dataset.modeDisabled = untilReconnect ? '1' : '';
-          lockBtn.disabled = untilReconnect || recoveryBusy || pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
-        };
-        const syncDraft = () => {
-          draft.product = productInput.value;
-          draft.installationId = installInput.value;
-          draft.generation = genInput.value;
-          draft.deliveryMode = modeSelect.value;
-          draft.ttlSeconds = ttlSelect.value;
-          recoveryDrafts.set(recKey, draft);
-          syncModeState();
-        };
-        for (const input of [productInput, installInput, genInput, modeSelect, ttlSelect]) {
-          input.addEventListener('input', syncDraft);
-          input.addEventListener('change', syncDraft);
-        }
-        syncModeState();
-
-        const msg = document.createElement('p');
-        msg.setAttribute('role', 'status');
-        msg.hidden = true;
-
-        const statusBox = document.createElement('div');
-        statusBox.className = 'device-recovery-status';
-        const renderRecoveryStatus = (res) => {
-          statusBox.replaceChildren();
-          if (!res) {
-            statusBox.hidden = true;
-            return;
-          }
-          statusBox.hidden = false;
-          const stateLine = document.createElement('p');
-          const stateBadge = document.createElement('strong');
-          stateBadge.textContent = res.state;
-          stateLine.append(stateBadge, ' — ', recoveryDeliveryText(res.state));
-          const metaLine = document.createElement('p');
-          metaLine.className = 'note';
-          const parts = [`Command: ${res.command_id}`];
-          if (res.delivery_mode) parts.push(`Mode: ${res.delivery_mode}`);
-          if (typeof res.expires_at === 'number' && res.expires_at > 0) {
-            const utc = new Date(res.expires_at * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
-            parts.push(`Expires: ${utc}`);
-          } else if (res.delivery_mode === 'until_reconnect') {
-            parts.push('Expires: until reconnect');
-          }
-          if (typeof res.http_status === 'number') parts.push(`HTTP ${res.http_status}`);
-          metaLine.textContent = parts.join(' · ');
-          const cancelNoteText = recoveryCancelNotes.get(recKey);
-          const checkRow = document.createElement('p');
-          checkRow.className = 'row';
-          const checkBtn = document.createElement('button');
-          checkBtn.type = 'button';
-          checkBtn.className = 'secondary device-recovery-check';
-          checkBtn.textContent = 'Refresh delivery status';
-          checkBtn.addEventListener('click', async () => {
-            if (recoveryBusy) return;
-            recoveryBusy = true;
-            syncHostControls();
-            msg.hidden = true;
-            try {
-              const updated = await invoke('recovery_status', { commandId: res.command_id });
-              const merged = { ...res, ...updated, device_receipt_verified: false };
-              recoveryResults.set(recKey, merged);
-              renderRecoveryStatus(merged);
-            } catch (error) {
-              msg.className = 'bad';
-              msg.textContent = errorDetail(error) || 'Could not refresh delivery status.';
-              msg.hidden = false;
-            } finally {
-              recoveryBusy = false;
-              syncHostControls();
-            }
-          });
-          checkRow.append(checkBtn);
-          if (res.state === 'queued' || res.state === 'accepted_by_provider') {
-            const cancelBtn = document.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.className = 'secondary device-recovery-cancel';
-            cancelBtn.textContent = 'Cancel pending command';
-            cancelBtn.addEventListener('click', async () => {
-              if (recoveryBusy) return;
-              recoveryBusy = true;
-              syncHostControls();
-              msg.hidden = true;
-              try {
-                const cancelled = await invoke('recovery_cancel', { commandId: res.command_id });
-                const note = `${cancelled.warning} (cancelled_on_relay=${cancelled.cancelled_on_relay}, device_cancelled_verified=false).`;
-                recoveryCancelNotes.set(recKey, note);
-                const next = cancelled.cancelled_on_relay
-                  ? { ...res, state: 'cancelled', device_receipt_verified: false }
-                  : res;
-                recoveryResults.set(recKey, next);
-                renderRecoveryStatus(next);
-              } catch (error) {
-                msg.className = 'bad';
-                msg.textContent = errorDetail(error) || 'Could not cancel recovery command.';
-                msg.hidden = false;
-              } finally {
-                recoveryBusy = false;
-                syncHostControls();
-              }
-            });
-            checkRow.append(cancelBtn);
-          }
-          statusBox.append(stateLine, metaLine);
-          if (cancelNoteText) {
-            const cancelNote = document.createElement('p');
-            cancelNote.className = 'note';
-            cancelNote.textContent = cancelNoteText;
-            statusBox.append(cancelNote);
-          }
-          statusBox.append(checkRow);
-        };
-        renderRecoveryStatus(recoveryResults.get(recKey));
-
-        const readValidatedInputs = (forAction) => {
-          msg.hidden = true;
-          if (!recoveryKeyInfo) {
-            msg.className = 'bad';
-            msg.textContent = 'Create an owner recovery key above before sending a lock or erase command.';
-            msg.hidden = false;
-            return null;
-          }
-          const product = productInput.value.trim();
-          const installationId = installInput.value.trim().toLowerCase();
-          const generation = Number(genInput.value);
-          const deliveryMode = modeSelect.value === 'until_reconnect' ? 'until_reconnect' : 'bounded_ttl';
-          const ttlSeconds = deliveryMode === 'bounded_ttl' ? Number(ttlSelect.value) : null;
-          if (deliveryMode === 'until_reconnect' && forAction !== 'erase') {
-            msg.className = 'bad';
-            msg.textContent = 'Until-reconnect delivery is only allowed for erase commands (lock requires Bounded TTL).';
-            msg.hidden = false;
-            return null;
-          }
-          if (!product || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(product)) {
-            msg.className = 'bad';
-            msg.textContent = 'Enter a valid product identifier (for example collieim-android).';
-            msg.hidden = false;
-            return null;
-          }
-          if (!isValidUuidV4(installationId)) {
-            msg.className = 'bad';
-            msg.textContent = 'Enter the valid lowercase UUIDv4 installation ID from Collie IM.';
-            msg.hidden = false;
-            return null;
-          }
-          if (!Number.isInteger(generation) || generation < 1) {
-            msg.className = 'bad';
-            msg.textContent = 'Enrollment generation must be a whole number of 1 or higher.';
-            msg.hidden = false;
-            return null;
-          }
-          if (deliveryMode === 'bounded_ttl' && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400)) {
-            msg.className = 'bad';
-            msg.textContent = 'Delivery window must be between 1 second and 24 hours (86400s).';
-            msg.hidden = false;
-            return null;
-          }
-          return { product, installationId, generation, deliveryMode, ttlSeconds };
-        };
-
-        lockBtn.addEventListener('click', async ({ currentTarget }) => {
-          if (recoveryBusy) return;
-          const params = readValidatedInputs('lock');
-          if (!params) return;
-          const expiry = formatExpiryPreview(params.ttlSeconds);
-          const passphrase = await confirmRecoveryLock({
-            title: `Lock ${accessibleName}?`,
-            trigger: currentTarget,
-            paragraphs: [
-              `Product: ${params.product}`,
-              `Installation ID: ${params.installationId}`,
-              `Enrollment generation: ${params.generation}`,
-              `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`,
-              'CollieSocket will encrypt and forward the signed lock command to the push server. Push server acceptance is not proof that the linked device received or ran it.'
-            ]
-          });
-          if (!passphrase) return;
-          recoveryBusy = true;
-          syncHostControls();
-          msg.hidden = true;
-          try {
-            const res = await invoke('recovery_lock', {
-              accountId: device.account_id,
-              receiverId: device.receiver_id,
-              product: params.product,
-              installationId: params.installationId,
-              enrollmentGeneration: params.generation,
-              deliveryMode: params.deliveryMode,
-              ttlSeconds: params.ttlSeconds,
-              passphrase
-            });
-            recoveryCancelNotes.delete(recKey);
-            recoveryResults.set(recKey, res);
-            renderRecoveryStatus(res);
-          } catch (error) {
-            msg.className = 'bad';
-            msg.textContent = errorDetail(error) || 'Could not send lock command.';
-            msg.hidden = false;
-          } finally {
-            recoveryBusy = false;
-            syncHostControls();
-          }
-        });
-
-        eraseBtn.addEventListener('click', async ({ currentTarget }) => {
-          if (recoveryBusy) return;
-          const params = readValidatedInputs('erase');
-          if (!params) return;
-          const windowSummary = params.deliveryMode === 'until_reconnect'
-            ? 'Delivery mode: until_reconnect (erase-only; queued until device reconnects or cancelled)'
-            : (() => {
-              const expiry = formatExpiryPreview(params.ttlSeconds);
-              return `Delivery mode: bounded_ttl · ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`;
-            })();
-          const exactLabel = device.label?.trim() || '';
-          const allowedConfirmations = exactLabel ? [exactLabel, params.installationId] : [params.installationId];
-          const expectedHint = exactLabel ? `${exactLabel} or ${params.installationId}` : params.installationId;
-          const unlocked = await confirmRecoveryErase({
-            title: `Erase ${accessibleName}?`,
-            trigger: currentTarget,
-            allowedConfirmations,
-            expectedHint,
-            paragraphs: [
-              'Every local Collie account in this installation will be cleared. Nothing deletes the Signal account, linked peers, external backups, exports, or other apps.',
-              `Product: ${params.product} · Installation ID: ${params.installationId} · Generation: ${params.generation}`,
-              windowSummary,
-              'Push server acceptance is not proof that the linked device received or erased its data.'
-            ]
-          });
-          if (!unlocked) return;
-          recoveryBusy = true;
-          syncHostControls();
-          msg.hidden = true;
-          try {
-            const res = await invoke('recovery_erase', {
-              accountId: device.account_id,
-              receiverId: device.receiver_id,
-              product: params.product,
-              installationId: params.installationId,
-              enrollmentGeneration: params.generation,
-              deliveryMode: params.deliveryMode,
-              ttlSeconds: params.ttlSeconds,
-              confirmation: unlocked.confirmation,
-              passphrase: unlocked.passphrase
-            });
-            recoveryCancelNotes.delete(recKey);
-            recoveryResults.set(recKey, res);
-            renderRecoveryStatus(res);
-          } catch (error) {
-            msg.className = 'bad';
-            msg.textContent = errorDetail(error) || 'Could not send erase command.';
-            msg.hidden = false;
-          } finally {
-            recoveryBusy = false;
-            syncHostControls();
-          }
-        });
-
-        details.append(summary, fields, modeNote, actions, msg, statusBox);
-        recoveryBox.append(details);
-      }
-      item.append(recoveryBox);
     }
     groups.get(device.account_id).append(item);
   }

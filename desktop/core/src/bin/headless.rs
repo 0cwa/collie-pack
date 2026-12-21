@@ -53,6 +53,7 @@ Usage:\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
+  collie-pack-headless recovery configure (https://<host> <loopback-port> | off)\n\
   collie-pack-headless recovery keygen [--replace] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery fingerprint [--json]\n\
   collie-pack-headless recovery enroll-receipt --device-fingerprint <shown-on-phone> (--receipt-file <path> | --stdin) [--json]\n\
@@ -944,9 +945,22 @@ fn recovery_command_with_input(
     passphrase_input: Option<&mut dyn Read>,
 ) -> Result<(), String> {
     const USAGE: &str =
-        "usage: collie-pack-headless recovery keygen|fingerprint|enroll-receipt|reachability|lock|erase|status|cancel";
+        "usage: collie-pack-headless recovery configure|keygen|fingerprint|enroll-receipt|reachability|lock|erase|status|cancel";
     let action = args.first().map(String::as_str).ok_or(USAGE)?;
     match action {
+        "configure" => {
+            let endpoint = match &args[1..] {
+                [off] if off == "off" => None,
+                [origin, port] => Some(recovery::RecoveryEndpoint {
+                    origin: origin.clone(),
+                    port: port.parse().map_err(|_| "Invalid recovery port")?,
+                }),
+                _ => return Err("Specify an HTTPS origin and loopback port, or off.".into()),
+            };
+            recovery::configure_endpoint(dirs, endpoint)?;
+            println!("Restart the Pack daemon to apply recovery settings.");
+            Ok(())
+        }
         "keygen" => {
             let mut replace = false;
             let mut as_json = false;

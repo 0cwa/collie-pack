@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const LIFETIME: Duration = Duration::from_secs(120);
@@ -23,8 +23,7 @@ pub struct Mirror(Mutex<Option<Session>>);
 
 struct Session {
     id: String,
-    until: Instant,
-    received: mpsc::Receiver<Code>,
+    received: mpsc::Receiver<Display>,
     _cancel_on_drop: mpsc::Sender<()>,
 }
 
@@ -120,7 +119,10 @@ fn start(host: Ipv4Addr, lifetime: Duration) -> Result<(Offer, Session), String>
                             || matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private()) =>
                     {
                         if let Some(qr) = receive(socket, &config, &token, live) {
-                            let _ = tx.send(qr);
+                            let _ = tx.send(Display {
+                                qr,
+                                expires_at_ms: now_ms() + 40_000,
+                            });
                             break;
                         }
                     }
@@ -143,7 +145,6 @@ fn start(host: Ipv4Addr, lifetime: Duration) -> Result<(Offer, Session), String>
         },
         Session {
             id,
-            until,
             received,
             _cancel_on_drop: cancel,
         },
@@ -218,24 +219,39 @@ fn receive(
     None
 }
 
+#[derive(Serialize)]
+pub struct Display {
+    #[serde(flatten)]
+    qr: Code,
+    expires_at_ms: u64,
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+// The listener owns the connection deadline and drops the sender on exit.
+// A queued transfer has its own display deadline, even after the listener exits.
+fn poll(received: &mpsc::Receiver<Display>, now: u64) -> Result<Option<Display>, String> {
+    match received.try_recv() {
+        Ok(display) if display.expires_at_ms > now => Ok(Some(display)),
+        Err(mpsc::TryRecvError::Empty) => Ok(None),
+        _ => Err(EXPIRED.into()),
+    }
+}
+
 #[tauri::command]
-pub fn mirror_poll(state: tauri::State<'_, Mirror>, id: String) -> Result<Option<Code>, String> {
+pub fn mirror_poll(state: tauri::State<'_, Mirror>, id: String) -> Result<Option<Display>, String> {
     let mut active = state.0.lock().unwrap();
     let session = active.as_ref().filter(|s| s.id == id).ok_or(EXPIRED)?;
-    // The listener still stops at the deadline. Allow one last poll for a QR
-    // acknowledged just before it closed, even if the UI timer ran late.
-    if Instant::now() < session.until + Duration::from_secs(2) {
-        match session.received.try_recv() {
-            Ok(qr) => {
-                *active = None;
-                return Ok(Some(qr));
-            }
-            Err(mpsc::TryRecvError::Empty) => return Ok(None),
-            Err(_) => (),
-        }
+    let result = poll(&session.received, now_ms());
+    if !matches!(result, Ok(None)) {
+        *active = None;
     }
-    *active = None;
-    Err(EXPIRED.into())
+    result
 }
 
 #[tauri::command]
@@ -301,10 +317,12 @@ mod tests {
                 assert!(tls.read_exact(&mut ack).is_err());
             }
         }
-        let qr = session
+        let display = session
             .received
             .recv_timeout(Duration::from_secs(1))
             .unwrap();
+        assert!(display.expires_at_ms > now_ms());
+        let qr = display.qr;
         assert_eq!(qr.path, code(LINK).unwrap().path);
         assert_eq!(
             qr.check.unwrap(),
@@ -315,6 +333,20 @@ mod tests {
             Err(mpsc::RecvTimeoutError::Disconnected)
         ));
         assert!(TcpStream::connect(addr).is_err());
+    }
+
+    #[test]
+    fn delayed_poll_respects_receipt_time_after_listener_exit() {
+        for now in [39_999, 40_000] {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Display {
+                qr: code(LINK).unwrap(),
+                expires_at_ms: 40_000,
+            })
+            .unwrap();
+            drop(tx);
+            assert_eq!(matches!(poll(&rx, now), Ok(Some(_))), now < 40_000);
+        }
     }
 
     #[test]

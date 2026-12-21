@@ -1641,9 +1641,11 @@ async function pollMirror(session) {
       if (session !== mirrorSession) return;
       if (qr) {
         session.id = null;
+        session.until = qr.expires_at_ms;
+        const remaining = Math.ceil((session.until - Date.now()) / 1000);
+        if (!(remaining > 0)) return prepareMirror('The code expired. Start again for a new code.');
         $('mirror-box').hidden = false;
-        session.until = Date.now() + 40000;
-        $('mirror-time').textContent = '40s';
+        $('mirror-time').textContent = remaining + 's';
         $('mirror-status').textContent = 'Check that Collie shows ' + qr.check + '. If it matches, open Linked devices in Molly or Signal and scan below. Then return to Collie to finish.';
         $('mirror-qr').setAttribute('aria-label', 'Scan with your primary app');
         drawPairingQr(qr.size, qr.path, $('mirror-qr'));

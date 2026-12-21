@@ -4,7 +4,7 @@
 
 Collie Pack is the self-hosted companion for Collie push notifications and
 optional encrypted backups. It runs
-[CollieSocket](https://github.com/0cwa/colliesocket) (linked Signal device wakes
+[CollieSocket](https://github.com/0cwa/colliesocket) (linked Signal device notifications
 and phone pairing), [Collie Whistle](https://github.com/0cwa/collie-whistle)
 (ntfy-compatible push server) and optional
 [Collie Barkup](https://github.com/0cwa/collie-barkup) (experimental encrypted
@@ -12,7 +12,7 @@ V2 phone backups) as independent sidecars, with optional remote phone routes
 (`tuns.sh`, Cloudflare Tunnel, Tailscale Funnel or your own HTTPS address) to a
 token-guarded second provider.
 
-Pack supports a Tauri 2 desktop application (Linux Flatpak first, plus Linux
+Pack includes a Tauri 2 desktop application (Linux Flatpak first, plus Linux
 AppImage, macOS DMG and Windows NSIS), a headless Linux CLI and web UI
 (`collie-pack-headless`), rootless Docker/Podman Compose and Quadlet, hosted
 Linux user services and an Android spare-phone host (`android/`).
@@ -38,8 +38,8 @@ Android distributor; older records used that name for Pack.
 - **Experimental or pending verification:** Collie Barkup phone backups are
   experimental; prebuilt `ghcr.io/0cwa/collie-pack-*` OCI images are not
   published yet (Compose currently requires building locally); native macOS and
-  Windows packages, full ARM64 Compose runs and live phone/tunnel acceptance
-  remain pending.
+  Windows packages, full ARM64 Compose runs, Android spare-phone hosting
+  and live phone/tunnel acceptance remain pending.
 
 The suite plan takes precedence over historical records in `handoff/` and
 [`provenance/architecture`](provenance/architecture/README.md).

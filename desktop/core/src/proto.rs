@@ -15,6 +15,11 @@ pub enum Request {
     Status,
     /// Read the phone link in the server's own working directory and environment.
     PhoneLink,
+    SetMolly {
+        origin: Option<String>,
+        parameters: Option<MollyParameters>,
+        replace: bool,
+    },
     /// Import the enrollment file at `path` (a private copy made by [`crate::enrollment::stage_copy`]).
     /// The supervisor deletes the file whatever the outcome.
     ImportEnrollment {
@@ -125,6 +130,10 @@ pub struct Status {
     pub enrolled: bool,
     #[serde(default)]
     pub relay_enabled: bool,
+    #[serde(default)]
+    pub molly_origin: Option<String>,
+    #[serde(default)]
+    pub molly_incomplete: bool,
     #[serde(default)]
     pub local_provider_enabled: bool,
     #[serde(default)]
@@ -284,6 +293,15 @@ impl Reply {
             error: Some(msg.into()),
             ..Default::default()
         }
+    }
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+pub struct MollyParameters(pub String);
+
+impl std::fmt::Debug for MollyParameters {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private Molly parameters]")
     }
 }
 

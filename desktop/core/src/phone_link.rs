@@ -128,7 +128,7 @@ fn configured_public_key(
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "cannot read the relay key: CollieSocket could not start")?;
+        .map_err(|_| "cannot read the pairing key: CollieSocket could not start")?;
     let stdout = child.stdout.take().unwrap();
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     thread::spawn(move || {
@@ -142,24 +142,27 @@ fn configured_public_key(
     let deadline = Instant::now() + timeout;
     let result = (|| {
         let status = loop {
-            match child.try_wait().map_err(|_| "cannot read the relay key")? {
+            match child
+                .try_wait()
+                .map_err(|_| "cannot read the pairing key")?
+            {
                 Some(status) => break status,
                 None if Instant::now() >= deadline => {
-                    return Err("CollieSocket did not return the relay key in time".into());
+                    return Err("CollieSocket did not return the pairing key in time".into());
                 }
                 None => thread::sleep(Duration::from_millis(20)),
             }
         };
         if !status.success() {
-            return Err("cannot read the relay key: check CollieSocket's configuration".into());
+            return Err("cannot read the pairing key: check CollieSocket's configuration".into());
         }
         // A normal VAPID header is under 1 KiB. Never forward raw output, which might include configuration.
         let header = receiver
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| "CollieSocket did not return the relay key in time")?
-            .map_err(|_| "CollieSocket returned an invalid relay key")?;
+            .map_err(|_| "CollieSocket did not return the pairing key in time")?
+            .map_err(|_| "CollieSocket returned an invalid pairing key")?;
         if header.len() > 4096 {
-            return Err("CollieSocket returned an invalid relay key".into());
+            return Err("CollieSocket returned an invalid pairing key".into());
         }
         key_from_header(&header)
     })();
@@ -171,7 +174,7 @@ fn configured_public_key(
 }
 
 fn key_from_header(header: &str) -> Result<String, String> {
-    let invalid = "CollieSocket returned an invalid relay key";
+    let invalid = "CollieSocket returned an invalid pairing key";
     let header = header.trim().strip_prefix("vapid t=").ok_or(invalid)?;
     let (_, key) = header.split_once(",k=").ok_or(invalid)?;
     let bytes = URL_SAFE_NO_PAD.decode(key).map_err(|_| invalid)?;
@@ -310,7 +313,7 @@ mod tests {
             format!("vapid t=signature,k={}", URL_SAFE_NO_PAD.encode([0u8; 65])),
         ] {
             let error = key_from_header(&invalid).unwrap_err();
-            assert_eq!(error, "CollieSocket returned an invalid relay key");
+            assert_eq!(error, "CollieSocket returned an invalid pairing key");
         }
     }
 

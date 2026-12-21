@@ -15,6 +15,7 @@ pub mod client;
 pub mod enrollment;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod kup;
+mod molly;
 pub mod pairing;
 pub mod paths;
 pub mod phone_link;

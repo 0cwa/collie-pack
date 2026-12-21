@@ -4,7 +4,7 @@
 use crate::kup::{Current, Kup};
 use crate::{
     barkup::Barkup,
-    enrollment, pairing,
+    enrollment, molly, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
     phone_link,
     proto::{
@@ -501,6 +501,7 @@ struct Services {
     colliesocket: Sidecar,
     ready_listener: Option<Arc<TcpListener>>,
     relay_env: Vec<(String, String)>,
+    molly: Option<molly::Policy>,
     remote: Option<RemoteRun>,
     saved_route: Option<PublicConfig>,
     route_revision: u64,
@@ -612,8 +613,14 @@ fn start_remote(
     })
 }
 
-fn relay_env(public: Option<&PublicConfig>) -> Vec<(String, String)> {
-    let mut env = vec![("MOLLY_WEBSERVER".into(), "false".into())];
+fn relay_env(
+    public: Option<&PublicConfig>,
+    policy: Option<&molly::Policy>,
+) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("MOLLY_WEBSERVER".into(), "false".into()),
+        ("MOLLY_MOLLY_PRIMARY".into(), "false".into()),
+    ];
     if let Some(public) = public.filter(|r| r.endpoint_policy == EndpointPolicy::SelfHostedOnly) {
         let origin = public.route.public_url();
         // CollieSocket applies the origin and query rules together, including on later Signal updates.
@@ -627,6 +634,9 @@ fn relay_env(public: Option<&PublicConfig>) -> Vec<(String, String)> {
                 serde_json::json!([format!("{origin}/?up=1")]).to_string(),
             ),
         ]);
+    }
+    if let Some(policy) = policy {
+        policy.apply(&mut env);
     }
     env
 }
@@ -669,12 +679,16 @@ fn phone_provider(
     devices: &[enrollment::Device],
     verified: bool,
     remote: Option<&RemoteStatus>,
+    molly_enabled: bool,
 ) -> PhoneProvider {
     if !verified {
         return PhoneProvider::Unverified;
     }
-    let active: Vec<_> = devices.iter().filter(|d| d.active == Some(true)).collect();
-    let activity_known = devices.iter().all(|d| d.active.is_some());
+    let destinations = devices
+        .iter()
+        .filter(|d| molly_enabled || d.mode != "molly_primary");
+    let activity_known = destinations.clone().all(|d| d.active.is_some());
+    let active: Vec<_> = destinations.filter(|d| d.active == Some(true)).collect();
     if active.is_empty() {
         return if activity_known {
             PhoneProvider::NoActiveDevice
@@ -1074,7 +1088,7 @@ impl Supervisor {
             PairingIntent::PairBridge => None,
             PairingIntent::AddReceiver => {
                 let Some(devices) = self.read_devices(&services.relay_env) else {
-                    return Err("Could not verify active encrypted account bridges".into());
+                    return Err("CollieSocket could not verify which accounts are paired. Check Accounts & devices.".into());
                 };
                 let selected = enrollment::select_bridge(&devices, account_id)
                     .map(|(id, device)| (id.to_owned(), device))?;
@@ -1085,7 +1099,8 @@ impl Supervisor {
         let origin = services
             .saved_route
             .as_ref()
-            .and_then(|r| pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url())));
+            .and_then(|r| pairing::provider_origin(r.endpoint_policy, Some(&r.route.public_url())))
+            .or_else(|| services.molly.as_ref().map(|p| p.origin.clone()));
         let account = bridge.as_ref().map(|(id, _)| id.as_str());
         if signal {
             if before.is_none() {
@@ -1460,8 +1475,19 @@ impl Supervisor {
             colliesocket,
             enrolled,
             relay_enabled,
+            molly_incomplete: devices_verified
+                && services
+                    .molly
+                    .as_ref()
+                    .is_some_and(|policy| !policy.covers(&devices)),
+            molly_origin: services.molly.as_ref().map(|p| p.origin.clone()),
             local_provider_enabled,
-            phone_provider: phone_provider(&devices, devices_verified, remote.as_ref()),
+            phone_provider: phone_provider(
+                &devices,
+                devices_verified,
+                remote.as_ref(),
+                services.molly.is_some(),
+            ),
             devices,
             devices_verified,
             remote,
@@ -1520,7 +1546,7 @@ impl Supervisor {
     }
 
     fn update_relay_policy(&self, services: &mut Services, config: Option<&PublicConfig>) {
-        let env = relay_env(config);
+        let env = relay_env(config, services.molly.as_ref());
         if services.relay_env != env {
             let wanted = services.colliesocket.wanted();
             services.colliesocket.stop();
@@ -1536,8 +1562,75 @@ impl Supervisor {
         }
     }
 
+    fn set_molly(
+        &self,
+        origin: Option<String>,
+        parameters: Option<crate::proto::MollyParameters>,
+        replace: bool,
+    ) -> Result<Reply, String> {
+        let _change = self.changes.lock().unwrap();
+        // The change guard serializes writers. Status can still read services during import.
+        let (config, current_env) = {
+            let services = self.services.lock().unwrap();
+            (services.saved_route.clone(), services.relay_env.clone())
+        };
+        let mut accepted = None;
+        let policy = if let Some(origin) = origin {
+            let devices = self
+                .read_devices(&current_env)
+                .ok_or("Could not verify existing devices.")?;
+            let line = parameters.as_ref().map(|p| p.0.trim());
+            let policy = molly::Policy::new(&origin, &devices, line, replace)?;
+            if !policy.compatible(config.as_ref()) {
+                return Err("Use Pack’s configured push server for Molly.".into());
+            }
+            if let Some(line) = line {
+                let env = relay_env(config.as_ref(), Some(&policy));
+                let result =
+                    molly::import(&self.bins.colliesocket, &self.dirs, &env, line, replace);
+                // The sidecar may have committed even if its receipt never arrived.
+                self.invalidate_devices();
+                accepted = Some(result?);
+            }
+            Some(policy)
+        } else {
+            None
+        };
+        molly::Policy::save(&self.dirs, policy.as_ref()).map_err(|_| {
+            if accepted.is_some() {
+                "CollieSocket registered Molly but Pack could not save settings. Check Accounts & devices. If needed, turn off Molly notifications and resume them without importing again."
+            } else {
+                "Could not save Molly settings."
+            }
+        })?;
+        let mut services = self.services.lock().unwrap();
+        services.molly = policy;
+        self.update_relay_policy(&mut services, config.as_ref());
+        drop(services);
+        let mut reply = if accepted.is_some() {
+            let (_, warning, status) = self.pairing_accepted(None);
+            Reply {
+                ok: true,
+                status: Some(status),
+                cleanup_warning: warning,
+                ..Default::default()
+            }
+        } else {
+            self.status_reply()
+        };
+        reply.detail = Some(serde_json::json!({"provider_accepted":accepted}));
+        Ok(reply)
+    }
+
     fn handle(&self, req: Request) -> Reply {
         match req {
+            Request::SetMolly {
+                origin,
+                parameters,
+                replace,
+            } => self
+                .set_molly(origin, parameters, replace)
+                .unwrap_or_else(Reply::err),
             Request::Status => self.status_reply(),
             Request::LogsInfo => {
                 let runtime_kind = runtime_kind();
@@ -1784,6 +1877,16 @@ impl Supervisor {
                 // Keep the saved route and the running sidecars in the same critical section.
                 let _change = self.changes.lock().unwrap();
                 let mut services = self.services.lock().unwrap();
+                if services.molly.as_ref().is_some_and(|p| {
+                    !p.compatible(Some(&PublicConfig {
+                        route: route.clone(),
+                        endpoint_policy,
+                    }))
+                }) {
+                    return Reply::err(
+                        "Turn off Molly wakes in Accounts & devices before switching push servers.",
+                    );
+                }
                 let files = self.dirs.remote();
                 if route.uses_ssh() && !files.ssh_key().is_file() {
                     return Reply::err(
@@ -1847,6 +1950,16 @@ impl Supervisor {
                         "No public push server route is configured. External push providers are already allowed.",
                     );
                 };
+                if services.molly.as_ref().is_some_and(|p| {
+                    !p.compatible(Some(&PublicConfig {
+                        route: saved.route.clone(),
+                        endpoint_policy,
+                    }))
+                }) {
+                    return Reply::err(
+                        "Turn off Molly wakes in Accounts & devices before switching push servers.",
+                    );
+                }
                 if let Err(e) = self.dirs.remote().save(&saved.route, None, endpoint_policy) {
                     return Reply::err(e);
                 }
@@ -1877,7 +1990,9 @@ impl Supervisor {
                     fs::write(path, b"")
                 };
                 if let Err(e) = saved {
-                    return Reply::err(format!("Could not save the relay pause setting: {e}"));
+                    return Reply::err(format!(
+                        "Could not save the pause setting for CollieSocket: {e}"
+                    ));
                 }
                 self.invalidate_devices();
                 let services = self.services.lock().unwrap();
@@ -2298,7 +2413,8 @@ fn run_impl(
     );
     let public = dirs.remote().load();
     let saved_route = public.clone();
-    let env = relay_env(public.as_ref());
+    let molly = molly::Policy::load(&dirs).filter(|p| p.compatible(public.as_ref()));
+    let env = relay_env(public.as_ref(), molly.as_ref());
     let devices = enrollment::status(&bins.colliesocket, &cfg, &env);
     let ready_listener = if settings.inherit_listener_fds {
         Some(Arc::new(
@@ -2355,6 +2471,7 @@ fn run_impl(
             colliesocket,
             ready_listener,
             relay_env: env,
+            molly,
             remote,
             saved_route,
             route_revision,
@@ -2553,6 +2670,29 @@ fn runtime_kind() -> crate::proto::RuntimeKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_molly_records_only_count_when_enabled() {
+        let mut devices = vec![enrollment::Device {
+            mode: "molly_primary".into(),
+            active: Some(true),
+            account_id: Some("00000000-0000-0000-0000-000000000001".into()),
+            endpoint_origin: Some("https://push.example.org".into()),
+            ..enrollment::Device::unverified()
+        }];
+        assert_eq!(
+            phone_provider(&devices, true, None, false),
+            PhoneProvider::NoActiveDevice
+        );
+        assert_eq!(
+            phone_provider(&devices, true, None, true),
+            PhoneProvider::External
+        );
+        let policy = molly::Policy::new("https://push.example.org", &devices, None, false).unwrap();
+        assert!(policy.covers(&devices));
+        devices[0].account_id = Some("00000000-0000-0000-0000-000000000002".into());
+        assert!(!policy.covers(&devices));
+    }
 
     #[test]
     fn port_conflict_does_not_mark_a_non_listening_child_ready() {

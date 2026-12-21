@@ -121,7 +121,7 @@ const server = http.createServer(async (req, res) => {
     }
     else if (route === 'logs_info') {
       const logs = [
-        ['supervisor', 'supervisor.log', 'Supervisor'], ['colliesocket', 'colliesocket.log', 'CollieSocket relay'],
+        ['supervisor', 'supervisor.log', 'Supervisor'], ['colliesocket', 'colliesocket.log', 'CollieSocket'],
         ['whistle_local', 'whistle.log', 'Local KDE push server'], ['whistle_public', 'whistle-public.log', 'Public phone push server'],
         ['connector', 'tunnel.log', 'Tunnel connector'], ['backup', 'barkup.log', 'Collie Barkup']
       ];
@@ -327,6 +327,7 @@ try {
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
   await waitFor(() => evaluate("document.querySelector('header img').naturalWidth > 0"), 'Pack icon did not load');
+  assert.equal(await evaluate("document.querySelector('#molly-panel').hidden"), true);
   assert.equal(await evaluate("document.querySelector('#web-token-input').type"), 'password', 'web session token must use a masked field');
   assert.equal(await evaluate("fetch('/api/pairing_status', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'}).then(response => response.status)"), 401);
   await evaluate("document.querySelector('#web-sign-in').click(); document.querySelector('#web-token-input').value='   '; document.querySelector('#web-auth-form').requestSubmit()");
@@ -393,7 +394,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
   await evaluate("document.querySelector('#setup-next').click()");
   await waitFor(() => evaluate("location.hash === '#setup/pair' && !document.querySelector('#setup-panel-pair').hidden"), 'pair step was not URL-addressable');
-  assert.match(await evaluate("document.querySelector('#setup-panel-pair').innerText"), /trust confirmation.*CollieSocket encrypts notification signals/s);
+  assert.match(await evaluate("document.querySelector('#setup-panel-pair').innerText"), /CollieSocket as a linked device.*trust this computer.*CollieSocket encrypts notifications.*push server/s);
   assert.match(await evaluate("document.querySelector('#pair-fallback').textContent"), /Share pairing request/);
   await evaluate("location.hash='#setup/test'");
   await waitFor(() => evaluate("!document.querySelector('#setup-recovery').hidden && document.querySelector('#setup-recovery-text').textContent.includes('Pair Collie IM')"), 'direct test step did not explain its pairing prerequisite');
@@ -583,7 +584,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-result').hidden"), true, 'a previous pairing result leaked into Add account');
   await screenshot('add-account');
   await showQr(3);
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Pair/);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false, 'Paste must stay available while Signal is listening');
   // Signal rotates the provisioning address about every 90 seconds: draw each new QR.
@@ -682,7 +683,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Linked device');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Add device/);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Add device/);
   assert.equal(await evaluate("document.querySelector('#pair-new').innerText"), 'New linked-device QR');
   Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');
@@ -719,14 +720,14 @@ try {
   extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
   assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Active/);
-  assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked receiver · Active/);
+  assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked device · Active/);
   const relayMode = () => evaluate("document.querySelector('#relay-mode').textContent");
   assert.equal(await relayMode(), 'Encrypted CollieSocket', 'encrypted versions have the same protection summary');
   const legacy = { label: 'Legacy phone', mode: 'legacy_unkeyed', active: true, endpoint_origin: 'https://legacy.example.test' };
   extraDevices = [legacy];
   await waitFor(async () => await relayMode() === 'Mixed encrypted and legacy push', 'active legacy and encrypted devices were not shown as mixed');
   assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Legacy phone\s+Legacy MollySocket/);
-  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /Collie encrypts wake-ups.*automatically.*Legacy MollySocket sends unencrypted wake-ups without message text.*manually/);
+  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /Collie encrypts notifications.*automatically.*Legacy MollySocket sends unencrypted alerts without message text.*manually/);
   extraDevices = [{ ...legacy, active: null }];
   await waitFor(async () => await relayMode() === 'Encrypted CollieSocket · Some devices unverified', 'uncertain activity was treated as confirmed legacy use');
   assert.equal(await evaluate("document.querySelector('#legacy-push-note').hidden"), true);
@@ -838,7 +839,7 @@ try {
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
   await click('#hosting details summary');
-  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted wake-ups without message text/);
+  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted alerts without message text/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   phoneProvider = 'unverified';
   await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('phone is set up to receive push')"), 'unverified push destination was not explained');
@@ -1062,9 +1063,106 @@ try {
     }
   }
   assert.equal(await evaluate("new Set([...document.querySelectorAll('[id]')].map(node => node.id)).size === document.querySelectorAll('[id]').length"), true, 'canonical setup workspaces must keep DOM IDs unique');
+  await evaluate("location.hash='#enroll'");
+  await waitFor(() => evaluate("view === 'enroll'"), 'Devices not shown');
+  await evaluate(`
+    window.mollyStatus = {...hosting, devices_verified:true, devices: [], molly_origin: null};
+    const originalInvoke = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'supervisor_status') return window.mollyStatus;
+      if (command === 'open_collie_download') {
+        (window.downloads ||= []).push(args.url);
+        if (window.failDownload) throw new Error('test browser unavailable');
+        return;
+      }
+      if (command === 'molly_link') {
+        if (window.delayMolly) await new Promise(resolve => { window.completeMolly = resolve; });
+        return {size: 21, path: 'M1 0h1v1z'};
+      }
+      if (command === 'set_molly') {
+        if (args.parameters) window.mollyStatus.devices = [
+          {account_id:'${accountId}',device_id:2,active:true,mode:'molly_primary',endpoint_origin:args.origin},
+        ];
+        window.mollyStatus.molly_origin = args.origin;
+        return {status:window.mollyStatus, provider_accepted:true};
+      }
+      return originalInvoke(command,args);
+    };
+    showHosting(window.mollyStatus);
+    $('molly-panel').open = true;
+  `);
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
+  await screenshot('molly-setup');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:420,height:900,deviceScaleFactor:1,mobile:false});
+  assert.equal(await evaluate(`$('molly-box').hidden && $('molly-panel').innerText.includes('connection add') &&
+    $('molly-input').type === 'password' && document.documentElement.scrollWidth <= innerWidth`), true,
+    'Molly setup must explain the private line before scanning and fit a narrow window');
+  await screenshot('molly-setup-narrow');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
+  await evaluate('window.delayMolly = true');
+  await click('#molly-qr-show');
+  await evaluate(`new Promise(resolve => {
+    $('molly-panel').addEventListener('toggle', resolve, {once:true});
+    $('molly-panel').open = false;
+  }).then(() => { $('molly-panel').open = true; window.delayMolly = false; window.completeMolly(); })`);
+  assert.equal(await evaluate("$('molly-box').hidden && !$('molly-qr').childElementCount"), true, 'stale Molly QR displayed after reopening');
+  await click('#molly-qr-show');
+  await waitFor(() => evaluate("!!$('molly-qr').querySelector('path')"), 'missing Molly QR');
+  await evaluate(`$('molly-input').value='connection add ${accountId} 2 synthetic-private https://push.example.test/topic'; $('molly-input').dispatchEvent(new Event('input'))`);
+  await click('#molly-import');
+  assert.equal(await evaluate("$('molly-input').value === '' && $('confirm-dialog').open && !$('confirm-body').textContent.includes('synthetic-private')"),true);
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("!!document.querySelector('#devices-list .add-linked') && $('devices-list').textContent.includes('Molly primary')"), 'Molly account unavailable for linked pairing');
+  await evaluate('window.savedRelay = window.mollyStatus.relay_enabled; window.mollyStatus.relay_enabled = false; showHosting(window.mollyStatus)');
+  assert.match(await evaluate("$('molly-state').textContent"), /Resume CollieSocket/);
+  await screenshot('molly-paused');
+  await evaluate('window.mollyStatus.relay_enabled = window.savedRelay; window.mollyStatus.molly_incomplete = true; showHosting(window.mollyStatus)');
+  assert.match(await evaluate("$('molly-state').textContent"), /without importing again/);
+  await screenshot('molly-recovery');
+  await evaluate('window.mollyStatus.molly_incomplete = false; showHosting(window.mollyStatus)');
+  await evaluate("$('molly-panel').open = false");
+  await waitFor(() => evaluate("!$('molly-panel').open"), 'Molly settings did not collapse');
+  assert.match(await evaluate("$('devices-list').innerText"), /Try Collie without switching/);
+  assert.match(await evaluate("$('devices-list').innerText"), /Paired with CollieSocket on this computer/);
+  assert.match(await evaluate("$('relay-toggle').textContent"), /^(Pause|Resume) CollieSocket$/);
+  await screenshot('molly-invite');
+  await click('.download:not(.secondary)');
+  await evaluate('window.failDownload = true');
+  await click('.download.secondary');
+  await waitFor(() => evaluate("document.querySelector('.collie-invite [role=status]').innerText.includes('https://collie.im/#get')"), 'missing browser fallback');
+  assert.deepEqual(await evaluate('window.downloads'), ['https://repo.collie.im/', 'https://collie.im/#get']);
+  await evaluate('window.failDownload = false');
+  await click('.download.secondary');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:420,height:800,deviceScaleFactor:1,mobile:false});
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await screenshot('molly-narrow');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
+  await click('#devices-list .add-linked');
+  await waitFor(() => evaluate("!$('pair-page').hidden && !$('collie-link-help').hidden"), 'linked-device instructions missing');
+  await click('#collie-link-help summary');
+  assert.match(await evaluate("$('collie-link-help').innerText"), /Copy linking code.*Link without scanning/);
+  await screenshot('molly-link');
+  await click('#pair-page a');
+  await waitFor(() => evaluate("!$('account-home').hidden"), 'account list did not return');
+  await evaluate(`window.mollyStatus.devices.push({account_id:'${accountId}',device_id:2,active:true,mode:'encrypted_v4',is_primary:false,label:'Collie tablet',endpoint_origin:window.mollyStatus.molly_origin}); showHosting(window.mollyStatus)`);
+  assert.equal(await evaluate("document.querySelector('.collie-invite') === null"), true);
+  await screenshot('molly-connected');
+  await evaluate("$('molly-panel').open = true");
+  await click('#molly-toggle');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("$('molly-toggle').textContent === 'Resume Molly notifications'"), 'Molly pause not reflected');
+  await click('#molly-toggle');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("$('molly-toggle').textContent === 'Turn off Molly notifications'"), 'Molly resume not reflected');
+  await evaluate(`$('molly-input').value='connection add ${accountId} 3 synthetic-replacement https://push.example.test/new'; $('molly-input').dispatchEvent(new Event('input'))`);
+  await click('#molly-import');
+  assert.equal(await evaluate("$('confirm-body').textContent.includes('Pair them again') && $('confirm-ok').textContent === 'Replace registration'"), true);
+  await click('#confirm-cancel');
+  assert.equal(await evaluate("$('molly-input').value"), '');
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   await cdp('Browser.close');
-  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
+  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

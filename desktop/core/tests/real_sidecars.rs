@@ -139,3 +139,93 @@ fn public_provider_passes_the_route_check() {
     assert!(check.reachable && check.subscribers_need_token, "{check:?}");
     assert_eq!(String::from_utf8_lossy(&login.stdout), "200");
 }
+
+#[test]
+#[ignore = "requires the pinned COLLIESOCKET_BIN"]
+fn molly_private_import_restart_and_pause() {
+    use pack_core::{
+        client,
+        paths::Bins,
+        proto::{MollyParameters, Request},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    fs::create_dir_all(&dirs.data).unwrap();
+    fs::write(dirs.relay_paused(), b"").unwrap();
+    let bins = Bins {
+        colliesocket: std::env::var_os("COLLIESOCKET_BIN").unwrap().into(),
+        whistle: "/bin/false".into(),
+        ..Bins::runtime_tools()
+    };
+    let start = || {
+        let d = dirs.clone();
+        let b = bins.clone();
+        let handle = thread::spawn(move || supervisor::run_headless(d, b, Settings::default()));
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while client::status(&dirs).is_err() {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(50));
+        }
+        handle
+    };
+    let send = |req| client::request(&dirs, &req, Duration::from_secs(15)).unwrap();
+    let origin = "https://127.0.0.1:1";
+    let import = |replace| {
+        let line = format!("connection add aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa 2 synthetic-molly-password {origin}/private-topic");
+        Request::SetMolly {
+            origin: Some(origin.into()),
+            parameters: Some(MollyParameters(line)),
+            replace,
+        }
+    };
+    let handle = start();
+    assert!(send(Request::PhoneLink).ok);
+    assert!(!format!("{:?}", import(false)).contains("synthetic-molly-password"));
+    let reply = send(import(false));
+    assert!(reply.ok, "{:?}", reply.error);
+    assert_eq!(reply.detail.unwrap()["provider_accepted"], false);
+    let status = reply.status.unwrap();
+    assert_eq!(status.devices[0].mode, "molly_primary");
+    assert!(!status.relay_enabled);
+    assert!(!serde_json::to_string(&status)
+        .unwrap()
+        .contains("private-topic"));
+    let offer = send(Request::PairingCreate {
+        host_label: "Pack".into(),
+        ttl_seconds: 120,
+        intent: pack_core::proto::PairingIntent::AddReceiver,
+        account_id: None,
+        listen: None,
+        submit_url: None,
+        request_id: None,
+    });
+    assert!(offer.ok, "{:?}", offer.error);
+    let detail = offer.detail.unwrap();
+    assert_eq!(detail["bridge_device_id"], 2);
+    assert_eq!(detail["offer"]["provider_origin"], origin);
+    assert!(!send(import(false)).ok);
+    assert!(send(import(true)).ok);
+    assert!(send(Request::Stop).ok);
+    handle.join().unwrap().unwrap();
+    let handle = start();
+    assert_eq!(
+        client::status(&dirs).unwrap().molly_origin.as_deref(),
+        Some(origin)
+    );
+    let toggle = |origin| {
+        send(Request::SetMolly {
+            origin,
+            parameters: None,
+            replace: false,
+        })
+        .status
+        .unwrap()
+    };
+    assert!(toggle(None).molly_origin.is_none());
+    assert_eq!(
+        toggle(Some(origin.into())).molly_origin.as_deref(),
+        Some(origin)
+    );
+    assert!(send(Request::Stop).ok);
+    handle.join().unwrap().unwrap();
+}

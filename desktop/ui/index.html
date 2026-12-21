@@ -47,8 +47,8 @@
     </article>
     <ol class="route" aria-label="How notifications reach your phone">
       <li><strong>Signal</strong><span>Reports new activity</span></li>
-      <li><strong>CollieSocket relay</strong><span>This computer tells the push server to wake your phone</span></li>
-      <li><strong>Push server</strong><span>Passes it to your phone’s distributor</span><span class="route-state" id="provider-route">Checking…</span></li>
+      <li><strong>CollieSocket</strong><span>Asks the push server to notify your phone</span></li>
+      <li><strong>Push server</strong><span>Sends a notification to your phone</span><span class="route-state" id="provider-route">Checking…</span></li>
       <li><strong>Phone</strong><span>Collie IM fetches messages from Signal</span></li>
     </ol>
     <p id="provider-warning" class="callout warning" role="status" hidden></p>
@@ -57,14 +57,14 @@
         <h3>Phone notifications</h3>
         <p id="phone-server-config" class="note">Push server configuration is not verified.</p>
         <p>Push server · <span id="phone-whistle-status" role="status">Checking…</span></p>
-        <p>CollieSocket relay · <span id="colliesocket" role="status">Checking…</span></p>
+        <p>CollieSocket · <span id="colliesocket" role="status">Checking…</span></p>
         <p id="relay-mode" class="badge" hidden></p>
         <p id="relay-endpoints-label" class="note endpoint-label" hidden>Active phone push servers:</p>
         <ul id="relay-endpoints" class="endpoint-list" aria-labelledby="relay-endpoints-label" hidden></ul>
         <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button> <a href="#remote">Push server settings</a></p>
         <details>
           <summary>How push privacy works</summary>
-          <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted wake-ups without message text. Reconnect manually if your push address changes.</p>
+          <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes.</p>
         </details>
       </article>
       <article class="service barkup-service" data-capability="desktop" aria-labelledby="barkup-title">
@@ -185,7 +185,7 @@
 
       <div class="policy" id="route-policy" hidden>
         <label><input id="allow-external" type="checkbox"> Allow external push servers while Pack’s public server is on</label>
-        <p class="note">By default, CollieSocket uses this server with <code>up=1</code> required. Allow external servers to use ntfy.sh or another server permitted by your relay configuration.</p>
+        <p class="note">By default, CollieSocket uses this server with <code>up=1</code> required. Turn this on to use ntfy.sh or another push server allowed by CollieSocket.</p>
       </div>
       <p class="row"><button id="remote-save" type="submit" disabled>Enable public server</button> <button id="remote-cancel" type="button" class="secondary" hidden>Cancel</button></p>
     </form>
@@ -233,9 +233,9 @@
     </section>
     <section id="setup-panel-pair" class="setup-panel" aria-labelledby="setup-pair-title" hidden>
       <h3 id="setup-pair-title" tabindex="-1">3. Add account</h3>
-      <p>On your primary phone, open Collie IM and go to <strong>Settings → Notifications → Configure UnifiedPush → Notification relay</strong>, scan the QR, then tap <strong>Pair</strong>.</p>
+      <p>On your primary phone, open Collie IM and go to <strong>Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket</strong>, scan the QR, then tap <strong>Pair</strong>.</p>
       <p id="setup-pair-external-url" class="note" hidden>Use this external push server in your distributor: <code id="setup-pair-external-url-value"></code></p>
-      <p>Pairing gives this relay linked-device access to your Signal account. Review the trust confirmation on Android before accepting. CollieSocket encrypts notification signals; your push provider is a separate service.</p>
+      <p>Pairing adds CollieSocket as a linked device on your Signal account. Only approve the request on your phone if you trust this computer. CollieSocket encrypts notifications before sending them to your push server.</p>
       <div id="setup-pairing-slot"></div>
     </section>
     <section id="setup-panel-test" class="setup-panel" aria-labelledby="setup-test-title" hidden>
@@ -261,17 +261,67 @@
   <section id="enroll" aria-labelledby="enroll-title" hidden>
     <h2 id="enroll-title" tabindex="-1">Accounts &amp; devices</h2>
     <div id="account-home">
-      <p class="lede">CollieSocket is the notification relay on this computer. It watches for activity on each Signal account and sends a wake-up to your devices.</p>
+      <p class="lede">CollieSocket runs on this computer. When there’s activity on your Signal account, it asks the push server to notify your devices.</p>
       <p class="row"><a class="button-link" href="#enroll/add" id="add-account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
+    <details id="molly-panel" class="pairing" data-capability="desktop">
+      <summary>Using Molly as your primary phone</summary>
+      <p id="molly-state" role="status"></p>
+      <p>Link Collie IM for encrypted notifications while keeping your primary app.</p>
+      <details>
+        <summary>Trying Collie on this phone?</summary>
+        <p>Try this before connecting Molly to Pack. In Collie IM, choose <strong>Link to existing device</strong> and <strong>Copy linking code</strong>. In Molly, open <strong>Settings → Linked devices → Link new device</strong>. If you see <strong>Link without scanning</strong>, paste the code there and confirm. Return to Collie to finish.</p>
+        <p>If Molly only opens the camera, use Collie on another Android device. Keep your linking code private.</p>
+      </details>
+      <p class="note">Collie encrypts notifications and updates its push address automatically. Molly gets an unencrypted alert without message text. If the address changes, reconnect Molly here.</p>
+      <ol>
+        <li>Choose <strong>Show Molly QR</strong>, then scan the code in Molly’s UnifiedPush settings.</li>
+        <li>Enter your push server URL and paste the full line Molly gives you starting with <code>connection add</code>. Keep this line private.</li>
+      </ol>
+      <p class="row"><button id="molly-qr-show" class="secondary" type="button">Show Molly QR</button>
+        <button id="molly-toggle" class="secondary" type="button" hidden></button></p>
+      <figure class="phone-link" id="molly-box" hidden>
+        <svg id="molly-qr" role="img" aria-label="Air-gapped MollySocket setup QR"></svg>
+        <figcaption>Scan this code in Molly’s UnifiedPush settings.</figcaption>
+      </figure>
+      <div class="fields">
+        <label>Push server URL<input id="molly-origin" type="url" autocomplete="off" spellcheck="false" placeholder="https://push.example.org"></label>
+        <label>Connection details from Molly<input id="molly-input" type="password" autocomplete="off" spellcheck="false" placeholder="connection add …" maxlength="4096"></label>
+      </div>
+      <p class="row"><button id="molly-import" type="button" disabled>Connect Molly</button></p>
+      <p id="molly-message" role="status" hidden></p>
+    </details>
       <h3>Authorized devices</h3>
-      <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
+      <p id="legacy-push-note" class="note" hidden>Collie encrypts notifications and can update your push address automatically. Legacy MollySocket sends unencrypted alerts without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>
+      <template id="collie-invite">
+        <aside class="collie-invite">
+          <h4>Try Collie without switching</h4>
+          <p>Use your Signal account on another Android phone or tablet. Keep your primary app and number.</p>
+          <ul>
+            <li>Encrypted push notifications without Google services</li>
+            <li>Passphrase protection and automatic locking</li>
+            <li>Chat history transfer when your primary app supports it</li>
+          </ul>
+          <div class="row">
+            <a class="download" href="https://repo.collie.im/" target="_blank" rel="noopener noreferrer">Get it on F-Droid <span aria-hidden="true">↗</span></a>
+            <a class="download secondary" href="https://collie.im/#get" target="_blank" rel="noopener noreferrer">More download options <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="note" role="status" hidden></p>
+          <p>In Collie, choose <strong>Link to existing device</strong>. Then choose <strong>Add linked device</strong> here for notifications.</p>
+        </aside>
+      </template>
       <div id="devices-list" hidden></div>
       <p id="devices-result" role="status" hidden></p>
     </div>
     <div id="pair-page" hidden>
       <a href="#enroll">← Accounts &amp; devices</a>
       <p id="pair-intro" class="lede"></p>
+      <details id="collie-link-help" hidden>
+        <summary>How do I link Collie IM?</summary>
+        <p>On another Android device, open Collie IM and choose <strong>Link to existing device</strong>. On your primary phone, open <strong>Settings → Linked devices → Link new device</strong> in Molly or Signal and scan Collie’s QR code.</p>
+        <p>On the same phone, use <strong>Copy linking code</strong> in Collie if Molly offers <strong>Link without scanning</strong>. Paste only into Molly. If you see only a camera, use a second device.</p>
+        <p>Once linked, use Collie’s UnifiedPush settings to scan the notification QR below. Give each device its own push address on the same server.</p>
+      </details>
     </div>
     <div id="pairing-workspace">
       <section class="pairing" aria-label="Pair devices">

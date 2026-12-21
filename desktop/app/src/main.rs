@@ -288,6 +288,82 @@ fn pairing_reply(dirs: &Dirs, req: Request) -> Result<serde_json::Value, String>
     }
 }
 
+// Only open the two public download pages. Never pass account or relay data to the browser.
+#[tauri::command]
+async fn open_collie_download(url: String) -> Result<(), String> {
+    if !matches!(
+        url.as_str(),
+        "https://repo.collie.im/" | "https://collie.im/#get"
+    ) {
+        return Err("Unknown download page.".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        let mut browser = std::process::Command::new("gio");
+        #[cfg(target_os = "linux")]
+        browser.arg("open");
+        #[cfg(target_os = "macos")]
+        let mut browser = std::process::Command::new("/usr/bin/open");
+        #[cfg(windows)]
+        let mut browser = {
+            use std::os::windows::process::CommandExt;
+            let mut command = std::process::Command::new("rundll32.exe");
+            command
+                .creation_flags(0x08000000)
+                .arg("url.dll,FileProtocolHandler");
+            command
+        };
+        if browser
+            .arg(url)
+            .status()
+            .is_ok_and(|status| status.success())
+        {
+            Ok(())
+        } else {
+            Err("Could not open the browser.".to_string())
+        }
+    })
+    .await
+    .map_err(|_| "Could not start the browser.".to_string())?
+}
+
+#[tauri::command]
+async fn molly_link(app: tauri::State<'_, App>) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || pairing_reply(&dirs, Request::PhoneLink))
+        .await
+        .map_err(|_| "Could not load the Molly link.")?
+}
+
+#[tauri::command]
+async fn set_molly(
+    app: tauri::State<'_, App>,
+    origin: Option<String>,
+    parameters: Option<String>,
+    replace: bool,
+) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = Request::SetMolly {
+            origin,
+            parameters: parameters.map(pack_core::proto::MollyParameters),
+            replace,
+        };
+        let reply = client::request(&dirs, &request, Duration::from_secs(60))?;
+        if !reply.ok {
+            return Err(reply
+                .error
+                .unwrap_or_else(|| "Molly settings could not be saved.".into()));
+        }
+        Ok(serde_json::json!({
+            "status": reply.status,
+            "provider_accepted": reply.detail.and_then(|v| v["provider_accepted"].as_bool()),
+        }))
+    })
+    .await
+    .map_err(|_| "Could not save Molly settings.")?
+}
+
 #[tauri::command]
 async fn pairing_create(
     app: tauri::State<'_, App>,
@@ -749,6 +825,9 @@ fn window() {
             background_status,
             #[cfg(target_os = "linux")]
             request_background,
+            open_collie_download,
+            molly_link,
+            set_molly,
             pairing_create,
             enrollment_revoke,
             pairing_status,

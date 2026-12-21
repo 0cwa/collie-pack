@@ -510,7 +510,10 @@ try {
   await waitFor(() => evaluate("location.hash === '#enroll/add' && !document.querySelector('#pair-page').hidden"), 'account page did not open');
   assert.match(await evaluate("document.querySelector('#pair-intro').innerText"), /primary phone/);
   assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Show account QR');
-  assert.equal(await evaluate("document.querySelector('#enroll input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
+  // The only file picker belongs to desktop recovery, never to account pairing.
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('#enroll input[type=file]')].map(input => input.id)"), ['recovery-receipt-file']);
+  assert.equal(await evaluate("!!document.querySelector('#account-home[hidden] #recovery-key-panel[data-capability=desktop] #recovery-receipt-file[hidden]')"), true);
+  assert.equal(await evaluate("document.querySelector('#pair-page input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
   assert.equal(await evaluate("!document.querySelector('.add-linked')"), true);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), true);
 

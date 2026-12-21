@@ -343,7 +343,8 @@ async function refreshRecoveryReachability() {
 }
 
 function recoveryTargetDetails(device) {
-  const accessibleName = device.product + ' · installation …' + device.installation_id.slice(-8);
+  const edition = { 'collieim-android': 'Collie IM', 'collieim-android-trailblazer': 'TrailBlazer Beta' }[device.product] || device.product;
+  const accessibleName = edition + ' · …' + device.installation_id.slice(-8);
   const details = document.createElement('details');
   details.className = 'device-recovery-details';
   const summary = document.createElement('summary');
@@ -369,7 +370,7 @@ function recoveryTargetDetails(device) {
   const modeSelect = document.createElement('select');
   for (const [modeVal, label] of [
     ['bounded_ttl', 'For up to 24 hours'],
-    ['until_reconnect', 'Until the phone reconnects (erase only)']
+    ['until_reconnect', 'Until reconnect (erase only)']
   ]) {
     if (modeVal === 'bounded_ttl' && device.unlinked) continue;
     if (modeVal === 'until_reconnect' && (!device.erase_after_unlink_consented || device.reachability !== 'armed')) continue;
@@ -380,11 +381,12 @@ function recoveryTargetDetails(device) {
   }
   modeSelect.value = draft.deliveryMode;
   modeLabel.append(modeSelect);
+  modeLabel.hidden = modeSelect.options.length < 2;
 
   const ttlLabel = document.createElement('label');
   ttlLabel.textContent = 'Delivery window (up to 24h)';
   const ttlSelect = document.createElement('select');
-  for (const [secs, label] of [['3600', '1 hour (3600s)'], ['21600', '6 hours (21600s)'], ['86400', '24 hours (86400s)']]) {
+  for (const [secs, label] of [['3600', '1 hour'], ['21600', '6 hours'], ['86400', '24 hours']]) {
     const opt = document.createElement('option');
     opt.value = secs;
     opt.textContent = label;
@@ -395,7 +397,7 @@ function recoveryTargetDetails(device) {
 
   const modeNote = document.createElement('p');
   modeNote.className = 'note';
-  modeNote.textContent = 'The request stays on CollieSocket until the phone checks in or you cancel. Once the phone accepts, cancellation may be too late.';
+  modeNote.textContent = 'CollieSocket keeps the erase request until the phone reconnects or you cancel. Once the phone accepts, cancellation may be too late.';
 
   fields.append(modeLabel, ttlLabel);
 
@@ -419,6 +421,7 @@ function recoveryTargetDetails(device) {
   const syncModeState = () => {
     const untilReconnect = modeSelect.value === 'until_reconnect';
     ttlSelect.disabled = untilReconnect;
+    ttlLabel.hidden = untilReconnect;
     modeNote.hidden = !untilReconnect;
     lockBtn.dataset.modeDisabled = untilReconnect ? '1' : '';
     lockBtn.disabled = untilReconnect || recoveryBusy || pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
@@ -571,7 +574,7 @@ function recoveryTargetDetails(device) {
     }
     if (deliveryMode === 'bounded_ttl' && (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400)) {
       msg.className = 'bad';
-      msg.textContent = 'Delivery window must be between 1 second and 24 hours (86400s).';
+      msg.textContent = 'Delivery window must be between 1 second and 24 hours.';
       msg.hidden = false;
       return null;
     }

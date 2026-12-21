@@ -288,8 +288,8 @@
       <p id="molly-message" role="status" hidden></p>
     </details>
     <details id="recovery-key-panel" class="pairing" data-capability="desktop">
-      <summary>Owner-authorized recovery key</summary>
-      <p class="note">Authorize lock or erase commands for a lost linked device directly from this computer. The private signing key is encrypted with your passphrase on this computer only, is never shared with CollieSocket or the push server, and must be unlocked with your passphrase for every command.</p>
+      <summary>Lost phone recovery</summary>
+      <p class="note">Lock Collie IM or erase its local data on an enrolled phone. Your private key stays on this computer. Enter your passphrase each time you send a request.</p>
       <p id="recovery-key-state" role="status">Checking local recovery key…</p>
       <dl id="recovery-key-facts" class="facts" hidden>
         <div><dt>Public key</dt><dd><code id="recovery-public-key"></code> <button id="recovery-copy-key" type="button" class="secondary">Copy public key</button></dd></div>
@@ -301,8 +301,10 @@
         <details>
           <summary>Set up recovery after unlinking</summary>
           <p class="note">Choose a separate HTTPS address for phones to check in with CollieSocket. Configure your reverse proxy to forward only POST requests to /v1/recovery/check-pending and /v1/recovery/ack on the local port. Pack does not set up the proxy.</p>
-          <label>Recovery address<input id="recovery-origin" type="url" placeholder="https://recovery.example.org"></label>
-          <label>Local port<input id="recovery-port" type="number" min="1024" max="65535" value="18022"></label>
+          <div class="fields">
+            <label>Recovery address<input id="recovery-origin" type="url" placeholder="https://recovery.example.org"></label>
+            <label>Local port<input id="recovery-port" type="number" min="1024" max="65535" value="18022"></label>
+          </div>
           <p class="row"><button type="button" id="recovery-enable">Save and enable</button>
           <button type="button" id="recovery-disable" class="secondary">Disable listener</button></p>
           <p role="status" id="recovery-config-msg" hidden></p>

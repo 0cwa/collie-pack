@@ -1618,7 +1618,7 @@ $('mirror-start').addEventListener('click', async () => {
     const offer = await invoke('mirror_start', {host: $('mirror-host').value});
     if (session !== mirrorSession) return void invoke('mirror_stop', {id: offer.id}).catch(() => {});
     session.id = offer.id;
-    session.until = Date.now() + offer.seconds * 1000;
+    session.until = performance.now() + offer.seconds * 1000;
     $('mirror-setup').hidden = true;
     $('mirror-start').hidden = true;
     $('mirror-status').textContent = 'Scan with Collie IM to send its linking QR to this computer.';
@@ -1632,18 +1632,20 @@ $('mirror-start').addEventListener('click', async () => {
 });
 
 async function pollMirror(session) {
-  const seconds = Math.ceil((session.until - Date.now()) / 1000);
+  const seconds = Math.ceil((session.until - performance.now()) / 1000);
   if (seconds <= 0 && !session.id) return prepareMirror('The code expired. Start again for a new code.');
   $('mirror-time').textContent = Math.max(0, seconds) + 's';
   if (seconds <= 0) $('mirror-box').hidden = true;
   if (session.id) {
     try {
+      const pollStarted = performance.now();
       const qr = await invoke('mirror_poll', {id: session.id});
       if (session !== mirrorSession) return;
       if (qr) {
         session.id = null;
-        session.until = qr.expires_at_ms;
-        const remaining = Math.ceil((session.until - Date.now()) / 1000);
+        // Subtract the whole round trip so IPC delay cannot extend the display.
+        session.until = pollStarted + Math.min(40_000, qr.remaining_ms);
+        const remaining = Math.ceil((session.until - performance.now()) / 1000);
         if (!(remaining > 0)) return prepareMirror('The code expired. Start again for a new code.');
         $('mirror-box').hidden = false;
         $('mirror-time').textContent = remaining + 's';
@@ -1656,7 +1658,7 @@ async function pollMirror(session) {
       return;
     }
   }
-  session.timer = setTimeout(() => pollMirror(session), 400);
+  session.timer = setTimeout(() => pollMirror(session), session.id ? 400 : Math.min(400, session.until - performance.now()));
 }
 
 let mollyQrRequest = 0;

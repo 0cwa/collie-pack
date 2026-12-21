@@ -1206,13 +1206,14 @@ try {
   await click('#mirror-close');
   assert.equal(await evaluate("window.mirrorStopped === 'fixture' && !$('mirror-qr').childElementCount"), true);
   await click('.collie-invite .mirror-open');
-  await evaluate("window.mirrorResult = {size:21,path:'M2 0h1v1z',check:'abc123ef',expires_at_ms:Date.now()+32000}");
+  await evaluate("window.mirrorResult = {size:21,path:'M2 0h1v1z',check:'abc123ef',remaining_ms:32000}");
   await click('#mirror-start');
   await waitFor(() => evaluate("$('mirror-status').innerText.includes('abc123ef')"), 'no match code');
   assert.ok(await evaluate("parseInt($('mirror-time').textContent) <= 32"), 'a delayed poll reset the display lifetime');
   await screenshot('mirror-link');
-  await evaluate("mirrorSession.until = Date.now() - 1");
+  await evaluate("window.originalNow = Date.now; Date.now = () => window.originalNow() - 3600000; mirrorSession.until = performance.now() - 1");
   await waitFor(() => evaluate("!$('mirror-qr').childElementCount && $('mirror-status').innerText.includes('expired')"), 'expired QR left on screen');
+  await evaluate('Date.now = window.originalNow');
   await click('#mirror-close');
   await click('.download:not(.secondary)');
   await evaluate('window.failDownload = true');

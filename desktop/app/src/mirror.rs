@@ -6,7 +6,7 @@ use std::{
     io::{Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::{mpsc, Arc, Mutex},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 const LIFETIME: Duration = Duration::from_secs(120);
@@ -23,7 +23,7 @@ pub struct Mirror(Mutex<Option<Session>>);
 
 struct Session {
     id: String,
-    received: mpsc::Receiver<Display>,
+    received: mpsc::Receiver<(Code, Instant)>,
     _cancel_on_drop: mpsc::Sender<()>,
 }
 
@@ -112,26 +112,35 @@ fn start(host: Ipv4Addr, lifetime: Duration) -> Result<(Offer, Session), String>
                 Instant::now() < until
                     && matches!(stopped.try_recv(), Err(mpsc::TryRecvError::Empty))
             };
+            // Keep a stalled handshake from blocking the phone, without spawning
+            // workers or giving more than one connection an acknowledgement.
+            let mut peers = Vec::new();
             while live() {
-                match listener.accept() {
-                    Ok((socket, peer))
-                        if peer.ip().is_loopback()
-                            || matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private()) =>
-                    {
-                        if let Some(qr) = receive(socket, &config, &token, live) {
-                            let _ = tx.send(Display {
-                                qr,
-                                expires_at_ms: now_ms() + 40_000,
-                            });
-                            break;
+                if peers.len() < 4 {
+                    match listener.accept() {
+                        Ok((socket, peer)) if peer.ip().is_loopback()
+                            || matches!(peer.ip(), std::net::IpAddr::V4(ip) if ip.is_private()) => {
+                            if let Some(peer) = Peer::new(socket, &config) {
+                                peers.push(peer);
+                            }
                         }
+                        Ok(_) => {}
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(_) => break,
                     }
-                    Ok(_) => continue,
-                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(40))
-                    }
-                    Err(_) => break,
                 }
+                let mut i = 0;
+                while i < peers.len() {
+                    match peers[i].step(&token, live) {
+                        Ok(Some(qr)) => {
+                            let _ = tx.send((qr, Instant::now() + Duration::from_secs(40)));
+                            return;
+                        }
+                        Ok(None) => i += 1,
+                        Err(()) => { peers.swap_remove(i); }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(15));
             }
         })
         .map_err(|_| failure)?;
@@ -176,68 +185,73 @@ fn linking_code(text: &str) -> Option<Code> {
     Some(qr)
 }
 
-fn receive(
-    socket: TcpStream,
-    config: &Arc<ServerConfig>,
-    token: &str,
-    live: impl Fn() -> bool,
-) -> Option<Code> {
-    socket.set_nonblocking(true).ok()?;
-    let mut tls = StreamOwned::new(ServerConnection::new(config.clone()).ok()?, socket);
-    let deadline = Instant::now() + Duration::from_secs(6);
-    let mut request = Vec::new();
-    let mut buf = [0; 1024];
-    while live() && Instant::now() < deadline {
-        match tls.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                request.extend_from_slice(&buf[..n]);
-                if request.len() > 1024 {
-                    break;
-                }
-                if request.len() > token.len() + 1 {
-                    let body = request
-                        .strip_prefix(token.as_bytes())?
-                        .strip_prefix(b"\n")?;
-                    if let Some(line) = body.strip_suffix(b"\n") {
-                        let qr = linking_code(std::str::from_utf8(line).ok()?)?;
-                        if !live() {
-                            break;
-                        }
-                        tls.write_all(b"OK\n").ok()?;
-                        tls.flush().ok()?;
-                        return Some(qr);
-                    }
-                }
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                std::thread::sleep(Duration::from_millis(15))
-            }
-            Err(_) => break,
-        }
+struct Peer {
+    tls: StreamOwned<ServerConnection, TcpStream>,
+    deadline: Instant,
+    request: Vec<u8>,
+}
+
+impl Peer {
+    fn new(socket: TcpStream, config: &Arc<ServerConfig>) -> Option<Self> {
+        socket.set_nonblocking(true).ok()?;
+        Some(Self {
+            tls: StreamOwned::new(ServerConnection::new(config.clone()).ok()?, socket),
+            deadline: Instant::now() + Duration::from_secs(6),
+            request: Vec::new(),
+        })
     }
-    None
+
+    fn step(&mut self, token: &str, live: impl Fn() -> bool) -> Result<Option<Code>, ()> {
+        if Instant::now() >= self.deadline {
+            return Err(());
+        }
+        let mut buf = [0; 1024];
+        match self.tls.read(&mut buf) {
+            Ok(0) => return Err(()),
+            Ok(n) => self.request.extend_from_slice(&buf[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return Ok(None),
+            Err(_) => return Err(()),
+        }
+        if self.request.len() > 1024 {
+            return Err(());
+        }
+        if self.request.len() <= token.len() + 1 {
+            return Ok(None);
+        }
+        let body = self
+            .request
+            .strip_prefix(token.as_bytes())
+            .and_then(|b| b.strip_prefix(b"\n"))
+            .ok_or(())?;
+        let Some(line) = body.strip_suffix(b"\n") else {
+            return Ok(None);
+        };
+        let qr = linking_code(std::str::from_utf8(line).map_err(|_| ())?).ok_or(())?;
+        if !live() {
+            return Err(());
+        }
+        self.tls.write_all(b"OK\n").map_err(|_| ())?;
+        self.tls.flush().map_err(|_| ())?;
+        Ok(Some(qr))
+    }
 }
 
 #[derive(Serialize)]
 pub struct Display {
     #[serde(flatten)]
     qr: Code,
-    expires_at_ms: u64,
+    remaining_ms: u64,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64
-}
-
-// The listener owns the connection deadline and drops the sender on exit.
-// A queued transfer has its own display deadline, even after the listener exits.
-fn poll(received: &mpsc::Receiver<Display>, now: u64) -> Result<Option<Display>, String> {
+fn poll(
+    received: &mpsc::Receiver<(Code, Instant)>,
+    now: Instant,
+) -> Result<Option<Display>, String> {
     match received.try_recv() {
-        Ok(display) if display.expires_at_ms > now => Ok(Some(display)),
+        Ok((qr, deadline)) if deadline > now => Ok(Some(Display {
+            qr,
+            remaining_ms: deadline.duration_since(now).as_millis() as u64,
+        })),
         Err(mpsc::TryRecvError::Empty) => Ok(None),
         _ => Err(EXPIRED.into()),
     }
@@ -247,7 +261,7 @@ fn poll(received: &mpsc::Receiver<Display>, now: u64) -> Result<Option<Display>,
 pub fn mirror_poll(state: tauri::State<'_, Mirror>, id: String) -> Result<Option<Display>, String> {
     let mut active = state.0.lock().unwrap();
     let session = active.as_ref().filter(|s| s.id == id).ok_or(EXPIRED)?;
-    let result = poll(&session.received, now_ms());
+    let result = poll(&session.received, Instant::now());
     if !matches!(result, Ok(None)) {
         *active = None;
     }
@@ -301,6 +315,7 @@ mod tests {
                 .with_no_client_auth(),
         );
         let addr = (Ipv4Addr::LOCALHOST, fields["port"].parse::<u16>().unwrap());
+        let _stalled = TcpStream::connect(addr).unwrap();
         for token in [&"0".repeat(64), fields["token"].as_ref()] {
             let socket = TcpStream::connect(addr).unwrap();
             socket
@@ -321,8 +336,8 @@ mod tests {
             .received
             .recv_timeout(Duration::from_secs(1))
             .unwrap();
-        assert!(display.expires_at_ms > now_ms());
-        let qr = display.qr;
+        let (qr, deadline) = display;
+        assert!(deadline > Instant::now());
         assert_eq!(qr.path, code(LINK).unwrap().path);
         assert_eq!(
             qr.check.unwrap(),
@@ -337,15 +352,18 @@ mod tests {
 
     #[test]
     fn delayed_poll_respects_receipt_time_after_listener_exit() {
-        for now in [39_999, 40_000] {
+        let start = Instant::now();
+        for elapsed in [39_999, 40_000] {
             let (tx, rx) = mpsc::channel();
-            tx.send(Display {
-                qr: code(LINK).unwrap(),
-                expires_at_ms: 40_000,
-            })
-            .unwrap();
+            tx.send((code(LINK).unwrap(), start + Duration::from_secs(40)))
+                .unwrap();
             drop(tx);
-            assert_eq!(matches!(poll(&rx, now), Ok(Some(_))), now < 40_000);
+            let result = poll(&rx, start + Duration::from_millis(elapsed));
+            if elapsed == 39_999 {
+                assert_eq!(result.unwrap().unwrap().remaining_ms, 1);
+            } else {
+                assert!(result.is_err());
+            }
         }
     }
 

@@ -133,6 +133,8 @@ pub struct Status {
     #[serde(default)]
     pub molly_origin: Option<String>,
     #[serde(default)]
+    pub molly_incomplete: bool,
+    #[serde(default)]
     pub local_provider_enabled: bool,
     #[serde(default)]
     pub devices: Vec<crate::enrollment::Device>,

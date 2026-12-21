@@ -1507,6 +1507,7 @@ mod tests {
             enrolled: false,
             relay_enabled: false,
             molly_origin: None,
+            molly_incomplete: false,
             local_provider_enabled: false,
             devices: vec![],
             devices_verified: true,

@@ -679,12 +679,16 @@ fn phone_provider(
     devices: &[enrollment::Device],
     verified: bool,
     remote: Option<&RemoteStatus>,
+    molly_enabled: bool,
 ) -> PhoneProvider {
     if !verified {
         return PhoneProvider::Unverified;
     }
-    let active: Vec<_> = devices.iter().filter(|d| d.active == Some(true)).collect();
-    let activity_known = devices.iter().all(|d| d.active.is_some());
+    let destinations = devices
+        .iter()
+        .filter(|d| molly_enabled || d.mode != "molly_primary");
+    let activity_known = destinations.clone().all(|d| d.active.is_some());
+    let active: Vec<_> = destinations.filter(|d| d.active == Some(true)).collect();
     if active.is_empty() {
         return if activity_known {
             PhoneProvider::NoActiveDevice
@@ -1471,9 +1475,19 @@ impl Supervisor {
             colliesocket,
             enrolled,
             relay_enabled,
+            molly_incomplete: devices_verified
+                && services
+                    .molly
+                    .as_ref()
+                    .is_some_and(|policy| !policy.covers(&devices)),
             molly_origin: services.molly.as_ref().map(|p| p.origin.clone()),
             local_provider_enabled,
-            phone_provider: phone_provider(&devices, devices_verified, remote.as_ref()),
+            phone_provider: phone_provider(
+                &devices,
+                devices_verified,
+                remote.as_ref(),
+                services.molly.is_some(),
+            ),
             devices,
             devices_verified,
             remote,
@@ -1555,12 +1569,15 @@ impl Supervisor {
         replace: bool,
     ) -> Result<Reply, String> {
         let _change = self.changes.lock().unwrap();
-        let mut services = self.services.lock().unwrap();
-        let config = services.saved_route.clone();
+        // The change guard serializes writers. Status can still read services during import.
+        let (config, current_env) = {
+            let services = self.services.lock().unwrap();
+            (services.saved_route.clone(), services.relay_env.clone())
+        };
         let mut accepted = None;
         let policy = if let Some(origin) = origin {
             let devices = self
-                .read_devices(&services.relay_env)
+                .read_devices(&current_env)
                 .ok_or("Could not verify existing devices.")?;
             let line = parameters.as_ref().map(|p| p.0.trim());
             let policy = molly::Policy::new(&origin, &devices, line, replace)?;
@@ -1569,21 +1586,24 @@ impl Supervisor {
             }
             if let Some(line) = line {
                 let env = relay_env(config.as_ref(), Some(&policy));
-                accepted = Some(molly::import(
-                    &self.bins.colliesocket,
-                    &self.dirs,
-                    &env,
-                    line,
-                    replace,
-                )?);
+                let result =
+                    molly::import(&self.bins.colliesocket, &self.dirs, &env, line, replace);
+                // The sidecar may have committed even if its receipt never arrived.
+                self.invalidate_devices();
+                accepted = Some(result?);
             }
             Some(policy)
         } else {
             None
         };
         molly::Policy::save(&self.dirs, policy.as_ref()).map_err(|_| {
-            "Could not save Molly settings. Check Accounts & devices before retrying an import."
+            if accepted.is_some() {
+                "CollieSocket registered Molly but Pack could not save settings. Check Accounts & devices. If needed, turn off Molly notifications and resume them without importing again."
+            } else {
+                "Could not save Molly settings."
+            }
         })?;
+        let mut services = self.services.lock().unwrap();
         services.molly = policy;
         self.update_relay_policy(&mut services, config.as_ref());
         drop(services);
@@ -2650,6 +2670,29 @@ fn runtime_kind() -> crate::proto::RuntimeKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retained_molly_records_only_count_when_enabled() {
+        let mut devices = vec![enrollment::Device {
+            mode: "molly_primary".into(),
+            active: Some(true),
+            account_id: Some("00000000-0000-0000-0000-000000000001".into()),
+            endpoint_origin: Some("https://push.example.org".into()),
+            ..enrollment::Device::unverified()
+        }];
+        assert_eq!(
+            phone_provider(&devices, true, None, false),
+            PhoneProvider::NoActiveDevice
+        );
+        assert_eq!(
+            phone_provider(&devices, true, None, true),
+            PhoneProvider::External
+        );
+        let policy = molly::Policy::new("https://push.example.org", &devices, None, false).unwrap();
+        assert!(policy.covers(&devices));
+        devices[0].account_id = Some("00000000-0000-0000-0000-000000000002".into());
+        assert!(!policy.covers(&devices));
+    }
 
     #[test]
     fn port_conflict_does_not_mark_a_non_listening_child_ready() {

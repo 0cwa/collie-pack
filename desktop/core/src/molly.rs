@@ -71,7 +71,7 @@ impl Policy {
                 && device.endpoint_origin.as_deref() != Some(&origin)
             {
                 return Err(
-                    "All active devices must use this push server before enabling Molly.".into(),
+                    "All active devices must use the same push server. Pack cannot move multiple Molly accounts one at a time. Keep the existing server.".into(),
                 );
             }
             accounts.push(id.to_owned());
@@ -82,6 +82,18 @@ impl Policy {
         accounts.sort();
         accounts.dedup();
         Ok(Self { origin, accounts })
+    }
+
+    pub fn covers(&self, devices: &[Device]) -> bool {
+        devices
+            .iter()
+            .filter(|d| d.mode == "molly_primary" && d.active == Some(true))
+            .all(|d| {
+                d.endpoint_origin.as_ref() == Some(&self.origin)
+                    && d.account_id
+                        .as_ref()
+                        .is_some_and(|id| self.accounts.contains(id))
+            })
     }
 
     pub fn compatible(&self, route: Option<&PublicConfig>) -> bool {

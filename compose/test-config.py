@@ -134,7 +134,7 @@ def check_headless():
     model = config(compose_file="compose.headless.yml")
     assert set(model["services"]) == {"pack-headless"}
     service = model["services"]["pack-headless"]
-    assert service["image"] == "localhost/collie-pack-headless:0.3.0"
+    assert service["image"] == "localhost/collie-pack-headless:0.4.0"
     assert Path(service["build"]["context"]).resolve() == Path(__file__).resolve().parent.parent
     assert service["build"]["dockerfile"] == "compose/Containerfile.pack-headless"
     assert service["user"] == "65532:65532"
@@ -145,9 +145,9 @@ def check_headless():
         tmp.write("IMAGE_REGISTRY=registry.example.test\n")
         tmp.flush()
         override = config(env_file=Path(tmp.name).name, compose_file="compose.headless.yml")
-    assert override["services"]["pack-headless"]["image"] == "registry.example.test/collie-pack-headless:0.3.0"
+    assert override["services"]["pack-headless"]["image"] == "registry.example.test/collie-pack-headless:0.4.0"
     unit = parse_quadlet(directory / "quadlet/collie-pack-headless.container")
-    assert section_values(unit, "Container", "Image") == ["localhost/collie-pack-headless:0.3.0"]
+    assert section_values(unit, "Container", "Image") == ["localhost/collie-pack-headless:0.4.0"]
     assert section_values(unit, "Container", "Pull") == ["never"]
     assert section_values(unit, "Container", "Volume") == ["collie-pack-headless-data:/var/lib/collie-pack"]
     assert not section_values(unit, "Container", "PublishPort")

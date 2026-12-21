@@ -649,7 +649,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
 name = "collie-pack"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "getrandom 0.4.3",
  "glib",
@@ -3318,7 +3318,7 @@ dependencies = [
 
 [[package]]
 name = "pack-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "base64 0.21.7",
  "collie-windows-private-files",
@@ -3345,7 +3345,7 @@ dependencies = [
 
 [[package]]
 name = "pack-tunnel"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "russh",
  "tempfile",

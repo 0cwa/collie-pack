@@ -1,7 +1,7 @@
 name: collie-pack-headless
 services:
   pack-headless:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-headless:0.3.0
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-headless:0.4.0
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     build:
       context: ..

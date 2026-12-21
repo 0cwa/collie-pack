@@ -1,6 +1,6 @@
 FROM docker.io/library/rust:1.90-alpine AS build
 ARG COLLIESOCKET_REPO=https://github.com/0cwa/colliesocket.git
-ARG COLLIESOCKET_COMMIT=12d9f5336e7b5dccd0d0d4c3c3b6e61028904d1d
+ARG COLLIESOCKET_COMMIT=541b531975fbda8d06c716f21578fdec5566b502
 RUN apk add --no-cache git musl-dev openssl-dev openssl-libs-static sqlite-dev sqlite-static
 WORKDIR /src
 RUN git init . && git remote add origin "${COLLIESOCKET_REPO}" \

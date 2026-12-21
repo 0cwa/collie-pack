@@ -1482,6 +1482,12 @@ pub fn sign_and_relay_with(
                 .into(),
         );
     }
+    if target.erase_only && params.delivery_mode != DeliveryMode::UntilReconnect {
+        return Err(
+            "Disconnected erase-only targets only support until_reconnect delivery; bounded_ttl commands are refused."
+                .into(),
+        );
+    }
 
     if let Some(expected_product) = target.product.as_deref() {
         if expected_product != params.product {

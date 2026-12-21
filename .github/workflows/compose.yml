@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Check Compose shell entrypoints
-        run: sh -n compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh
+        run: for script in compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh compose/isolated-registry-smoke.sh hosted/build-sidecars.sh; do sh -n "$script"; done
       - name: Validate Compose profiles, overrides, and Quadlet units
         run: python3 compose/test-config.py docker compose
 
@@ -85,7 +85,7 @@ jobs:
               cid=$(docker run -d --rm -e PUSH_ORIGIN=https://push.example.org "$IMAGE")
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               for _ in $(seq 1 30); do
-                if docker exec "$cid" curl --fail --silent http://127.0.0.1:18021/readyz >/dev/null 2>&1; then
+                if docker exec "$cid" curl --max-time 5 --fail --silent http://127.0.0.1:18021/readyz >/dev/null 2>&1; then
                   docker exec "$cid" test -s /var/lib/collie-pack/colliesocket/vapid.key
                   exit 0
                 fi
@@ -148,8 +148,9 @@ jobs:
               cid=$(docker run -d --rm "$IMAGE")
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               for _ in $(seq 1 30); do
-                if docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and (.colliesocket | type == "object") and (.whistle | type == "object")' >/dev/null; then
-                  if docker logs "$cid" 2>&1 | grep -Fq "Session token:"; then exit 1; fi
+                if docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and .colliesocket.state == "not-enrolled" and .whistle.state == "stopped"' >/dev/null; then
+                  logs=$(docker logs "$cid" 2>&1)
+                  if printf '%s\n' "$logs" | grep -Fq "Session token:"; then exit 1; fi
                   exit 0
                 fi
                 sleep 1
@@ -172,16 +173,6 @@ jobs:
           persist-credentials: false
       - name: Build, pull and start from a disposable registry
         run: sh compose/isolated-registry-smoke.sh
-      - name: Remove disposable resources
-        if: always()
-        run: |
-          if test -f "$RUNNER_TEMP/collie-pack-smoke.env"; then
-            docker compose -f compose/compose.yml --env-file "$RUNNER_TEMP/collie-pack-smoke.env" --profile provider --profile barkup down -v --remove-orphans || true
-            docker compose -f compose/compose.headless.yml --env-file "$RUNNER_TEMP/collie-pack-smoke.env" down -v --remove-orphans || true
-          fi
-          docker rm -f collie-pack-test-registry || true
-          sudo rm -rf "$RUNNER_TEMP/empty-storage" "$RUNNER_TEMP/empty-runroot"
-          rm -f "$RUNNER_TEMP/collie-pack-smoke.env"
 
   publish-images:
     needs: [validate, smoke-build]

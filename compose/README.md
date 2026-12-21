@@ -67,6 +67,10 @@ The container exposes no ports. `/readyz` is bound internally for its health che
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
 
+The headless daemon does not manage Collie Barkup. For encrypted backups in container setups, run the separate service with `docker compose -f compose/compose.yml --profile barkup up -d`.
+
+The isolated registry smoke test proves pulls of the six Collie Pack images from its disposable registry using empty client storage. Fresh builds still fetch upstream base images such as `rust:1.90-alpine`, `alpine:3.22`, and `caddy:2.10-alpine`.
+
 ## Optional Collie Barkup
 
 Set a long random `BARKUP_TOKEN` in the mode-0600 `.env` file. Barkup rejects

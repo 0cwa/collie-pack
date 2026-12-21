@@ -560,11 +560,22 @@ function showDevices(st) {
     receivers.className = 'device-list';
     groups.set(id, receivers);
     card.append(header, bridge);
-    if (bridges.get(id) && devices.some(d => d.account_id === id && d.mode === 'molly_primary') &&
+    if (!list.querySelector('.collie-invite') && bridges.get(id) && devices.some(d => d.account_id === id && d.mode === 'molly_primary') &&
         !devices.some(d => d.account_id === id && d.active && modeText(d) === encryptedPush)) {
-      const tip = document.createElement('p');
-      tip.className = 'collie-invite';
-      tip.textContent = 'Try Collie IM alongside Molly. Choose Add linked device to get encrypted notifications on another Android phone or tablet.';
+      const tip = $('collie-invite').content.cloneNode(true);
+      const message = tip.querySelector('[role="status"]');
+      if (desktopTransport) for (const link of tip.querySelectorAll('a')) {
+        link.addEventListener('click', async event => {
+          event.preventDefault();
+          message.hidden = true;
+          try {
+            await invoke('open_collie_download', { url: link.href });
+          } catch {
+            message.textContent = 'Open this address in your browser: ' + link.href;
+            message.hidden = false;
+          }
+        });
+      }
       card.append(tip);
     }
     card.append(receivers);

@@ -266,7 +266,7 @@
     <details id="molly-panel" class="pairing" data-capability="desktop">
       <summary>Use Molly as your primary phone</summary>
       <p id="molly-state" role="status"></p>
-      <p>Keep Molly as your primary app. You can also link Collie IM for encrypted notifications.</p>
+      <p>Link Collie IM for encrypted notifications while keeping your primary app.</p>
       <details>
         <summary>Trying Collie on this phone?</summary>
         <p>Try this before connecting Molly to Pack. In Collie IM, choose <strong>Link to existing device</strong> and <strong>Copy linking code</strong>. In Molly, open <strong>Settings → Linked devices → Link new device</strong>. If you see <strong>Link without scanning</strong>, paste the code there and confirm. Return to Collie to finish.</p>
@@ -289,6 +289,23 @@
       <h3>Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts wake-ups and can update your push address automatically. Legacy MollySocket sends unencrypted wake-ups without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>
+      <template id="collie-invite">
+        <aside class="collie-invite">
+          <h4>Try Collie without switching</h4>
+          <p>Use your Signal account on another Android phone or tablet. Keep your primary app and number.</p>
+          <ul>
+            <li>Encrypted push notifications without Google services</li>
+            <li>Passphrase protection and automatic locking</li>
+            <li>Chat history transfer when your primary app supports it</li>
+          </ul>
+          <div class="row">
+            <a class="download" href="https://repo.collie.im/" target="_blank" rel="noopener noreferrer">Get it on F-Droid <span aria-hidden="true">↗</span></a>
+            <a class="download secondary" href="https://collie.im/#get" target="_blank" rel="noopener noreferrer">More download options <span aria-hidden="true">↗</span></a>
+          </div>
+          <p class="note" role="status" hidden></p>
+          <p>In Collie, choose <strong>Link to existing device</strong>. Then choose <strong>Add linked device</strong> here for notifications.</p>
+        </aside>
+      </template>
       <div id="devices-list" hidden></div>
       <p id="devices-result" role="status" hidden></p>
     </div>

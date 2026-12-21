@@ -1070,6 +1070,11 @@ try {
     const originalInvoke = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = async (command, args) => {
       if (command === 'supervisor_status') return window.mollyStatus;
+      if (command === 'open_collie_download') {
+        (window.downloads ||= []).push(args.url);
+        if (window.failDownload) throw new Error('test browser unavailable');
+        return;
+      }
       if (command === 'molly_link') return {size: 21, path: 'M1 0h1v1z'};
       if (command === 'set_molly') {
         if (args.parameters) window.mollyStatus.devices = [
@@ -1094,8 +1099,19 @@ try {
   await waitFor(() => evaluate("!!document.querySelector('#devices-list .add-linked') && $('devices-list').textContent.includes('Molly primary')"), 'Molly bridge unavailable for linked pairing');
   await evaluate("$('molly-panel').open = false");
   await waitFor(() => evaluate("!$('molly-panel').open"), 'Molly settings did not collapse');
-  assert.match(await evaluate("$('devices-list').innerText"), /Try Collie IM alongside Molly/);
+  assert.match(await evaluate("$('devices-list').innerText"), /Try Collie without switching/);
   await screenshot('molly-invite');
+  await click('.download:not(.secondary)');
+  await evaluate('window.failDownload = true');
+  await click('.download.secondary');
+  await waitFor(() => evaluate("document.querySelector('.collie-invite [role=status]').innerText.includes('https://collie.im/#get')"), 'missing browser fallback');
+  assert.deepEqual(await evaluate('window.downloads'), ['https://repo.collie.im/', 'https://collie.im/#get']);
+  await evaluate('window.failDownload = false');
+  await click('.download.secondary');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:420,height:800,deviceScaleFactor:1,mobile:false});
+  assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'), true);
+  await screenshot('molly-narrow');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
   await click('#devices-list .add-linked');
   await waitFor(() => evaluate("!$('pair-page').hidden && !$('collie-link-help').hidden"), 'linked-device instructions missing');
   await click('#collie-link-help summary');

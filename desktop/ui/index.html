@@ -289,7 +289,7 @@
     </details>
     <details id="recovery-key-panel" class="pairing" data-capability="desktop">
       <summary>Owner-authorized recovery key</summary>
-      <p class="note">Authorize lock or erase commands for a lost linked device directly from this computer. The private signing key stays on this computer only and is never shared with CollieSocket or the push server.</p>
+      <p class="note">Authorize lock or erase commands for a lost linked device directly from this computer. The private signing key is encrypted with your passphrase on this computer only, is never shared with CollieSocket or the push server, and must be unlocked with your passphrase for every command.</p>
       <p id="recovery-key-state" role="status">Checking local recovery key…</p>
       <dl id="recovery-key-facts" class="facts" hidden>
         <div><dt>Public key</dt><dd><code id="recovery-public-key"></code> <button id="recovery-copy-key" type="button" class="secondary">Copy public key</button></dd></div>
@@ -411,12 +411,39 @@
   <div id="confirm-body" class="confirm-body"></div>
   <p class="row confirm-actions"><button id="confirm-cancel" type="button" class="secondary">Cancel</button> <button id="confirm-ok" type="button" class="danger"></button></p>
 </dialog>
+<dialog id="recovery-keygen-dialog" class="confirm-dialog" aria-labelledby="recovery-keygen-title" aria-describedby="recovery-keygen-body">
+  <h2 id="recovery-keygen-title">Create owner recovery key</h2>
+  <div id="recovery-keygen-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-keygen-passphrase">Passphrase (required for every lock or erase command)
+      <input id="recovery-keygen-passphrase" type="password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <label for="recovery-keygen-passphrase-confirm">Confirm passphrase
+      <input id="recovery-keygen-passphrase-confirm" type="password" autocomplete="new-password" spellcheck="false">
+    </label>
+    <p id="recovery-keygen-dialog-msg" role="status" class="bad" hidden></p>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-keygen-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-keygen-ok" type="button" disabled>Create key</button></p>
+</dialog>
+<dialog id="recovery-lock-dialog" class="confirm-dialog" aria-labelledby="recovery-lock-title" aria-describedby="recovery-lock-body">
+  <h2 id="recovery-lock-title">Lock linked device?</h2>
+  <div id="recovery-lock-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-lock-passphrase-input">Owner recovery key passphrase
+      <input id="recovery-lock-passphrase-input" type="password" autocomplete="off" spellcheck="false">
+    </label>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-lock-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-lock-ok" type="button" disabled>Send lock command</button></p>
+</dialog>
 <dialog id="recovery-erase-dialog" class="confirm-dialog" aria-labelledby="recovery-erase-title" aria-describedby="recovery-erase-body">
   <h2 id="recovery-erase-title">Erase linked device?</h2>
   <div id="recovery-erase-body" class="confirm-body"></div>
   <div class="fields recovery-erase-confirm-field">
     <label for="recovery-erase-confirm-input">Type <code id="recovery-erase-expected"></code> to confirm
       <input id="recovery-erase-confirm-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+    <label for="recovery-erase-passphrase-input">Owner recovery key passphrase
+      <input id="recovery-erase-passphrase-input" type="password" autocomplete="off" spellcheck="false">
     </label>
   </div>
   <p class="row confirm-actions"><button id="recovery-erase-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-erase-ok" type="button" class="danger" disabled>Send erase command</button></p>

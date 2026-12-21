@@ -677,7 +677,7 @@ dependencies = [
 [[package]]
 name = "colliesocket-recovery"
 version = "0.1.0"
-source = "git+https://github.com/0cwa/colliesocket?rev=b0156e72ec74cd0e038c7979fa1028051c0bc2e6#b0156e72ec74cd0e038c7979fa1028051c0bc2e6"
+source = "git+https://github.com/0cwa/colliesocket?rev=de7521cbf2fe1df59b9cbbffe02eab40f84ca768#de7521cbf2fe1df59b9cbbffe02eab40f84ca768"
 dependencies = [
  "base64 0.22.1",
  "ed25519-compact",
@@ -3327,6 +3327,7 @@ dependencies = [
  "libc",
  "p256 0.13.2",
  "qrcodegen",
+ "ring",
  "rustls",
  "serde",
  "serde_json",
@@ -3338,6 +3339,7 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

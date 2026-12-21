@@ -6,7 +6,7 @@ use pack_core::{
     paths::{Bins, Dirs, Settings},
     phone_link::PhoneLink,
     proto::{PairingIntent, PhoneProvider, Reply, Request, Status},
-    recovery::{self, RecoveryCommandParams},
+    recovery::{self, DeliveryMode, RecoveryCommandParams, Zeroizing},
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
@@ -53,11 +53,12 @@ Usage:\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
-  collie-pack-headless recovery keygen [--replace] [--json]\n\
+  collie-pack-headless recovery keygen [--replace] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery fingerprint [--json]\n\
-  collie-pack-headless recovery lock [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> [--ttl <seconds>] [--json]\n\
-  collie-pack-headless recovery erase [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> --confirm <label-or-installation-id> [--ttl <seconds>] [--json]\n\
+  collie-pack-headless recovery lock [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> [--delivery-mode bounded_ttl] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
+  collie-pack-headless recovery erase [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> --confirm <label-or-installation-id> [--delivery-mode bounded_ttl|until_reconnect] [--ttl <seconds>] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery status --command-id <uuid> [--json]\n\
+  collie-pack-headless recovery cancel --command-id <uuid> [--json]\n\
   collie-pack-headless web [--listen <loopback-addr:port>] (default 127.0.0.1:18090)\n";
 
 fn main() {
@@ -806,21 +807,149 @@ fn device_line(device: &enrollment::Device) -> String {
     )
 }
 
+fn read_passphrase_from_reader(reader: &mut dyn Read) -> Result<Zeroizing<String>, String> {
+    const MAX_PASSPHRASE_BYTES: usize = 4096;
+    let mut raw = Zeroizing::new(Vec::new());
+    reader
+        .take((MAX_PASSPHRASE_BYTES + 1) as u64)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("cannot read recovery passphrase from stdin: {e}"))?;
+    if raw.len() > MAX_PASSPHRASE_BYTES {
+        return Err("recovery passphrase is too long".into());
+    }
+    let text = std::str::from_utf8(&raw)
+        .map_err(|_| "recovery passphrase must be valid UTF-8".to_string())?;
+    let mut value = Zeroizing::new(text.to_owned());
+    while value.ends_with('\n') || value.ends_with('\r') {
+        value.pop();
+    }
+    if value.is_empty() {
+        return Err("recovery passphrase must not be empty".into());
+    }
+    Ok(value)
+}
+
+fn prompt_passphrase_tty(prompt: &str) -> Result<Zeroizing<String>, String> {
+    use std::io::BufRead;
+    if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
+        return Err(
+            "Recovery passphrase requires an interactive terminal prompt or --passphrase-stdin."
+                .into(),
+        );
+    }
+    struct EchoGuard {
+        fd: libc::c_int,
+        orig: libc::termios,
+        active: bool,
+    }
+    impl Drop for EchoGuard {
+        fn drop(&mut self) {
+            if self.active {
+                unsafe {
+                    libc::tcsetattr(self.fd, libc::TCSANOW, &self.orig);
+                }
+            }
+        }
+    }
+    let mut orig: libc::termios = unsafe { std::mem::zeroed() };
+    let mut guard = EchoGuard {
+        fd: libc::STDIN_FILENO,
+        orig,
+        active: false,
+    };
+    if unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut orig) } == 0 {
+        guard.orig = orig;
+        let mut no_echo = orig;
+        no_echo.c_lflag &= !libc::ECHO;
+        if unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &no_echo) } == 0 {
+            guard.active = true;
+        }
+    }
+
+    let _ = write!(std::io::stderr(), "{prompt}");
+    let _ = std::io::stderr().flush();
+    let mut line = Zeroizing::new(String::new());
+    let read_res = std::io::stdin().lock().read_line(&mut line);
+    drop(guard);
+    let _ = writeln!(std::io::stderr());
+    read_res.map_err(|e| format!("cannot read recovery passphrase: {e}"))?;
+    while line.ends_with('\n') || line.ends_with('\r') {
+        line.pop();
+    }
+    if line.is_empty() {
+        return Err("recovery passphrase must not be empty".into());
+    }
+    Ok(line)
+}
+
+fn read_recovery_passphrase(
+    passphrase_stdin: bool,
+    confirm: bool,
+    override_stdin: Option<&mut dyn Read>,
+) -> Result<Zeroizing<String>, String> {
+    if passphrase_stdin {
+        return match override_stdin {
+            Some(reader) => read_passphrase_from_reader(reader),
+            None => read_passphrase_from_reader(&mut std::io::stdin().lock()),
+        };
+    }
+    if override_stdin.is_some() {
+        return Err(
+            "Recovery passphrase requires an interactive terminal prompt or --passphrase-stdin."
+                .into(),
+        );
+    }
+    let first = prompt_passphrase_tty("Recovery key passphrase: ")?;
+    if confirm {
+        let second = prompt_passphrase_tty("Confirm recovery key passphrase: ")?;
+        if *first != *second {
+            return Err("Recovery key passphrases do not match.".into());
+        }
+    }
+    Ok(first)
+}
+
+fn reject_secret_cli_flag(flag: &str) -> Option<&'static str> {
+    match flag {
+        "--passphrase" | "--password" | "--seed" => Some(
+            "Passphrases and seeds cannot be passed as CLI arguments; use an interactive prompt or --passphrase-stdin.",
+        ),
+        _ => None,
+    }
+}
+
 fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), String> {
-    const USAGE: &str = "usage: collie-pack-headless recovery keygen|fingerprint|lock|erase|status";
+    recovery_command_with_input(dirs, bins, args, None)
+}
+
+fn recovery_command_with_input(
+    dirs: &Dirs,
+    bins: &Bins,
+    args: &[String],
+    passphrase_input: Option<&mut dyn Read>,
+) -> Result<(), String> {
+    const USAGE: &str =
+        "usage: collie-pack-headless recovery keygen|fingerprint|lock|erase|status|cancel";
     let action = args.first().map(String::as_str).ok_or(USAGE)?;
     match action {
         "keygen" => {
             let mut replace = false;
             let mut as_json = false;
+            let mut passphrase_stdin = false;
             for arg in &args[1..] {
+                if let Some(msg) = reject_secret_cli_flag(arg.as_str()) {
+                    return Err(msg.into());
+                }
                 match arg.as_str() {
                     "--replace" => replace = true,
+                    "--passphrase-stdin" => passphrase_stdin = true,
                     "--json" => as_json = true,
                     other => return Err(format!("unknown recovery keygen option {other:?}")),
                 }
             }
-            let info = recovery::keygen(dirs, replace)?;
+            let passphrase = read_recovery_passphrase(passphrase_stdin, true, passphrase_input)?;
+            let info = recovery::keygen(dirs, &passphrase, replace)?;
+            drop(passphrase);
             if as_json {
                 println!(
                     "{}",
@@ -858,11 +987,16 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
             let mut product = None;
             let mut installation_id = None;
             let mut generation: Option<u64> = None;
-            let mut ttl_seconds: i64 = 3600;
+            let mut delivery_mode = DeliveryMode::BoundedTtl;
+            let mut ttl_explicit: Option<i64> = None;
             let mut confirm: Option<String> = None;
+            let mut passphrase_stdin = false;
             let mut as_json = false;
             let mut i = 1;
             while i < args.len() {
+                if let Some(msg) = reject_secret_cli_flag(args[i].as_str()) {
+                    return Err(msg.into());
+                }
                 match args[i].as_str() {
                     "--account-id" => {
                         i += 1;
@@ -894,12 +1028,28 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
                                 .map_err(|_| "--generation must be a positive integer")?,
                         );
                     }
+                    "--delivery-mode" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or("--delivery-mode requires bounded_ttl or until_reconnect")?;
+                        delivery_mode = match raw.as_str() {
+                            "bounded_ttl" => DeliveryMode::BoundedTtl,
+                            "until_reconnect" => DeliveryMode::UntilReconnect,
+                            _ => {
+                                return Err(
+                                    "--delivery-mode must be bounded_ttl or until_reconnect".into(),
+                                )
+                            }
+                        };
+                    }
                     "--ttl" => {
                         i += 1;
                         let raw = args.get(i).ok_or("--ttl requires seconds")?;
-                        ttl_seconds = raw
-                            .parse::<i64>()
-                            .map_err(|_| "--ttl must be an integer from 1 to 86400")?;
+                        ttl_explicit = Some(
+                            raw.parse::<i64>()
+                                .map_err(|_| "--ttl must be an integer from 1 to 86400")?,
+                        );
                     }
                     "--confirm" if action == "erase" => {
                         i += 1;
@@ -909,19 +1059,37 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
                                 .clone(),
                         );
                     }
+                    "--passphrase-stdin" => passphrase_stdin = true,
                     "--json" => as_json = true,
                     other => return Err(format!("unknown recovery {action} option {other:?}")),
                 }
                 i += 1;
             }
+            if delivery_mode == DeliveryMode::UntilReconnect && action != "erase" {
+                return Err(
+                    "until_reconnect delivery is only allowed for erase commands (lock requires bounded_ttl)."
+                        .into(),
+                );
+            }
+            if delivery_mode == DeliveryMode::UntilReconnect && ttl_explicit.is_some() {
+                return Err(
+                    "--ttl cannot be combined with --delivery-mode until_reconnect.".into(),
+                );
+            }
+            let ttl_seconds = match delivery_mode {
+                DeliveryMode::BoundedTtl => Some(ttl_explicit.unwrap_or(3600)),
+                DeliveryMode::UntilReconnect => None,
+            };
             let params = RecoveryCommandParams {
                 account_id,
                 receiver_id,
                 product: product.ok_or("--product is required")?,
                 installation_id: installation_id.ok_or("--installation-id is required")?,
                 enrollment_generation: generation.ok_or("--generation is required")?,
+                delivery_mode,
                 ttl_seconds,
             };
+            let passphrase = read_recovery_passphrase(passphrase_stdin, false, passphrase_input)?;
             let result = if action == "lock" {
                 recovery::sign_and_relay_with(
                     dirs,
@@ -930,6 +1098,7 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
                     colliesocket_recovery::Action::Lock,
                     params,
                     None,
+                    &passphrase,
                 )?
             } else {
                 let confirmation = confirm
@@ -942,8 +1111,10 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
                     colliesocket_recovery::Action::Erase,
                     params,
                     Some(confirmation),
+                    &passphrase,
                 )?
             };
+            drop(passphrase);
             print_recovery_result(&result, as_json)
         }
         "status" => {
@@ -966,6 +1137,40 @@ fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), Str
             let result = recovery::recovery_status_with(dirs, bins, &command_id)?;
             print_recovery_result(&result, as_json)
         }
+        "cancel" => {
+            let mut command_id = None;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--command-id" => {
+                        i += 1;
+                        command_id =
+                            Some(args.get(i).ok_or("--command-id requires a UUIDv4")?.clone());
+                    }
+                    "--json" => as_json = true,
+                    other => return Err(format!("unknown recovery cancel option {other:?}")),
+                }
+                i += 1;
+            }
+            let command_id = command_id.ok_or("--command-id is required")?;
+            let result = recovery::recovery_cancel_with(dirs, bins, &command_id)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&result).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("Command ID: {}", result.command_id);
+                println!("Cancelled on relay: {}", result.cancelled_on_relay);
+                println!(
+                    "Device cancelled verified: {}",
+                    result.device_cancelled_verified
+                );
+                println!("Warning: {}", result.warning);
+            }
+            Ok(())
+        }
         other => Err(format!("unknown recovery subcommand {other:?}\n{USAGE}")),
     }
 }
@@ -981,6 +1186,9 @@ fn print_recovery_result(
         );
     } else {
         println!("Command ID: {}", result.command_id);
+        if let Some(mode) = &result.delivery_mode {
+            println!("Delivery mode: {mode}");
+        }
         println!(
             "State: {} ({})",
             result.state.as_str(),
@@ -2595,7 +2803,9 @@ mod tests {
             "/api/recovery_lock",
             "/api/recovery_erase",
             "/api/recovery_status",
+            "/api/recovery_cancel",
             "/api/recovery/lock",
+            "/api/recovery/cancel",
         ] {
             let unauth = HttpRequest {
                 method: "POST".into(),
@@ -2618,7 +2828,12 @@ mod tests {
                 "{path}"
             );
         }
-        for path in ["/recovery", "/recovery/lock", "/recovery_status"] {
+        for path in [
+            "/recovery",
+            "/recovery/lock",
+            "/recovery_status",
+            "/recovery/cancel",
+        ] {
             let req = HttpRequest {
                 method: "GET".into(),
                 path: path.into(),
@@ -2631,7 +2846,7 @@ mod tests {
     }
 
     #[test]
-    fn recovery_cli_keygen_fingerprint_lock_erase_and_status() {
+    fn recovery_cli_keygen_fingerprint_lock_erase_status_and_cancel() {
         let d = tempfile::tempdir().unwrap();
         let dirs = dirs_for_test(d.path());
         let fake = d.path().join("colliesocket");
@@ -2646,11 +2861,15 @@ mod tests {
 fi
 if [ "$3" = recovery ] && [ "$4" = relay ]; then
   cat >/dev/null
-  printf '{{"command_id":"{cmd_id}","account_id":"{acct}","receiver_id":"{recv}","action":"lock","expires_at":1766303600,"state":"accepted_by_provider","http_status":202,"device_receipt_verified":false}}'
+  printf '{{"command_id":"{cmd_id}","account_id":"{acct}","receiver_id":"{recv}","action":"lock","delivery_mode":"bounded_ttl","expires_at":1766303600,"state":"accepted_by_provider","http_status":202,"device_receipt_verified":false}}'
   exit 0
 fi
 if [ "$3" = recovery ] && [ "$4" = status ]; then
   printf '{{"command_id":"%s","state":"unknown","device_receipt_verified":false}}' "$6"
+  exit 0
+fi
+if [ "$3" = recovery ] && [ "$4" = cancel ]; then
+  printf '{{"command_id":"%s","cancelled_on_relay":true,"device_cancelled_verified":false,"warning":"cancellation_is_best_effort_until_device_commits"}}' "$6"
   exit 0
 fi
 exit 1"#
@@ -2662,9 +2881,53 @@ exit 1"#
             ..Bins::runtime_tools()
         };
 
-        recovery_command(&dirs, &bins, &["keygen".into(), "--json".into()]).unwrap();
+        // Reject --passphrase CLI flag.
+        assert!(recovery_command_with_input(
+            &dirs,
+            &bins,
+            &[
+                "keygen".into(),
+                "--passphrase".into(),
+                "should-not-allow".into()
+            ],
+            Some(&mut b"pass\n".as_slice()),
+        )
+        .is_err());
+
+        // Keygen with --passphrase-stdin.
+        recovery_command_with_input(
+            &dirs,
+            &bins,
+            &[
+                "keygen".into(),
+                "--passphrase-stdin".into(),
+                "--json".into(),
+            ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
+        )
+        .unwrap();
         recovery_command(&dirs, &bins, &["fingerprint".into()]).unwrap();
-        recovery_command(
+
+        // Wrong passphrase rejected cleanly.
+        assert!(recovery_command_with_input(
+            &dirs,
+            &bins,
+            &[
+                "lock".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--passphrase-stdin".into(),
+            ],
+            Some(&mut b"wrong-passphrase\n".as_slice()),
+        )
+        .is_err());
+
+        // Correct passphrase lock succeeds.
+        recovery_command_with_input(
             &dirs,
             &bins,
             &[
@@ -2677,11 +2940,59 @@ exit 1"#
                 "1".into(),
                 "--ttl".into(),
                 "3600".into(),
+                "--passphrase-stdin".into(),
                 "--json".into(),
             ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
         )
         .unwrap();
-        assert!(recovery_command(
+
+        // Lock with until_reconnect rejected.
+        assert!(recovery_command_with_input(
+            &dirs,
+            &bins,
+            &[
+                "lock".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--delivery-mode".into(),
+                "until_reconnect".into(),
+                "--passphrase-stdin".into(),
+            ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
+        )
+        .is_err());
+
+        // Erase with until_reconnect + --ttl rejected.
+        assert!(recovery_command_with_input(
+            &dirs,
+            &bins,
+            &[
+                "erase".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--delivery-mode".into(),
+                "until_reconnect".into(),
+                "--ttl".into(),
+                "3600".into(),
+                "--confirm".into(),
+                "Pixel 9".into(),
+                "--passphrase-stdin".into(),
+            ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
+        )
+        .is_err());
+
+        // Erase with wrong confirm rejected.
+        assert!(recovery_command_with_input(
             &dirs,
             &bins,
             &[
@@ -2694,10 +3005,14 @@ exit 1"#
                 "1".into(),
                 "--confirm".into(),
                 "wrong".into(),
+                "--passphrase-stdin".into(),
             ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
         )
         .is_err());
-        recovery_command(
+
+        // Erase with until_reconnect and matching confirm succeeds.
+        recovery_command_with_input(
             &dirs,
             &bins,
             &[
@@ -2708,15 +3023,26 @@ exit 1"#
                 install.into(),
                 "--generation".into(),
                 "1".into(),
+                "--delivery-mode".into(),
+                "until_reconnect".into(),
                 "--confirm".into(),
                 "Pixel 9".into(),
+                "--passphrase-stdin".into(),
             ],
+            Some(&mut b"correct-horse-passphrase\n".as_slice()),
+        )
+        .unwrap();
+
+        recovery_command(
+            &dirs,
+            &bins,
+            &["status".into(), "--command-id".into(), cmd_id.into()],
         )
         .unwrap();
         recovery_command(
             &dirs,
             &bins,
-            &["status".into(), "--command-id".into(), cmd_id.into()],
+            &["cancel".into(), "--command-id".into(), cmd_id.into()],
         )
         .unwrap();
     }

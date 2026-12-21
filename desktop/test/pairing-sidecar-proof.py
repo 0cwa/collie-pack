@@ -23,7 +23,7 @@ import tempfile
 import time
 from urllib.parse import urlsplit
 
-PIN = "f58a2a8421d2d9ff5fb7919c1c8c3ff10e0542de"
+PIN = "de7521cbf2fe1df59b9cbbffe02eab40f84ca768"
 ROOT = Path(__file__).resolve().parents[2]
 
 

@@ -6,6 +6,7 @@ use pack_core::{
     paths::{Bins, Dirs, Settings},
     phone_link::PhoneLink,
     proto::{PairingIntent, PhoneProvider, Reply, Request, Status},
+    recovery::{self, RecoveryCommandParams},
     remote::{Check, EndpointPolicy, Route},
     supervisor,
 };
@@ -52,6 +53,11 @@ Usage:\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
+  collie-pack-headless recovery keygen [--replace] [--json]\n\
+  collie-pack-headless recovery fingerprint [--json]\n\
+  collie-pack-headless recovery lock [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> [--ttl <seconds>] [--json]\n\
+  collie-pack-headless recovery erase [--account-id <uuid>] [--receiver-id <uuid>] --product <id> --installation-id <uuid> --generation <n> --confirm <label-or-installation-id> [--ttl <seconds>] [--json]\n\
+  collie-pack-headless recovery status --command-id <uuid> [--json]\n\
   collie-pack-headless web [--listen <loopback-addr:port>] (default 127.0.0.1:18090)\n";
 
 fn main() {
@@ -123,6 +129,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             enroll(dirs, Path::new(path))
         }
         "pair" => pair_command(dirs, &args[1..]),
+        "recovery" => recovery_command(dirs, &Bins::locate(), &args[1..]),
         "route" => route_command(dirs, &args[1..]),
         "check-route" => route_check(dirs),
         "web" => web_command(dirs, &args[1..]),
@@ -799,6 +806,200 @@ fn device_line(device: &enrollment::Device) -> String {
     )
 }
 
+fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "usage: collie-pack-headless recovery keygen|fingerprint|lock|erase|status";
+    let action = args.first().map(String::as_str).ok_or(USAGE)?;
+    match action {
+        "keygen" => {
+            let mut replace = false;
+            let mut as_json = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--replace" => replace = true,
+                    "--json" => as_json = true,
+                    other => return Err(format!("unknown recovery keygen option {other:?}")),
+                }
+            }
+            let info = recovery::keygen(dirs, replace)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("Public key: {}", info.public_key);
+                println!("Fingerprint: {}", info.fingerprint);
+            }
+            Ok(())
+        }
+        "fingerprint" => {
+            let mut as_json = false;
+            for arg in &args[1..] {
+                match arg.as_str() {
+                    "--json" => as_json = true,
+                    other => return Err(format!("unknown recovery fingerprint option {other:?}")),
+                }
+            }
+            let info = recovery::fingerprint(dirs)?;
+            if as_json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&info).map_err(|e| e.to_string())?
+                );
+            } else {
+                println!("Public key: {}", info.public_key);
+                println!("Fingerprint: {}", info.fingerprint);
+            }
+            Ok(())
+        }
+        "lock" | "erase" => {
+            let mut account_id = None;
+            let mut receiver_id = None;
+            let mut product = None;
+            let mut installation_id = None;
+            let mut generation: Option<u64> = None;
+            let mut ttl_seconds: i64 = 3600;
+            let mut confirm: Option<String> = None;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--account-id" => {
+                        i += 1;
+                        account_id =
+                            Some(args.get(i).ok_or("--account-id requires a UUID")?.clone());
+                    }
+                    "--receiver-id" => {
+                        i += 1;
+                        receiver_id =
+                            Some(args.get(i).ok_or("--receiver-id requires a UUID")?.clone());
+                    }
+                    "--product" => {
+                        i += 1;
+                        product = Some(args.get(i).ok_or("--product requires a value")?.clone());
+                    }
+                    "--installation-id" => {
+                        i += 1;
+                        installation_id = Some(
+                            args.get(i)
+                                .ok_or("--installation-id requires a UUIDv4")?
+                                .clone(),
+                        );
+                    }
+                    "--generation" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or("--generation requires an integer")?;
+                        generation = Some(
+                            raw.parse::<u64>()
+                                .map_err(|_| "--generation must be a positive integer")?,
+                        );
+                    }
+                    "--ttl" => {
+                        i += 1;
+                        let raw = args.get(i).ok_or("--ttl requires seconds")?;
+                        ttl_seconds = raw
+                            .parse::<i64>()
+                            .map_err(|_| "--ttl must be an integer from 1 to 86400")?;
+                    }
+                    "--confirm" if action == "erase" => {
+                        i += 1;
+                        confirm = Some(
+                            args.get(i)
+                                .ok_or("--confirm requires the device label or installation ID")?
+                                .clone(),
+                        );
+                    }
+                    "--json" => as_json = true,
+                    other => return Err(format!("unknown recovery {action} option {other:?}")),
+                }
+                i += 1;
+            }
+            let params = RecoveryCommandParams {
+                account_id,
+                receiver_id,
+                product: product.ok_or("--product is required")?,
+                installation_id: installation_id.ok_or("--installation-id is required")?,
+                enrollment_generation: generation.ok_or("--generation is required")?,
+                ttl_seconds,
+            };
+            let result = if action == "lock" {
+                recovery::sign_and_relay_with(
+                    dirs,
+                    bins,
+                    None,
+                    colliesocket_recovery::Action::Lock,
+                    params,
+                    None,
+                )?
+            } else {
+                let confirmation = confirm
+                    .as_deref()
+                    .ok_or("--confirm <label-or-installation-id> is required for erase")?;
+                recovery::sign_and_relay_with(
+                    dirs,
+                    bins,
+                    None,
+                    colliesocket_recovery::Action::Erase,
+                    params,
+                    Some(confirmation),
+                )?
+            };
+            print_recovery_result(&result, as_json)
+        }
+        "status" => {
+            let mut command_id = None;
+            let mut as_json = false;
+            let mut i = 1;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--command-id" => {
+                        i += 1;
+                        command_id =
+                            Some(args.get(i).ok_or("--command-id requires a UUIDv4")?.clone());
+                    }
+                    "--json" => as_json = true,
+                    other => return Err(format!("unknown recovery status option {other:?}")),
+                }
+                i += 1;
+            }
+            let command_id = command_id.ok_or("--command-id is required")?;
+            let result = recovery::recovery_status_with(dirs, bins, &command_id)?;
+            print_recovery_result(&result, as_json)
+        }
+        other => Err(format!("unknown recovery subcommand {other:?}\n{USAGE}")),
+    }
+}
+
+fn print_recovery_result(
+    result: &recovery::RecoveryDeliveryResult,
+    as_json: bool,
+) -> Result<(), String> {
+    if as_json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(result).map_err(|e| e.to_string())?
+        );
+    } else {
+        println!("Command ID: {}", result.command_id);
+        println!(
+            "State: {} ({})",
+            result.state.as_str(),
+            result.state.summary()
+        );
+        if let Some(expires_at) = result.expires_at {
+            println!("Expires at (Unix UTC): {expires_at}");
+        }
+        if let Some(status) = result.http_status {
+            println!("Provider HTTP status: {status}");
+        }
+        println!(
+            "Device receipt verified: {}",
+            result.device_receipt_verified
+        );
+    }
+    Ok(())
+}
+
 fn revoke_device(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     const USAGE: &str =
         "usage: collie-pack-headless devices revoke [--account-id <uuid>] --receiver-id <uuid>";
@@ -1165,6 +1366,16 @@ fn serve_http(
     }
 }
 
+fn is_recovery_http_path(path: &str) -> bool {
+    let clean = path.split('?').next().unwrap_or(path);
+    clean == "/recovery"
+        || clean.starts_with("/recovery/")
+        || clean.starts_with("/recovery_")
+        || clean == "/api/recovery"
+        || clean.starts_with("/api/recovery/")
+        || clean.starts_with("/api/recovery_")
+}
+
 fn dispatch_http(req: &HttpRequest, dirs: &Dirs, token: &str) -> (u16, &'static str, Vec<u8>) {
     if req.path.starts_with("/api/") {
         let auth = req
@@ -1179,7 +1390,20 @@ fn dispatch_http(req: &HttpRequest, dirs: &Dirs, token: &str) -> (u16, &'static 
                 br#"{"error":"unauthorized"}"#.to_vec(),
             );
         }
+        if is_recovery_http_path(&req.path) {
+            return (
+                403,
+                "application/json; charset=utf-8",
+                br#"{"error":"remote recovery signing and control are disabled on the headless web server"}"#.to_vec(),
+            );
+        }
         api_request(req, dirs)
+    } else if is_recovery_http_path(&req.path) {
+        (
+            403,
+            "application/json; charset=utf-8",
+            br#"{"error":"remote recovery signing and control are disabled on the headless web server"}"#.to_vec(),
+        )
     } else if req.method != "GET" {
         (
             405,
@@ -1464,6 +1688,7 @@ fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> Resu
         200 => "OK",
         400 => "Bad Request",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         _ => "Error",
@@ -2357,5 +2582,142 @@ mod tests {
     fn loopback_guard_covers_both_address_families() {
         assert!(IpAddr::V4(Ipv4Addr::LOCALHOST).is_loopback());
         assert!("::1".parse::<IpAddr>().unwrap().is_loopback());
+    }
+
+    #[test]
+    fn web_server_rejects_recovery_endpoints_with_403() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("runtime"));
+        for path in [
+            "/api/recovery",
+            "/api/recovery_key_info",
+            "/api/recovery_keygen",
+            "/api/recovery_lock",
+            "/api/recovery_erase",
+            "/api/recovery_status",
+            "/api/recovery/lock",
+        ] {
+            let unauth = HttpRequest {
+                method: "POST".into(),
+                path: path.into(),
+                headers: HashMap::new(),
+                body: b"{}".to_vec(),
+            };
+            assert_eq!(dispatch_http(&unauth, &dirs, "expected").0, 401, "{path}");
+
+            let authed = HttpRequest {
+                method: "POST".into(),
+                path: path.into(),
+                headers: HashMap::from([("authorization".into(), "Bearer expected".into())]),
+                body: b"{}".to_vec(),
+            };
+            let (status, _, body) = dispatch_http(&authed, &dirs, "expected");
+            assert_eq!(status, 403, "{path}");
+            assert!(
+                String::from_utf8_lossy(&body).contains("disabled on the headless web server"),
+                "{path}"
+            );
+        }
+        for path in ["/recovery", "/recovery/lock", "/recovery_status"] {
+            let req = HttpRequest {
+                method: "GET".into(),
+                path: path.into(),
+                headers: HashMap::new(),
+                body: Vec::new(),
+            };
+            assert_eq!(dispatch_http(&req, &dirs, "expected").0, 403, "{path}");
+        }
+        assert!(!dirs.socket().exists());
+    }
+
+    #[test]
+    fn recovery_cli_keygen_fingerprint_lock_erase_and_status() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let fake = d.path().join("colliesocket");
+        let acct = "11111111-1111-4111-8111-111111111111";
+        let recv = "33333333-3333-4333-8333-333333333333";
+        let install = "55555555-5555-4555-8555-555555555555";
+        let cmd_id = "66666666-6666-4666-8666-666666666666";
+        let script = format!(
+            r#"if [ "$3" = enrollment ] && [ "$4" = status ]; then
+  printf '{{"enrollments":[{{"account_id":"{acct}","device_id":2,"receiver_id":"{recv}","label":"Pixel 9","mode":"encrypted_v4","active":true,"state":"active","endpoint_origin":"https://push.example.org"}}]}}'
+  exit 0
+fi
+if [ "$3" = recovery ] && [ "$4" = relay ]; then
+  cat >/dev/null
+  printf '{{"command_id":"{cmd_id}","account_id":"{acct}","receiver_id":"{recv}","action":"lock","expires_at":1766303600,"state":"accepted_by_provider","http_status":202,"device_receipt_verified":false}}'
+  exit 0
+fi
+if [ "$3" = recovery ] && [ "$4" = status ]; then
+  printf '{{"command_id":"%s","state":"unknown","device_receipt_verified":false}}' "$6"
+  exit 0
+fi
+exit 1"#
+        );
+        std::fs::write(&fake, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bins = Bins {
+            colliesocket: fake,
+            ..Bins::runtime_tools()
+        };
+
+        recovery_command(&dirs, &bins, &["keygen".into(), "--json".into()]).unwrap();
+        recovery_command(&dirs, &bins, &["fingerprint".into()]).unwrap();
+        recovery_command(
+            &dirs,
+            &bins,
+            &[
+                "lock".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--ttl".into(),
+                "3600".into(),
+                "--json".into(),
+            ],
+        )
+        .unwrap();
+        assert!(recovery_command(
+            &dirs,
+            &bins,
+            &[
+                "erase".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--confirm".into(),
+                "wrong".into(),
+            ],
+        )
+        .is_err());
+        recovery_command(
+            &dirs,
+            &bins,
+            &[
+                "erase".into(),
+                "--product".into(),
+                "collieim-android".into(),
+                "--installation-id".into(),
+                install.into(),
+                "--generation".into(),
+                "1".into(),
+                "--confirm".into(),
+                "Pixel 9".into(),
+            ],
+        )
+        .unwrap();
+        recovery_command(
+            &dirs,
+            &bins,
+            &["status".into(), "--command-id".into(), cmd_id.into()],
+        )
+        .unwrap();
     }
 }

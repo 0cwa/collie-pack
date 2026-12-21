@@ -490,6 +490,93 @@ fn set_relay(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
 }
 
 #[tauri::command]
+fn recovery_key_info(
+    app: tauri::State<App>,
+) -> Result<Option<pack_core::recovery::KeyInfo>, String> {
+    pack_core::recovery::key_info(&app.dirs)
+}
+
+#[tauri::command]
+fn recovery_keygen(
+    app: tauri::State<App>,
+    replace: Option<bool>,
+) -> Result<pack_core::recovery::KeyInfo, String> {
+    pack_core::recovery::keygen(&app.dirs, replace.unwrap_or(false))
+}
+
+#[tauri::command]
+async fn recovery_lock(
+    app: tauri::State<'_, App>,
+    account_id: Option<String>,
+    receiver_id: Option<String>,
+    product: String,
+    installation_id: String,
+    enrollment_generation: u64,
+    ttl_seconds: i64,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::sign_and_relay_lock(
+            &dirs,
+            pack_core::recovery::RecoveryCommandParams {
+                account_id,
+                receiver_id,
+                product,
+                installation_id,
+                enrollment_generation,
+                ttl_seconds,
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn recovery_erase(
+    app: tauri::State<'_, App>,
+    account_id: Option<String>,
+    receiver_id: Option<String>,
+    product: String,
+    installation_id: String,
+    enrollment_generation: u64,
+    ttl_seconds: i64,
+    confirmation: String,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::sign_and_relay_erase(
+            &dirs,
+            pack_core::recovery::RecoveryCommandParams {
+                account_id,
+                receiver_id,
+                product,
+                installation_id,
+                enrollment_generation,
+                ttl_seconds,
+            },
+            &confirmation,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn recovery_status(
+    app: tauri::State<'_, App>,
+    command_id: String,
+) -> Result<pack_core::recovery::RecoveryDeliveryResult, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        pack_core::recovery::recovery_status(&dirs, &command_id)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, String> {
     route_request(&app, Request::SetLocalProvider { enabled })
 }
@@ -849,7 +936,12 @@ fn window() {
             check_route,
             logs_info,
             tuns_ssh_key,
-            phone_login
+            phone_login,
+            recovery_key_info,
+            recovery_keygen,
+            recovery_lock,
+            recovery_erase,
+            recovery_status
         ])
         .build(tauri::generate_context!())
         .expect("error while building the window")

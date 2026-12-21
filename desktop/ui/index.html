@@ -287,6 +287,21 @@
       <p class="row"><button id="molly-import" type="button" disabled>Connect Molly</button></p>
       <p id="molly-message" role="status" hidden></p>
     </details>
+    <details id="recovery-key-panel" class="pairing" data-capability="desktop">
+      <summary>Owner-authorized recovery key</summary>
+      <p class="note">Authorize lock or erase commands for a lost linked device directly from this computer. The private signing key stays on this computer only and is never shared with CollieSocket or the push server.</p>
+      <p id="recovery-key-state" role="status">Checking local recovery key…</p>
+      <dl id="recovery-key-facts" class="facts" hidden>
+        <div><dt>Public key</dt><dd><code id="recovery-public-key"></code> <button id="recovery-copy-key" type="button" class="secondary">Copy public key</button></dd></div>
+        <div><dt>Fingerprint</dt><dd><code id="recovery-fingerprint"></code></dd></div>
+      </dl>
+      <p class="row"><button id="recovery-keygen" type="button" class="secondary">Create owner recovery key</button></p>
+      <p id="recovery-key-msg" role="status" hidden></p>
+    </details>
+    <datalist id="recovery-products">
+      <option value="collieim-android"></option>
+      <option value="collieim-android-trailblazer"></option>
+    </datalist>
       <h3>Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts notifications and can update your push address automatically. Legacy MollySocket sends unencrypted alerts without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>
@@ -395,6 +410,16 @@
   <h2 id="confirm-title"></h2>
   <div id="confirm-body" class="confirm-body"></div>
   <p class="row confirm-actions"><button id="confirm-cancel" type="button" class="secondary">Cancel</button> <button id="confirm-ok" type="button" class="danger"></button></p>
+</dialog>
+<dialog id="recovery-erase-dialog" class="confirm-dialog" aria-labelledby="recovery-erase-title" aria-describedby="recovery-erase-body">
+  <h2 id="recovery-erase-title">Erase linked device?</h2>
+  <div id="recovery-erase-body" class="confirm-body"></div>
+  <div class="fields recovery-erase-confirm-field">
+    <label for="recovery-erase-confirm-input">Type <code id="recovery-erase-expected"></code> to confirm
+      <input id="recovery-erase-confirm-input" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </label>
+  </div>
+  <p class="row confirm-actions"><button id="recovery-erase-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-erase-ok" type="button" class="danger" disabled>Send erase command</button></p>
 </dialog>
 <script src="app.js"></script>
 </body>

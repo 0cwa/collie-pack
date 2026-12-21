@@ -289,6 +289,13 @@ textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui
 .device-list .row { margin-top: 0; }
 .device-list li { overflow-wrap: anywhere; }
 .device-revoke { margin-top: .5rem; }
+.device-recovery { margin-top: .65rem; }
+.device-recovery-details { margin-top: .35rem; }
+.device-recovery-details summary { color: var(--ink); font-weight: 600; }
+.device-recovery-fields { margin-top: .55rem; }
+.device-recovery-status { margin-top: .6rem; padding: .6rem .75rem; border: 1px solid var(--rule); border-radius: .5rem; background: var(--soft); }
+.device-recovery-status p { margin: .25rem 0 0; font-size: .84rem; color: var(--ink); }
+.recovery-erase-confirm-field { margin-top: .85rem; }
 /* Shared web sign-in and consequence-aware confirmations. */
 .web-auth {
   background: var(--soft);

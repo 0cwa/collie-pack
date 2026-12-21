@@ -29,6 +29,14 @@ pub struct Device {
     pub active: Option<bool>,
     pub state: Option<String>,
     pub is_primary: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrollment_generation: Option<u64>,
 }
 
 impl Device {
@@ -48,6 +56,10 @@ impl Device {
             active: None,
             state: None,
             is_primary: None,
+            capabilities: None,
+            product: None,
+            installation_id: None,
+            enrollment_generation: None,
         }
     }
 }

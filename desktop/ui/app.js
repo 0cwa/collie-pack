@@ -249,6 +249,146 @@ $('confirm-cancel').addEventListener('click', () => finishConfirm(false));
 $('confirm-ok').addEventListener('click', () => finishConfirm(true));
 $('confirm-dialog').addEventListener('cancel', (event) => { event.preventDefault(); finishConfirm(false); });
 $('confirm-dialog').addEventListener('click', (event) => { if (event.target === $('confirm-dialog')) finishConfirm(false); });
+
+let recoveryKeyInfo = null;
+let recoveryBusy = false;
+const recoveryDrafts = new Map();
+const recoveryResults = new Map();
+let activeEraseConfirm = null;
+
+function recoveryDeliveryText(state) {
+  return {
+    queued: 'Queued locally in CollieSocket — not sent to the push provider yet.',
+    accepted_by_provider: 'Accepted by push provider — not proof the device received or ran it',
+    expired: 'Expired before the push provider accepted it.',
+    provider_rejected: 'Rejected by the push provider (HTTP 401/403).',
+    gone: 'Push address is gone (HTTP 404/410) — linked device route marked stale.',
+    failed: 'Delivery failed before provider acceptance.',
+    unknown: 'Unknown command ID — no record in CollieSocket.'
+  }[state] || 'Unknown command ID — no record in CollieSocket.';
+}
+
+function recoveryDeviceKey(device) {
+  return `${device.account_id || ''}:${device.receiver_id || ''}`;
+}
+
+function formatExpiryPreview(ttlSeconds) {
+  const expiresAt = Math.floor(Date.now() / 1000) + ttlSeconds;
+  const utc = new Date(expiresAt * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+  return { expiresAt, utc };
+}
+
+function isValidUuidV4(value) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
+}
+
+function showRecoveryKey(info) {
+  recoveryKeyInfo = info || null;
+  if (!desktopTransport) return;
+  $('recovery-key-facts').hidden = !recoveryKeyInfo;
+  if (recoveryKeyInfo) {
+    say($('recovery-key-state'), 'Owner recovery key is stored locally on this computer.');
+    $('recovery-public-key').textContent = recoveryKeyInfo.public_key;
+    $('recovery-fingerprint').textContent = recoveryKeyInfo.fingerprint;
+    $('recovery-keygen').textContent = 'Rotate owner recovery key';
+  } else {
+    say($('recovery-key-state'), 'No owner recovery key created on this computer yet.');
+    $('recovery-public-key').textContent = '';
+    $('recovery-fingerprint').textContent = '';
+    $('recovery-keygen').textContent = 'Create owner recovery key';
+  }
+}
+
+async function refreshRecoveryKey() {
+  if (!desktopTransport) return;
+  try {
+    showRecoveryKey(await invoke('recovery_key_info'));
+  } catch (error) {
+    say($('recovery-key-state'), errorDetail(error) || 'Could not inspect local recovery key.', 'bad');
+  }
+}
+
+if (desktopTransport) {
+  $('recovery-keygen')?.addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy) return;
+    if (recoveryKeyInfo) {
+      const ok = await confirmAction({
+        title: 'Rotate owner recovery key?',
+        confirmLabel: 'Rotate key',
+        trigger: currentTarget,
+        paragraphs: [
+          'Creating a new owner recovery key replaces the private signing key stored on this computer.',
+          'Any linked device still holding the old public key will reject new recovery commands until you pair the new public key on that device.'
+        ]
+      });
+      if (!ok) return;
+    }
+    recoveryBusy = true;
+    syncHostControls();
+    feedback('recovery-key-msg', '');
+    try {
+      const info = await invoke('recovery_keygen', { replace: !!recoveryKeyInfo });
+      showRecoveryKey(info);
+      feedback('recovery-key-msg', 'Owner recovery key saved locally on this computer.', 'ok');
+    } catch (error) {
+      feedback('recovery-key-msg', errorDetail(error) || 'Could not create owner recovery key.', 'bad');
+    } finally {
+      recoveryBusy = false;
+      syncHostControls();
+    }
+  });
+  $('recovery-copy-key')?.addEventListener('click', async () => {
+    if (!recoveryKeyInfo?.public_key) return;
+    try {
+      await navigator.clipboard.writeText(recoveryKeyInfo.public_key);
+      feedback('recovery-key-msg', 'Owner recovery public key copied.', 'ok');
+    } catch {
+      feedback('recovery-key-msg', 'Could not copy the public key. Select and copy it manually.', 'bad');
+    }
+  });
+}
+
+function finishEraseConfirm(confirmed) {
+  if (!activeEraseConfirm) return;
+  const { resolve, trigger, allowed } = activeEraseConfirm;
+  const typed = $('recovery-erase-confirm-input').value;
+  if (confirmed && (!typed || !allowed.includes(typed))) return;
+  activeEraseConfirm = null;
+  $('recovery-erase-dialog').close();
+  $('recovery-erase-confirm-input').value = '';
+  $('recovery-erase-ok').disabled = true;
+  resolve(confirmed ? typed : null);
+  if (confirmed) $(view + '-title').focus();
+  else if (trigger?.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus();
+  else $(view + '-title').focus();
+}
+
+function confirmRecoveryErase({ title, paragraphs, allowedConfirmations, expectedHint, trigger }) {
+  if (activeEraseConfirm || activeConfirm) return Promise.resolve(null);
+  const allowed = allowedConfirmations.filter(v => typeof v === 'string' && v.length > 0);
+  if (!allowed.length) return Promise.resolve(null);
+  $('recovery-erase-title').textContent = title;
+  const body = $('recovery-erase-body');
+  body.replaceChildren(...paragraphs.map((text) => { const p = document.createElement('p'); p.textContent = text; return p; }));
+  $('recovery-erase-expected').textContent = expectedHint;
+  $('recovery-erase-confirm-input').value = '';
+  $('recovery-erase-ok').disabled = true;
+  return new Promise((resolve) => {
+    activeEraseConfirm = { resolve, trigger, allowed };
+    $('recovery-erase-dialog').showModal();
+    $('recovery-erase-confirm-input').focus();
+  });
+}
+
+$('recovery-erase-confirm-input')?.addEventListener('input', ({ currentTarget }) => {
+  if (!activeEraseConfirm) return;
+  const val = currentTarget.value;
+  $('recovery-erase-ok').disabled = !(val.length > 0 && activeEraseConfirm.allowed.includes(val));
+});
+$('recovery-erase-cancel')?.addEventListener('click', () => finishEraseConfirm(false));
+$('recovery-erase-ok')?.addEventListener('click', () => finishEraseConfirm(true));
+$('recovery-erase-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); finishEraseConfirm(false); });
+$('recovery-erase-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-erase-dialog')) finishEraseConfirm(false); });
 const views = kdeDesktop ? ['hosting', 'remote', 'enroll', 'kup'] : ['hosting', 'remote', 'enroll'];
 let view;
 let setupStep = 'pushes';
@@ -641,6 +781,296 @@ function showDevices(st) {
         } finally { revoke.disabled = false; }
       });
       item.append(revoke);
+      const distinctAccounts = new Set(devices.map(d => d.account_id).filter(Boolean));
+      const recoveryBox = document.createElement('div');
+      recoveryBox.className = 'device-recovery';
+      recoveryBox.dataset.capability = 'desktop';
+      recoveryBox.hidden = !desktopTransport;
+      if (distinctAccounts.size > 1) {
+        const multiNote = document.createElement('p');
+        multiNote.className = 'note';
+        multiNote.textContent = 'Lost-device recovery currently supports only one Signal account per CollieSocket setup.';
+        recoveryBox.append(multiNote);
+      } else {
+        const details = document.createElement('details');
+        details.className = 'device-recovery-details';
+        const summary = document.createElement('summary');
+        summary.textContent = 'Lost-device recovery';
+        const recKey = recoveryDeviceKey(device);
+        const savedDraft = recoveryDrafts.get(recKey) || {};
+        const draft = {
+          product: savedDraft.product ?? device.product ?? 'collieim-android',
+          installationId: savedDraft.installationId ?? device.installation_id ?? '',
+          generation: savedDraft.generation ?? String(device.enrollment_generation ?? 1),
+          ttlSeconds: savedDraft.ttlSeconds ?? '3600',
+          open: savedDraft.open ?? false
+        };
+        details.open = !!draft.open;
+        details.addEventListener('toggle', () => {
+          draft.open = details.open;
+          recoveryDrafts.set(recKey, draft);
+        });
+
+        const fields = document.createElement('div');
+        fields.className = 'fields device-recovery-fields';
+
+        const productLabel = document.createElement('label');
+        productLabel.textContent = 'App edition (product)';
+        const productInput = document.createElement('input');
+        productInput.type = 'text';
+        productInput.setAttribute('list', 'recovery-products');
+        productInput.autocomplete = 'off';
+        productInput.spellcheck = false;
+        productInput.value = draft.product;
+        productLabel.append(productInput);
+
+        const installLabel = document.createElement('label');
+        installLabel.textContent = 'Installation ID';
+        const installInput = document.createElement('input');
+        installInput.type = 'text';
+        installInput.placeholder = 'UUIDv4 from Collie IM';
+        installInput.autocomplete = 'off';
+        installInput.spellcheck = false;
+        installInput.value = draft.installationId;
+        installLabel.append(installInput);
+
+        const genLabel = document.createElement('label');
+        genLabel.textContent = 'Enrollment generation';
+        const genInput = document.createElement('input');
+        genInput.type = 'number';
+        genInput.min = '1';
+        genInput.step = '1';
+        genInput.value = draft.generation;
+        genLabel.append(genInput);
+
+        const ttlLabel = document.createElement('label');
+        ttlLabel.textContent = 'Delivery window (up to 24h)';
+        const ttlSelect = document.createElement('select');
+        for (const [secs, label] of [['3600', '1 hour (3600s)'], ['21600', '6 hours (21600s)'], ['86400', '24 hours (86400s)']]) {
+          const opt = document.createElement('option');
+          opt.value = secs;
+          opt.textContent = label;
+          ttlSelect.append(opt);
+        }
+        ttlSelect.value = draft.ttlSeconds;
+        ttlLabel.append(ttlSelect);
+
+        const syncDraft = () => {
+          draft.product = productInput.value;
+          draft.installationId = installInput.value;
+          draft.generation = genInput.value;
+          draft.ttlSeconds = ttlSelect.value;
+          recoveryDrafts.set(recKey, draft);
+        };
+        for (const input of [productInput, installInput, genInput, ttlSelect]) {
+          input.addEventListener('input', syncDraft);
+          input.addEventListener('change', syncDraft);
+        }
+
+        fields.append(productLabel, installLabel, genLabel, ttlLabel);
+
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        const lockBtn = document.createElement('button');
+        lockBtn.type = 'button';
+        lockBtn.className = 'secondary device-recovery-lock';
+        lockBtn.textContent = 'Lock device';
+        lockBtn.setAttribute('aria-label', `Lock linked device ${accessibleName}`);
+
+        const eraseBtn = document.createElement('button');
+        eraseBtn.type = 'button';
+        eraseBtn.className = 'danger device-recovery-erase';
+        eraseBtn.textContent = 'Erase device…';
+        eraseBtn.setAttribute('aria-label', `Erase linked device ${accessibleName}`);
+        actions.append(lockBtn, eraseBtn);
+
+        const msg = document.createElement('p');
+        msg.setAttribute('role', 'status');
+        msg.hidden = true;
+
+        const statusBox = document.createElement('div');
+        statusBox.className = 'device-recovery-status';
+        const renderRecoveryStatus = (res) => {
+          statusBox.replaceChildren();
+          if (!res) {
+            statusBox.hidden = true;
+            return;
+          }
+          statusBox.hidden = false;
+          const stateLine = document.createElement('p');
+          const stateBadge = document.createElement('strong');
+          stateBadge.textContent = res.state;
+          stateLine.append(stateBadge, ' — ', recoveryDeliveryText(res.state));
+          const metaLine = document.createElement('p');
+          metaLine.className = 'note';
+          const parts = [`Command: ${res.command_id}`];
+          if (typeof res.expires_at === 'number') {
+            const utc = new Date(res.expires_at * 1000).toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+            parts.push(`Expires: ${utc}`);
+          }
+          if (typeof res.http_status === 'number') parts.push(`HTTP ${res.http_status}`);
+          metaLine.textContent = parts.join(' · ');
+          const checkRow = document.createElement('p');
+          checkRow.className = 'row';
+          const checkBtn = document.createElement('button');
+          checkBtn.type = 'button';
+          checkBtn.className = 'secondary device-recovery-check';
+          checkBtn.textContent = 'Refresh delivery status';
+          checkBtn.addEventListener('click', async () => {
+            if (recoveryBusy) return;
+            recoveryBusy = true;
+            syncHostControls();
+            msg.hidden = true;
+            try {
+              const updated = await invoke('recovery_status', { commandId: res.command_id });
+              const merged = { ...res, ...updated, device_receipt_verified: false };
+              recoveryResults.set(recKey, merged);
+              renderRecoveryStatus(merged);
+            } catch (error) {
+              msg.className = 'bad';
+              msg.textContent = errorDetail(error) || 'Could not refresh delivery status.';
+              msg.hidden = false;
+            } finally {
+              recoveryBusy = false;
+              syncHostControls();
+            }
+          });
+          checkRow.append(checkBtn);
+          statusBox.append(stateLine, metaLine, checkRow);
+        };
+        renderRecoveryStatus(recoveryResults.get(recKey));
+
+        const readValidatedInputs = () => {
+          msg.hidden = true;
+          if (!recoveryKeyInfo) {
+            msg.className = 'bad';
+            msg.textContent = 'Create an owner recovery key above before sending a lock or erase command.';
+            msg.hidden = false;
+            return null;
+          }
+          const product = productInput.value.trim();
+          const installationId = installInput.value.trim().toLowerCase();
+          const generation = Number(genInput.value);
+          const ttlSeconds = Number(ttlSelect.value);
+          if (!product || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(product)) {
+            msg.className = 'bad';
+            msg.textContent = 'Enter a valid product identifier (for example collieim-android).';
+            msg.hidden = false;
+            return null;
+          }
+          if (!isValidUuidV4(installationId)) {
+            msg.className = 'bad';
+            msg.textContent = 'Enter the valid lowercase UUIDv4 installation ID from Collie IM.';
+            msg.hidden = false;
+            return null;
+          }
+          if (!Number.isInteger(generation) || generation < 1) {
+            msg.className = 'bad';
+            msg.textContent = 'Enrollment generation must be a whole number of 1 or higher.';
+            msg.hidden = false;
+            return null;
+          }
+          if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > 86400) {
+            msg.className = 'bad';
+            msg.textContent = 'Delivery window must be between 1 second and 24 hours (86400s).';
+            msg.hidden = false;
+            return null;
+          }
+          return { product, installationId, generation, ttlSeconds };
+        };
+
+        lockBtn.addEventListener('click', async ({ currentTarget }) => {
+          if (recoveryBusy) return;
+          const params = readValidatedInputs();
+          if (!params) return;
+          const expiry = formatExpiryPreview(params.ttlSeconds);
+          const confirmed = await confirmAction({
+            title: `Lock ${accessibleName}?`,
+            confirmLabel: 'Send lock command',
+            trigger: currentTarget,
+            paragraphs: [
+              `Product: ${params.product}`,
+              `Installation ID: ${params.installationId}`,
+              `Enrollment generation: ${params.generation}`,
+              `Delivery window: ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`,
+              'CollieSocket will encrypt and forward the signed lock command to the push server. Push server acceptance is not proof that the linked device received or ran it.'
+            ]
+          });
+          if (!confirmed) return;
+          recoveryBusy = true;
+          syncHostControls();
+          msg.hidden = true;
+          try {
+            const res = await invoke('recovery_lock', {
+              accountId: device.account_id,
+              receiverId: device.receiver_id,
+              product: params.product,
+              installationId: params.installationId,
+              enrollmentGeneration: params.generation,
+              ttlSeconds: params.ttlSeconds
+            });
+            recoveryResults.set(recKey, res);
+            renderRecoveryStatus(res);
+          } catch (error) {
+            msg.className = 'bad';
+            msg.textContent = errorDetail(error) || 'Could not send lock command.';
+            msg.hidden = false;
+          } finally {
+            recoveryBusy = false;
+            syncHostControls();
+          }
+        });
+
+        eraseBtn.addEventListener('click', async ({ currentTarget }) => {
+          if (recoveryBusy) return;
+          const params = readValidatedInputs();
+          if (!params) return;
+          const expiry = formatExpiryPreview(params.ttlSeconds);
+          const exactLabel = device.label?.trim() || '';
+          const allowedConfirmations = exactLabel ? [exactLabel, params.installationId] : [params.installationId];
+          const expectedHint = exactLabel ? `${exactLabel} or ${params.installationId}` : params.installationId;
+          const confirmation = await confirmRecoveryErase({
+            title: `Erase ${accessibleName}?`,
+            trigger: currentTarget,
+            allowedConfirmations,
+            expectedHint,
+            paragraphs: [
+              'Every local Collie account in this installation will be cleared. Nothing deletes the Signal account, linked peers, external backups, exports, or other apps.',
+              `Product: ${params.product} · Installation ID: ${params.installationId} · Generation: ${params.generation}`,
+              `Delivery window: ${params.ttlSeconds}s (up to 24h) · expires ${expiry.utc} (Unix ${expiry.expiresAt})`,
+              'Push server acceptance is not proof that the linked device received or erased its data.'
+            ]
+          });
+          if (!confirmation) return;
+          recoveryBusy = true;
+          syncHostControls();
+          msg.hidden = true;
+          try {
+            const res = await invoke('recovery_erase', {
+              accountId: device.account_id,
+              receiverId: device.receiver_id,
+              product: params.product,
+              installationId: params.installationId,
+              enrollmentGeneration: params.generation,
+              ttlSeconds: params.ttlSeconds,
+              confirmation
+            });
+            recoveryResults.set(recKey, res);
+            renderRecoveryStatus(res);
+          } catch (error) {
+            msg.className = 'bad';
+            msg.textContent = errorDetail(error) || 'Could not send erase command.';
+            msg.hidden = false;
+          } finally {
+            recoveryBusy = false;
+            syncHostControls();
+          }
+        });
+
+        details.append(summary, fields, actions, msg, statusBox);
+        recoveryBox.append(details);
+      }
+      item.append(recoveryBox);
     }
     groups.get(device.account_id).append(item);
   }
@@ -670,6 +1100,10 @@ function syncHostControls() {
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
   for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
+  for (const button of document.querySelectorAll('.device-recovery-lock, .device-recovery-erase, .device-recovery-check')) {
+    button.disabled = any || recoveryBusy;
+  }
+  if ($('recovery-keygen')) $('recovery-keygen').disabled = recoveryBusy;
   if (desktopTransport) showBarkup(hosting);
   updatePairingControls();
 }
@@ -2269,4 +2703,5 @@ window.addEventListener('pagehide', () => {
 });
 showView(false);
 tick();
+if (desktopTransport) void refreshRecoveryKey();
 setInterval(tick, 2000);

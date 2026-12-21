@@ -613,6 +613,12 @@ fn start_remote(
     })
 }
 
+pub(crate) fn relay_env_for_dirs(dirs: &Dirs) -> Vec<(String, String)> {
+    let public = dirs.remote().load();
+    let molly = molly::Policy::load(dirs).filter(|p| p.compatible(public.as_ref()));
+    relay_env(public.as_ref(), molly.as_ref())
+}
+
 fn relay_env(
     public: Option<&PublicConfig>,
     policy: Option<&molly::Policy>,

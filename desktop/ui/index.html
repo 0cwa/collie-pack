@@ -273,15 +273,19 @@
         <p>If Molly only opens the camera, use Collie on another Android device. Keep your linking code private.</p>
       </details>
       <p class="note">Collie encrypts notifications and updates its push address automatically. Molly gets an unencrypted alert without message text. If the address changes, reconnect Molly here.</p>
+      <ol>
+        <li>Choose <strong>Show Molly QR</strong>, then scan the code in Molly’s UnifiedPush settings.</li>
+        <li>Enter your push server URL and paste the full line Molly gives you starting with <code>connection add</code>. Keep this line private.</li>
+      </ol>
       <p class="row"><button id="molly-qr-show" class="secondary" type="button">Show Molly QR</button>
         <button id="molly-toggle" class="secondary" type="button" hidden></button></p>
       <figure class="phone-link" id="molly-box" hidden>
         <svg id="molly-qr" role="img" aria-label="Air-gapped MollySocket setup QR"></svg>
-        <figcaption>Scan in Molly’s UnifiedPush settings. Paste the resulting server parameters below. Keep the line private.</figcaption>
+        <figcaption>Scan this code in Molly’s UnifiedPush settings.</figcaption>
       </figure>
       <div class="fields">
         <label>Push server URL<input id="molly-origin" type="url" autocomplete="off" spellcheck="false" placeholder="https://push.example.org"></label>
-        <label>Molly server parameters<input id="molly-input" type="password" autocomplete="off" spellcheck="false" placeholder="connection add …" maxlength="4096"></label>
+        <label>Connection details from Molly<input id="molly-input" type="password" autocomplete="off" spellcheck="false" placeholder="connection add …" maxlength="4096"></label>
       </div>
       <p class="row"><button id="molly-import" type="button" disabled>Connect Molly</button></p>
       <p id="molly-message" role="status" hidden></p>

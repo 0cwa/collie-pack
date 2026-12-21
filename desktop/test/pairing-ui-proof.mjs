@@ -1090,6 +1090,12 @@ try {
   `);
   await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
   await screenshot('molly-setup');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:420,height:900,deviceScaleFactor:1,mobile:false});
+  assert.equal(await evaluate(`$('molly-box').hidden && $('molly-panel').innerText.includes('connection add') &&
+    $('molly-input').type === 'password' && document.documentElement.scrollWidth <= innerWidth`), true,
+    'Molly setup must explain the private line before scanning and fit a narrow window');
+  await screenshot('molly-setup-narrow');
+  await cdp('Emulation.setDeviceMetricsOverride', {width:1120,height:900,deviceScaleFactor:1,mobile:false});
   await click('#molly-qr-show');
   await waitFor(() => evaluate("!!$('molly-qr').querySelector('path')"), 'missing Molly QR');
   await evaluate(`$('molly-input').value='connection add ${accountId} 2 synthetic-private https://push.example.test/topic'; $('molly-input').dispatchEvent(new Event('input'))`);

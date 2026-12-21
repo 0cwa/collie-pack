@@ -5,7 +5,7 @@ After=network-online.target
 
 [Container]
 ContainerName=collie-pack-whistle
-Image=localhost/collie-pack-whistle:04eef194746a
+Image=localhost/collie-pack-whistle:aa672a84b0d1
 Pull=never
 Network=collie-pack.network
 NetworkAlias=whistle

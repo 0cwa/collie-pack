@@ -2,14 +2,14 @@ name: collie-pack
 
 services:
   colliesocket:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:5f1c142e19f4
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:f58a2a8421d2
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     build:
       context: .
       dockerfile: Containerfile.colliesocket
       args:
         COLLIESOCKET_REPO: ${COLLIESOCKET_REPO:-https://github.com/0cwa/colliesocket.git}
-        COLLIESOCKET_COMMIT: 5f1c142e19f430758f38fa7faf36a4937aa58a46
+        COLLIESOCKET_COMMIT: f58a2a8421d2d9ff5fb7919c1c8c3ff10e0542de
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       PUSH_ORIGIN: ${PUSH_ORIGIN:-https://push.example.org}
@@ -26,7 +26,7 @@ services:
     networks: [pack]
 
   whistle:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-whistle:04eef194746a
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-whistle:aa672a84b0d1
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     profiles: [provider, cloudflare, caddy, tuns, tailscale]
     build:
@@ -34,7 +34,7 @@ services:
       dockerfile: Containerfile.whistle
       args:
         WHISTLE_REPO: ${WHISTLE_REPO:-https://github.com/0cwa/collie-whistle.git}
-        WHISTLE_COMMIT: 04eef194746aaacc36e98807fe85e7497cf56f54
+        WHISTLE_COMMIT: aa672a84b0d104db7cbd209be8cac0ab3f8978bc
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       WHISTLE_LISTEN: 0.0.0.0:8080
@@ -43,7 +43,7 @@ services:
     networks: [pack]
 
   barkup:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-barkup:c962bb08f352
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-barkup:e43686c2f6a8
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     profiles: [barkup]
     build:
@@ -51,7 +51,7 @@ services:
       dockerfile: Containerfile.barkup
       args:
         BARKUP_REPO: ${BARKUP_REPO:-https://github.com/0cwa/collie-barkup.git}
-        BARKUP_COMMIT: c962bb08f352eb4fc450e0a1ec7bf3dc0fba39b2
+        BARKUP_COMMIT: e43686c2f6a818d8f1c6b88ec751e95042c91942
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       BARKUP_TOKEN: ${BARKUP_TOKEN:-}

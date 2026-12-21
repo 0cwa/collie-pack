@@ -33,9 +33,42 @@ The `Containerfile.whistle` build verifies the pinned commit and compiles `colli
 
 ### Prebuilt images and custom overrides
 
-Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`. Note also that `collie-pack-headless` and `pack-tunnel` are not yet integrated into this Compose setup.
+Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`.
 
 All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).
+
+## Headless supervisor
+
+The separate headless stack manages its own sidecars and state in the
+`collie-pack-headless-data` volume. It does not share state with `compose.yml`.
+Build locally first; no GHCR image or container engine socket is needed:
+
+```sh
+podman compose -f compose.headless.yml up -d --build
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless status
+```
+
+Use `collie-pack-headless` commands such as `pair`, `route`, and `devices` via
+`compose exec` for administration. The `web` command binds to `127.0.0.1`
+inside the container, so ordinary published ports cannot reach it. HTTP admin
+is not exposed by default; never publish it beyond loopback. The headless
+Quadlet unit uses its own named volume and the locally built image.
+
+In the default headless Compose and Quadlet deployments, Whistle listens on
+container loopback (`127.0.0.1:18081`) and no host ports are published. Host-side
+Tailscale Funnel and host HTTPS reverse proxies cannot reach that origin and are
+not supported in this layout. For Pack-managed outbound routes (`ntfy.sh`,
+`tuns.sh`, `sish`, or Cloudflare Tunnel), use `compose.headless.yml`. For
+Tailscale Funnel or a custom HTTPS reverse proxy, use the multi-container
+`compose.yml` stack with `--profile tailscale` or `--profile caddy`, respectively.
+
+The headless daemon does not manage Collie Barkup. For encrypted backups, set a
+long random `BARKUP_TOKEN` in the mode-0600 `.env` file, then start only Barkup
+from the separate Compose stack (after `cd compose`):
+
+```sh
+podman compose -f compose.yml --env-file .env --profile barkup up -d --build barkup
+```
 
 ## Run CollieSocket
 
@@ -49,6 +82,8 @@ podman compose --env-file .env ps
 The container exposes no ports. `/readyz` is bound internally for its health check and port 18021 is not published. Compose does not provide Pack's temporary LAN pairing listener; use its trusted container exec flow below. The first start creates a private VAPID key in the volume. Back up the stopped
 volume as a unit so SQLite and `vapid.key` stay paired. `compose down -v` removes
 the volumes and relay identity.
+
+The isolated registry smoke test uses empty Podman client storage (`podman --root ...`) to verify clean, zero-layer pulls of all six Collie Pack images from the disposable local registry at `127.0.0.1:5000`. It then removes the local `127.0.0.1:5000/collie-pack-*` Docker tags, re-pulls the images with Docker Compose, and starts both stacks with `--no-build` and `IMAGE_PULL_POLICY=always`. Fresh builds still fetch upstream base images such as `rust:1.90-alpine`, `alpine:3.22`, and `caddy:2.10-alpine`.
 
 ## Optional Collie Barkup
 
@@ -103,7 +138,7 @@ podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/5f1c142e19f430758f38fa7faf36a4937aa58a46/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/f58a2a8421d2d9ff5fb7919c1c8c3ff10e0542de/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. This Compose flow uses its CollieSocket container directly.
 

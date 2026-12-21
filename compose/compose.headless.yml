@@ -1,0 +1,14 @@
+name: collie-pack-headless
+services:
+  pack-headless:
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-headless:0.3.0
+    pull_policy: ${IMAGE_PULL_POLICY:-missing}
+    build:
+      context: ..
+      dockerfile: compose/Containerfile.pack-headless
+    user: "65532:65532"
+    restart: ${RESTART_POLICY:-unless-stopped}
+    volumes:
+      - collie-pack-headless-data:/var/lib/collie-pack
+volumes:
+  collie-pack-headless-data:

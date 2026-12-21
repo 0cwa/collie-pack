@@ -5,7 +5,7 @@ After=network-online.target
 
 [Container]
 ContainerName=collie-pack-barkup
-Image=localhost/collie-pack-barkup:c962bb08f352
+Image=localhost/collie-pack-barkup:e43686c2f6a8
 Pull=never
 PublishPort=127.0.0.1:18082:8082
 EnvironmentFile=%h/.config/collie-pack/barkup.env

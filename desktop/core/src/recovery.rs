@@ -1445,6 +1445,23 @@ pub fn sign_and_relay_with(
         )?;
     }
 
+    // Messaging enrollment alone does not establish recovery consent.
+    let receipt = read_verified_grant(dirs, &target.account_id, &target.receiver_id)?
+        .ok_or("Enroll the phone's verified recovery receipt before sending a command.")?;
+    if receipt.installation_id != params.installation_id
+        || receipt.product != params.product
+        || receipt.enrollment_generation != params.enrollment_generation
+    {
+        return Err("Recovery target does not match the verified phone enrollment.".into());
+    }
+    if action == Action::Erase
+        && (!receipt.erase_allowed
+            || (params.delivery_mode == DeliveryMode::UntilReconnect
+                && !receipt.erase_after_unlink_consented))
+    {
+        return Err("The phone has not authorized this erase request.".into());
+    }
+
     // Fresh local unlock: unseal seed only for this signing operation and drop immediately.
     let seed = unseal_seed(&dirs.recovery_key(), passphrase)?;
     let frame = sign_command(&seed.0, &cmd)
@@ -1914,10 +1931,74 @@ mod tests {
     }
 
     #[test]
+    fn active_messaging_device_cannot_substitute_for_local_recovery_consent() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = test_dirs(tmp.path());
+        keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
+        let v4 = v4_device(ACCOUNT_A, RECEIVER_1, Some("Pixel 9"));
+        let bins = Bins {
+            colliesocket: tmp.path().join("unused"),
+            ..Bins::runtime_tools()
+        };
+        let check = |generation| {
+            sign_and_relay_with(
+                &dirs,
+                &bins,
+                Some((std::slice::from_ref(&v4), true)),
+                Action::Erase,
+                RecoveryCommandParams {
+                    account_id: Some(ACCOUNT_A.into()),
+                    receiver_id: Some(RECEIVER_1.into()),
+                    product: "collieim-android".into(),
+                    installation_id: INSTALL_ID.into(),
+                    enrollment_generation: generation,
+                    delivery_mode: DeliveryMode::UntilReconnect,
+                    ttl_seconds: None,
+                },
+                Some(INSTALL_ID),
+                TEST_PASSPHRASE,
+            )
+            .unwrap_err()
+        };
+        assert!(check(1).contains("verified recovery receipt"));
+        for (generation, allow_erase) in [(1, false), (2, true)] {
+            let receipt = make_signed_opt_in_receipt(
+                &dirs,
+                ACCOUNT_A,
+                RECEIVER_1,
+                "collieim-android",
+                INSTALL_ID,
+                generation,
+                allow_erase,
+                false,
+                None,
+            );
+            save_verified_recovery_receipt(&dirs, &receipt).unwrap();
+            assert!(check(generation).contains("not authorized"));
+            assert!(check(generation + 1).contains("does not match"));
+        }
+    }
+
+    #[test]
     fn wrong_passphrase_is_rejected_cleanly_before_signing_or_relay() {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = test_dirs(tmp.path());
         keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
+        save_verified_recovery_receipt(
+            &dirs,
+            &make_signed_opt_in_receipt(
+                &dirs,
+                ACCOUNT_A,
+                RECEIVER_1,
+                "collieim-android",
+                INSTALL_ID,
+                1,
+                true,
+                true,
+                None,
+            ),
+        )
+        .unwrap();
         let v4 = v4_device(ACCOUNT_A, RECEIVER_1, Some("Pixel 9"));
 
         let called = tmp.path().join("colliesocket-called");
@@ -2045,6 +2126,21 @@ mod tests {
             .unwrap()
             .try_into()
             .unwrap();
+        save_verified_recovery_receipt(
+            &dirs,
+            &make_signed_opt_in_receipt(
+                &dirs,
+                ACCOUNT_A,
+                RECEIVER_1,
+                "collieim-android",
+                INSTALL_ID,
+                1,
+                true,
+                true,
+                None,
+            ),
+        )
+        .unwrap();
         let v4 = v4_device(ACCOUNT_A, RECEIVER_1, Some("Pixel 9"));
 
         let captured_envelope = tmp.path().join("until-reconnect-envelope.json");
@@ -2152,6 +2248,21 @@ exit 1"#,
         let tmp = tempfile::tempdir().unwrap();
         let dirs = test_dirs(tmp.path());
         keygen(&dirs, TEST_PASSPHRASE, false).unwrap();
+        save_verified_recovery_receipt(
+            &dirs,
+            &make_signed_opt_in_receipt(
+                &dirs,
+                ACCOUNT_A,
+                RECEIVER_1,
+                "collieim-android",
+                INSTALL_ID,
+                1,
+                true,
+                true,
+                None,
+            ),
+        )
+        .unwrap();
         let v4 = v4_device(ACCOUNT_A, RECEIVER_1, Some("Pixel 9"));
         let bins = Bins {
             colliesocket: tmp.path().join("missing-colliesocket"),
@@ -2279,6 +2390,21 @@ exit 1"#,
             .unwrap()
             .try_into()
             .unwrap();
+        save_verified_recovery_receipt(
+            &dirs,
+            &make_signed_opt_in_receipt(
+                &dirs,
+                ACCOUNT_A,
+                RECEIVER_1,
+                "collieim-android-trailblazer",
+                INSTALL_ID,
+                3,
+                true,
+                true,
+                None,
+            ),
+        )
+        .unwrap();
         let v4 = v4_device(ACCOUNT_A, RECEIVER_1, Some("Pixel 9"));
 
         let captured_envelope = tmp.path().join("captured-envelope.json");

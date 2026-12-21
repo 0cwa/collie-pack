@@ -3021,6 +3021,55 @@ mod tests {
         assert!(!dirs.socket().exists());
     }
 
+    fn signed_phone_receipt(
+        dirs: &Dirs,
+        acct: &str,
+        recv: &str,
+        install: &str,
+        generation: u64,
+    ) -> (Vec<u8>, String) {
+        let key_info = recovery::key_info(dirs).unwrap().unwrap();
+
+        let (dev_seed, dev_pk) = colliesocket_recovery::generate_keypair();
+        let ctrl_pk_vec =
+            colliesocket_recovery::b64url_decode_canonical(&key_info.public_key).unwrap();
+        let ctrl_pk: [u8; colliesocket_recovery::PUBLIC_KEY_BYTES] =
+            ctrl_pk_vec.try_into().unwrap();
+        let transcript = colliesocket_recovery::encode_receipt_transcript(
+            &colliesocket_recovery::parse_uuidv4(acct).unwrap(),
+            &colliesocket_recovery::parse_uuidv4(recv).unwrap(),
+            "collieim-android",
+            &colliesocket_recovery::parse_uuidv4(install).unwrap(),
+            generation,
+            &ctrl_pk,
+            true,
+            true,
+            "armed",
+        )
+        .unwrap();
+        let sig = colliesocket_recovery::sign_bytes(&dev_seed, &transcript).unwrap();
+        let receipt_json = serde_json::to_vec_pretty(&serde_json::json!({
+            "protocol": colliesocket_recovery::PROTOCOL_DISCRIMINANT,
+            "account_id": acct,
+            "receiver_id": recv,
+            "product": "collieim-android",
+            "installation_id": install,
+            "enrollment_generation": generation,
+            "controller_public_key": key_info.public_key,
+            "device_public_key": colliesocket_recovery::b64url_encode(&dev_pk),
+            "device_signature": colliesocket_recovery::b64url_encode(&sig),
+            "erase_allowed": true,
+            "erase_after_unlink_consented": true,
+            "reachability": "armed",
+            "capabilities": [colliesocket_recovery::PROTOCOL_DISCRIMINANT],
+            "label": "Pixel 9"
+        }))
+        .unwrap();
+
+        let fingerprint = colliesocket_recovery::public_key_fingerprint(&dev_pk);
+        (receipt_json, fingerprint)
+    }
+
     #[test]
     fn recovery_cli_keygen_fingerprint_lock_erase_status_and_cancel() {
         let d = tempfile::tempdir().unwrap();
@@ -3084,6 +3133,8 @@ exit 1"#
         .unwrap();
         recovery_command(&dirs, &bins, &["fingerprint".into()]).unwrap();
 
+        let (receipt, _) = signed_phone_receipt(&dirs, acct, recv, install, 1);
+        recovery::save_verified_recovery_receipt(&dirs, &receipt).unwrap();
         // Wrong passphrase rejected cleanly.
         assert!(recovery_command_with_input(
             &dirs,
@@ -3239,48 +3290,10 @@ exit 1"#
             Some(&mut b"correct-horse-passphrase\n".as_slice()),
         )
         .unwrap();
-        let key_info = recovery::key_info(&dirs).unwrap().unwrap();
-
         let acct = "11111111-1111-4111-8111-111111111111";
         let recv = "33333333-3333-4333-8333-333333333333";
         let install = "55555555-5555-4555-8555-555555555555";
-        let (dev_seed, dev_pk) = colliesocket_recovery::generate_keypair();
-        let ctrl_pk_vec =
-            colliesocket_recovery::b64url_decode_canonical(&key_info.public_key).unwrap();
-        let ctrl_pk: [u8; colliesocket_recovery::PUBLIC_KEY_BYTES] =
-            ctrl_pk_vec.try_into().unwrap();
-        let transcript = colliesocket_recovery::encode_receipt_transcript(
-            &colliesocket_recovery::parse_uuidv4(acct).unwrap(),
-            &colliesocket_recovery::parse_uuidv4(recv).unwrap(),
-            "collieim-android",
-            &colliesocket_recovery::parse_uuidv4(install).unwrap(),
-            2,
-            &ctrl_pk,
-            true,
-            true,
-            "armed",
-        )
-        .unwrap();
-        let sig = colliesocket_recovery::sign_bytes(&dev_seed, &transcript).unwrap();
-        let receipt_json = serde_json::to_vec_pretty(&serde_json::json!({
-            "protocol": colliesocket_recovery::PROTOCOL_DISCRIMINANT,
-            "account_id": acct,
-            "receiver_id": recv,
-            "product": "collieim-android",
-            "installation_id": install,
-            "enrollment_generation": 2,
-            "controller_public_key": key_info.public_key,
-            "device_public_key": colliesocket_recovery::b64url_encode(&dev_pk),
-            "device_signature": colliesocket_recovery::b64url_encode(&sig),
-            "erase_allowed": true,
-            "erase_after_unlink_consented": true,
-            "reachability": "armed",
-            "capabilities": [colliesocket_recovery::PROTOCOL_DISCRIMINANT],
-            "label": "Pixel 9"
-        }))
-        .unwrap();
-
-        let fingerprint = colliesocket_recovery::public_key_fingerprint(&dev_pk);
+        let (receipt_json, fingerprint) = signed_phone_receipt(&dirs, acct, recv, install, 2);
         // Missing or conflicting input flags must be rejected.
         assert!(recovery_command_with_input(
             &dirs,

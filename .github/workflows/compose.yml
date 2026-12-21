@@ -43,13 +43,13 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: 5f1c142e19f4
+            tag: f58a2a8421d2
           - name: whistle
             file: Containerfile.whistle
-            tag: 04eef194746a
+            tag: aa672a84b0d1
           - name: barkup
             file: Containerfile.barkup
-            tag: c962bb08f352
+            tag: e43686c2f6a8
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"
@@ -157,13 +157,13 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: 5f1c142e19f4
+            tag: f58a2a8421d2
           - name: whistle
             file: Containerfile.whistle
-            tag: 04eef194746a
+            tag: aa672a84b0d1
           - name: barkup
             file: Containerfile.barkup
-            tag: c962bb08f352
+            tag: e43686c2f6a8
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"

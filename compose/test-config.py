@@ -64,7 +64,7 @@ def check_compose_profiles():
             if name not in ("caddy", "barkup"):
                 assert not service.get("ports"), name
         relay_config = model["services"][relay]
-        assert relay_config["image"] == "localhost/collie-pack-colliesocket:5f1c142e19f4"
+        assert relay_config["image"] == "localhost/collie-pack-colliesocket:f58a2a8421d2"
         assert relay_config["healthcheck"]["test"][-1] == "http://127.0.0.1:18021/readyz"
         assert relay_config["environment"]["ALLOW_EXTERNAL_ENDPOINTS"] == "false"
         assert relay_config["volumes"][0]["source"] == "colliesocket-data"
@@ -72,7 +72,7 @@ def check_compose_profiles():
         assert relay_config["build"]["args"]["COLLIESOCKET_REPO"] == "https://github.com/0cwa/colliesocket.git"
         if profile is not None and profile != "barkup":
             whistle = model["services"][provider]
-            assert whistle["image"] == "localhost/collie-pack-whistle:04eef194746a"
+            assert whistle["image"] == "localhost/collie-pack-whistle:aa672a84b0d1"
             assert whistle["environment"]["WHISTLE_LISTEN"] == "0.0.0.0:8080"
             assert whistle["build"]["dockerfile"] == "Containerfile.whistle"
             assert whistle["build"]["args"]["WHISTLE_REPO"] == "https://github.com/0cwa/collie-whistle.git"
@@ -93,7 +93,7 @@ def check_compose_profiles():
             assert barkup["volumes"][0]["target"] == "/data"
             assert barkup["healthcheck"]["test"] == ["CMD", "/collie-barkup", "healthcheck"]
             assert "networks" not in barkup or "pack" not in barkup["networks"]
-            assert barkup["image"] == "localhost/collie-pack-barkup:c962bb08f352"
+            assert barkup["image"] == "localhost/collie-pack-barkup:e43686c2f6a8"
             assert barkup["pull_policy"] == "missing"
             assert barkup["build"]["dockerfile"] == "Containerfile.barkup"
             assert barkup["build"]["args"]["BARKUP_REPO"] == "https://github.com/0cwa/collie-barkup.git"
@@ -116,9 +116,9 @@ def check_env_overrides():
         tmp.write(overrides)
         tmp.flush()
         model = config("--profile", "caddy", "--profile", "barkup", env_file=Path(tmp.name).name)
-    assert model["services"]["colliesocket"]["image"] == "ghcr.io/0cwa/collie-pack-colliesocket:5f1c142e19f4"
-    assert model["services"]["whistle"]["image"] == "ghcr.io/0cwa/collie-pack-whistle:04eef194746a"
-    assert model["services"]["barkup"]["image"] == "ghcr.io/0cwa/collie-pack-barkup:c962bb08f352"
+    assert model["services"]["colliesocket"]["image"] == "ghcr.io/0cwa/collie-pack-colliesocket:f58a2a8421d2"
+    assert model["services"]["whistle"]["image"] == "ghcr.io/0cwa/collie-pack-whistle:aa672a84b0d1"
+    assert model["services"]["barkup"]["image"] == "ghcr.io/0cwa/collie-pack-barkup:e43686c2f6a8"
     assert model["services"]["caddy"]["image"] == "ghcr.io/0cwa/collie-pack-caddy:2.10"
     for name in ("colliesocket", "whistle", "barkup", "caddy"):
         assert model["services"][name]["pull_policy"] == "always", name
@@ -147,19 +147,19 @@ def check_quadlet_units():
 
     relay = parse_quadlet(quadlet_dir / "collie-pack.container")
     check_common("relay", relay, "%h/.config/collie-pack/compose.env")
-    assert section_values(relay, "Container", "Image") == ["localhost/collie-pack-colliesocket:5f1c142e19f4"]
+    assert section_values(relay, "Container", "Image") == ["localhost/collie-pack-colliesocket:f58a2a8421d2"]
     assert not section_values(relay, "Container", "PublishPort")
 
     whistle = parse_quadlet(quadlet_dir / "collie-pack-whistle.container")
     check_common("whistle", whistle, "%h/.config/collie-pack/whistle.env")
-    assert section_values(whistle, "Container", "Image") == ["localhost/collie-pack-whistle:04eef194746a"]
+    assert section_values(whistle, "Container", "Image") == ["localhost/collie-pack-whistle:aa672a84b0d1"]
     assert section_values(whistle, "Container", "Network") == ["collie-pack.network"]
     assert section_values(whistle, "Container", "NetworkAlias") == ["whistle"]
     assert not section_values(whistle, "Container", "PublishPort")
 
     barkup = parse_quadlet(quadlet_dir / "collie-pack-barkup.container")
     check_common("barkup", barkup, "%h/.config/collie-pack/barkup.env")
-    assert section_values(barkup, "Container", "Image") == ["localhost/collie-pack-barkup:c962bb08f352"]
+    assert section_values(barkup, "Container", "Image") == ["localhost/collie-pack-barkup:e43686c2f6a8"]
     assert section_values(barkup, "Container", "PublishPort") == ["127.0.0.1:18082:8082"]
     assert section_values(barkup, "Container", "HealthCmd") == ['["/collie-barkup", "healthcheck"]']
     assert not section_values(barkup, "Container", "Network")

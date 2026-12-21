@@ -4,6 +4,7 @@
 //! * `collie-pack` (or `window`): the window. A client: it never owns a sidecar.
 //! * `collie-pack daemon`: the supervisor (no window, no GTK). Started by the window through the Flatpak portal,
 //!   and at login by the autostart entry the Background portal writes.
+mod mirror;
 use pack_core::{
     client,
     paths::{Bins, Dirs, Settings},
@@ -784,6 +785,7 @@ fn window() {
     #[cfg(target_os = "linux")]
     let last_answered = load_background_history(&dirs.background_result());
     tauri::Builder::default()
+        .manage(mirror::Mirror::default())
         .manage(App {
             dirs,
             #[cfg(target_os = "linux")]
@@ -826,6 +828,10 @@ fn window() {
             #[cfg(target_os = "linux")]
             request_background,
             open_collie_download,
+            mirror::mirror_hosts,
+            mirror::mirror_start,
+            mirror::mirror_poll,
+            mirror::mirror_stop,
             molly_link,
             set_molly,
             pairing_create,

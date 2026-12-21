@@ -14,11 +14,42 @@ const offer_json_for = value => ' ' + JSON.stringify(value) + ' ';
 const offerJson = (sessionId, label, intent, origin) => ' ' + JSON.stringify({
   pairing_version: 1, session_id: sessionId, intent, expires_at: Math.floor(Date.now() / 1000) + 300,
   host_label: label, ...(origin ? { provider_origin: 'https://push.example.test' } : {}),
-  vapid_public_key: 'public', server_public_key: 'server'
+  vapid_public_key: 'BOniQ9xHBPNY9gnQW4o-16vHqOb40pEIMifyUdFsxAgyzVkFMguxw0QrdbZcq8hRjN2zpeInRvKVPlkzABvuTnI',
+  server_public_key: 'j0DFrbaPJWJK5bIU6nZ6bslNgp09e14a0bpvPiE4KF8'
 }) + ' ';
 const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222',
   '33333333-3333-4333-8333-333333333333', '44444444-4444-4444-8444-444444444444',
   '55555555-5555-4555-8555-555555555555'];
+// Decode independently using Node buffers, including every byte of the routing fields.
+function checkCompact(text, payload) {
+  const envelope = JSON.parse(payload);
+  const {offer, bridge_device_id: device, signal_provisioning_uuid: address, submit_url: submit} = envelope;
+  assert.match(text, /^collie-pair-2:[A-Za-z0-9_-]+$/);
+  assert.ok(text.length < payload.length);
+  const bytes = Buffer.from(text.slice('collie-pair-2:'.length), 'base64url');
+  assert.equal('collie-pair-2:' + bytes.toString('base64url'), text);
+  assert.equal(bytes[0], 2);
+  assert.equal(bytes[1], (device ? 1 : 0) + (offer.provider_origin ? 2 : 0) + (submit ? 4 : 0));
+  assert.equal(bytes.toString('hex', 2, 18), offer.session_id.replaceAll('-', ''));
+  assert.equal(bytes.readBigUInt64BE(18), BigInt(offer.expires_at));
+  assert.equal(bytes.toString('base64url', 26, 91), offer.vapid_public_key);
+  assert.equal(bytes.toString('base64url', 91, 123), offer.server_public_key);
+  let offset = 123;
+  function field(expected, width = 1) {
+    const length = bytes.readUIntBE(offset, width);
+    offset += width;
+    assert.equal(bytes.toString('utf8', offset, offset + length), expected);
+    offset += length;
+  }
+  if (device) {
+    assert.equal(bytes.readUInt32BE(offset), device);
+    offset += 4;
+  } else field(address);
+  field(offer.host_label);
+  if (offer.provider_origin) field(offer.provider_origin, 2);
+  if (submit) field(submit, 2);
+  assert.equal(offset, bytes.length);
+}
 let offer;
 let currentPayload;
 // What the fake supervisor reports from its Signal listener for the current offer (null when offline).
@@ -378,6 +409,11 @@ try {
   await evaluate(`document.querySelector('#web-token-input').value=${JSON.stringify(token)}; document.querySelector('#web-auth-form').requestSubmit()`);
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
   await waitFor(() => evaluate("!document.querySelector('#setup-cta').hidden"), 'verified unpaired status did not offer guided setup');
+  assert.equal(await evaluate("[...document.querySelectorAll('nav a')].slice(0,3).map(a => a.hash).join(',')"), '#hosting,#enroll,#remote');
+  assert.equal(await evaluate("document.querySelector('#hosting article a').hash"), '#enroll/add');
+  assert.match(await evaluate("document.querySelector('#barkup-title').textContent"), /Experimental/);
+  assert.equal(await evaluate("$('use-molly').hidden && !document.querySelector('.mirror-open').getClientRects().length"), true);
+  await screenshot('first-run');
   await evaluate("document.querySelector('#start-phone-setup').click()");
   await waitFor(() => evaluate("location.hash === '#setup/pushes' && !document.querySelector('#setup-panel-pushes').hidden"), 'phone setup did not open on its push server step');
   assert.equal(await evaluate("document.activeElement.id"), 'setup-pushes-title', 'setup navigation should focus the active step heading');
@@ -407,13 +443,13 @@ try {
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'self_hosted_only', active: false,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'stopped', responding: false } };
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Finish phone setup' && document.querySelector('#start-phone-setup').textContent === 'Recover phone setup'"), 'an unavailable saved route did not lead to recovery first');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Recover phone setup'"), 'an unavailable saved route did not lead to recovery first');
   remote = { ...remote, active: true, provider: { state: 'running', responding: true } };
   await evaluate('refreshHosting({force:true})');
   await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Continue phone setup' && document.querySelector('#start-phone-setup').hash === '#setup/ntfy'"), 'a ready saved route did not continue at the ntfy step');
   remote = null;
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelector('#setup-cta-title').textContent === 'Set up a phone'"), 'clearing the temporary fixture did not restore first-run setup');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Guided phone setup'"), 'clearing the temporary fixture did not restore first-run setup');
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
   const routeBeforeExternalSetup = JSON.stringify(remote);
@@ -584,13 +620,35 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-result').hidden"), true, 'a previous pairing result leaked into Add account');
   await screenshot('add-account');
   await showQr(3);
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Pair/);
+  await evaluate("window.copied=[]; Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText: async text => window.copied.push(text)}})");
+  await screenshot('copy-offer');
+  await click('#pair-copy');
+  await evaluate("window.realInvoke = invoke; invoke = async (command, args) => command === 'pairing_status' ? {state:'cancelled'} : window.realInvoke(command,args); $('confirm-ok').click(); queueMicrotask(() => { invoke = window.realInvoke; })");
+  await waitFor(() => evaluate("$('pair-copy-status').innerText.includes('verify')"), 'cancelled offer was not rejected');
+  assert.equal(await evaluate('window.copied.length'), 0);
+  await click('#pair-copy');
+  await click('#confirm-cancel');
+  assert.equal(await evaluate('window.copied.length'), 0);
+  await click('#pair-copy');
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), false, 'Paste must stay available while Signal is listening');
   // Signal rotates the provisioning address about every 90 seconds: draw each new QR.
   currentPayload = currentPayload.replace('address-3-1', 'address-3-2');
   Object.assign(signalState, { offer_seq: 2, payload_json: currentPayload, path: 'M3 1h1v1z' });
   await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M3 1h1v1z'"), 'a rotated Signal QR was not redrawn');
+  if (await evaluate("$('confirm-dialog').open")) await click('#confirm-ok');
+  assert.equal(await evaluate('window.copied.length'), 0, 'rotation must invalidate clipboard consent');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'active offer was not copied');
+  checkCompact(await evaluate("window.copied.pop()"), currentPayload);
+  const extended = {...JSON.parse(currentPayload), submit_url: 'https://example.test/' + 'a'.repeat(260),
+    offer: {...offer, host_label: 'München 🐾', expires_at: Number.MAX_SAFE_INTEGER}};
+  checkCompact(await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(extended)) + ')'), JSON.stringify(extended));
+  delete extended.offer.provider_origin;
+  delete extended.submit_url;
+  checkCompact(await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(extended)) + ')'), JSON.stringify(extended));
   // A rejected request keeps the session open and explains the fix.
   Object.assign(signalState, { rejected: 'invalid_endpoint', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').textContent.includes('rejected a pairing request that arrived through Signal')"), 'a Signal rejection was not shown');
@@ -605,17 +663,32 @@ try {
   await waitFor(() => evaluate("document.querySelector('#setup-cta').hidden && !document.querySelector('#paired-help').hidden"), 'a verified paired user did not get device-management and delivery-test help');
   await waitFor(() => evaluate("!!document.querySelector('.add-linked')"), 'linked pairing did not become available');
   await showQr(4);
+  await evaluate("navigator.clipboard.write = async ([item]) => window.copied.push(await (await item.getType('text/plain')).text())");
   // Signal stops while the session is still active: show the offline QR and keep Paste usable.
   Object.assign(signalState, { error: 'signal_unavailable', finished: true, offer_seq: 2, payload_json: offer_json_for(offer), path: 'M4 9h1v1z' });
   await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M4 9h1v1z' && document.querySelector('#pair-route-help').textContent.includes('Pack could not reach Signal')"), 'losing Signal did not switch to the offline QR');
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Signal delivery stopped.*Share pairing request/);
   assert.equal(await evaluate("!document.querySelector('#pair-fallback').hidden && !document.querySelector('#pair-request').disabled"), true, 'Paste must stay usable after signal_unavailable');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'offline offer was not copied');
+  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(signalState.payload_json)), true);
+  nextPairingError = { route: 'pairing_cancel', error: 'temporary failure' };
+  await click('#pair-cancel');
+  await waitFor(() => evaluate("!pairingBusy && $('pair-copy').hidden && !pairingPayload"), 'uncertain cancellation left copying enabled');
+  await waitFor(() => evaluate("!$('pair-copy').hidden && pairingPayload === " + JSON.stringify(signalState.payload_json)), 'verified unchanged offer did not restore copying');
+  await click('#pair-copy');
+  assert.equal(await evaluate("$('confirm-dialog').open && !window.copied.length"), true);
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'reverified offer could not be copied');
+  assert.equal(await evaluate("window.copied.pop() === " + JSON.stringify(signalState.payload_json)), true);
   nextPairingError = { route: 'pairing_cancel', error: 'session_expired' };
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.startsWith('This QR expired.')"), 'expired QR did not show a recovery action');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled')"), 're-pair was not cancelled');
   assert.deepEqual(cancelled, [ids[3]]);
+  assert.equal(await evaluate("$('pair-copy').hidden && pairingPayload === null"), true);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
 
   await click('#pair-page a');
@@ -683,8 +756,12 @@ try {
   assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Linked device');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
-  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code, then tap Add device/);
+  assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /CollieSocket or MollySocket\. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap Add device/);
   assert.equal(await evaluate("document.querySelector('#pair-new').innerText"), 'New linked-device QR');
+  await click('#pair-copy');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("window.copied.length === 1"), 'linked offer was not copied');
+  checkCompact(await evaluate("window.copied.pop()"), currentPayload);
   Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');
   // Cancel loses the race to a Signal import: show the pairing instead of "cancelled".
@@ -1075,6 +1152,10 @@ try {
         if (window.failDownload) throw new Error('test browser unavailable');
         return;
       }
+      if (command === 'mirror_hosts') return [['192.168.1.25', 'Wi-Fi']];
+      if (command === 'mirror_start') return {id:'fixture',seconds:120,qr:{size:21,path:'M1 0h1v1z'}};
+      if (command === 'mirror_poll') return window.mirrorResult || null;
+      if (command === 'mirror_stop') {window.mirrorStopped=args.id; return;}
       if (command === 'molly_link') {
         if (window.delayMolly) await new Promise(resolve => { window.completeMolly = resolve; });
         return {size: 21, path: 'M1 0h1v1z'};
@@ -1126,6 +1207,23 @@ try {
   assert.match(await evaluate("$('devices-list').innerText"), /Paired with CollieSocket on this computer/);
   assert.match(await evaluate("$('relay-toggle').textContent"), /^(Pause|Resume) CollieSocket$/);
   await screenshot('molly-invite');
+  await click('.collie-invite .mirror-open');
+  await waitFor(() => evaluate("!$('mirror-start').disabled"), 'missing private network');
+  await screenshot('mirror-setup');
+  await click('#mirror-start');
+  await waitFor(() => evaluate("!!$('mirror-qr').querySelector('path')"), 'missing transfer QR');
+  await click('#mirror-close');
+  assert.equal(await evaluate("window.mirrorStopped === 'fixture' && !$('mirror-qr').childElementCount"), true);
+  await click('.collie-invite .mirror-open');
+  await evaluate("window.mirrorResult = {size:21,path:'M2 0h1v1z',check:'abc123ef',remaining_ms:32000}");
+  await click('#mirror-start');
+  await waitFor(() => evaluate("$('mirror-status').innerText.includes('abc123ef')"), 'no match code');
+  assert.ok(await evaluate("parseInt($('mirror-time').textContent) <= 32"), 'a delayed poll reset the display lifetime');
+  await screenshot('mirror-link');
+  await evaluate("window.originalNow = Date.now; Date.now = () => window.originalNow() - 3600000; mirrorSession.until = performance.now() - 1");
+  await waitFor(() => evaluate("!$('mirror-qr').childElementCount && $('mirror-status').innerText.includes('expired')"), 'expired QR left on screen');
+  await evaluate('Date.now = window.originalNow');
+  await click('#mirror-close');
   await click('.download:not(.secondary)');
   await evaluate('window.failDownload = true');
   await click('.download.secondary');
@@ -1161,7 +1259,7 @@ try {
   assert.equal(await evaluate("$('molly-input').value"), '');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true);
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
-  await cdp('Browser.close');
+  await Promise.race([cdp('Browser.close'), browserExited]);
   console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);

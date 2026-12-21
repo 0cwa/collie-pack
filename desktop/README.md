@@ -4,11 +4,23 @@ A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.co
 
 ## Overview
 
-Follow the path from Signal through CollieSocket and a push server to the phone. Overview groups **Phone notifications**, **KDE notifications**, **Encrypted backups**, and **Background services**. A verified unpaired install offers **Set up a phone**; existing devices remain available directly under **Devices**. Pause or enable the relay without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
+Follow the path from Signal through CollieSocket and a push server to the phone. Start with **CollieSocket → Add account** or **Guided phone setup**. Manage existing devices under **Accounts & devices**. Pause or enable CollieSocket without stopping either provider. Pack shows the receiver mode and enrolled endpoint origin when the sidecar supports enrollment introspection. Older sidecar pins show **Mode unverified**. Pack reports a mismatch when an active device's origin differs from the public URL. Local readiness and provider acceptance leave phone delivery unverified.
+
+## Link Collie on the same phone
+
+In **Accounts & devices**, choose **Link Collie on the same phone**. On the
+same private network, scan Pack’s temporary QR from **Link to existing device
+→ Show QR on computer** in Collie IM. Compare the eight characters on both
+screens. If they match, scan the new QR in Molly or Signal under **Linked
+devices**, then return to Collie. Only use a computer you trust.
+
+To pair notifications without a camera, choose **Copy pairing offer** while
+the notification QR is visible. Paste into Collie’s UnifiedPush setup and
+clear clipboard history. The offer changes when the QR changes.
 
 ## Back up a phone
 
-In **Overview → Encrypted backups**, choose **Enable phone backups**, then
+In **Overview → Collie Barkup (Experimental)**, choose **Enable phone backups**, then
 **Pair a phone**. If the server is already running for local apps only, stop
 it first. Stopping keeps your backups. Use one trusted account per Pack
 backup folder. Every paired device can read encrypted snapshots and prune
@@ -88,7 +100,7 @@ Run `collie-pack-headless web` to serve the exact desktop frontend on `127.0.0.1
 
 The built-in HTTP server listens only on loopback. Use `--listen` to change the local port or bind to IPv6 loopback, for example `--listen '[::1]:18090'`. For remote access, use a trusted TLS reverse proxy on the same machine or a secure tunnel to the loopback address. The session token is still required. Remove `--allow-non-loopback` from older commands and point `--listen` at loopback.
 
-## Push Server & Public Access
+## Collie Whistle & public access
 
 Optional. Saving a route turns on token-guarded Collie Whistle at `127.0.0.1:18081`. CollieSocket connects outbound to Signal and needs no tunnel. The separate KDE provider is loopback-only.
 

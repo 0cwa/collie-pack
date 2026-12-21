@@ -284,8 +284,8 @@ function renderSetup() {
   else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
   else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
   else if (!hosting?.devices_verified) recovery = 'Pack couldn’t check which devices are paired. Open Accounts & devices to review them.';
-  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
-  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
+  else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Collie Whistle & public access before continuing.';
+  else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Collie Whistle & public access before configuring ntfy.';
   else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
   else if (setupStep === 'ntfy' && !managedSelected && !canUseExternal) recovery = 'Choose an allowed push server in step 1 before configuring ntfy.';
   else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
@@ -563,6 +563,7 @@ function showDevices(st) {
     if (!list.querySelector('.collie-invite') && bridges.get(id) && devices.some(d => d.account_id === id && d.mode === 'molly_primary') &&
         !devices.some(d => d.account_id === id && d.active && modeText(d) === encryptedPush)) {
       const tip = $('collie-invite').content.cloneNode(true);
+      tip.querySelector('.mirror-open').hidden = !desktopTransport;
       const message = tip.querySelector('[role="status"]');
       if (desktopTransport) for (const link of tip.querySelectorAll('a')) {
         link.addEventListener('click', async event => {
@@ -697,7 +698,7 @@ function showHosting(st) {
   } else {
     say($('colliesocket'), ...sidecarText(st.colliesocket, { paused: !st.relay_enabled }));
     say($('whistle'), ...(local ? (st.whistle.responding ? ['Ready', 'ok'] : sidecarText(st.whistle)) : ['Off', '']));
-    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'No Pack push server configured. You can use an allowed external HTTPS provider.';
+    const phoneConfig = remote ? `Pack push server saved: ${remote.public_url}` : 'Host your own push server here if you want to use this computer for delivery.';
     say($('phone-server-config'), phoneConfig);
     const phoneStatus = !remote ? ['Off (optional)', '']
       : remote.active === false ? ['Saved configuration · unavailable', 'bad']
@@ -717,12 +718,11 @@ function showHosting(st) {
   if (offerSetup) {
     const configured = !!remote;
     const ready = configured && remote.active !== false && remote.provider?.responding === true;
-    $('setup-cta-title').textContent = configured ? 'Finish phone setup' : 'Set up a phone';
     $('setup-cta-copy').textContent = configured
       ? ready ? `Pack’s push server is ready at ${remote.public_url}. Continue by configuring ntfy.`
         : `Pack’s push server is saved at ${remote.public_url}, but is unavailable. Recover it before configuring ntfy.`
-      : 'Choose an allowed HTTPS push server, configure ntfy, pair Collie IM, and find Test my push in the same guided flow.';
-    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Set up a phone';
+      : 'Already using ntfy? You can keep your push server.';
+    $('start-phone-setup').textContent = configured && ready ? 'Continue phone setup' : configured ? 'Recover phone setup' : 'Guided phone setup';
     $('start-phone-setup').href = setupHash(configured && ready ? 'ntfy' : 'pushes');
   }
 
@@ -744,14 +744,14 @@ function showHosting(st) {
 
   const policyNote = remote?.endpoint_policy === 'allow_external'
     ? 'External push servers are currently allowed by CollieSocket’s configuration.'
-    : `Pack currently allows only its own public push server. Point ntfy at ${remote?.public_url} and pair again, or allow external push servers in Push Server & Public Access.`;
+    : `Pack currently allows only its own public push server. Point ntfy at ${remote?.public_url} and pair again, or allow external push servers in Collie Whistle & public access.`;
   let warning = '';
   if (remote && st.phone_provider === 'different_origin') {
     warning = `At least one paired device is set up to receive push from a server other than ${remote.public_url}. ${policyNote}`;
   } else if (remote && st.phone_provider === 'unverified' && st.enrolled) {
     warning = `Pack cannot verify whether your phone is set up to receive push from ${remote.public_url}.`;
   } else if (remote && st.phone_provider === 'public_unavailable') {
-    warning = `Your phone is set up for ${remote.public_url}, but Pack’s public push server is not ready yet. Check Push Server & Public Access.`;
+    warning = `Your phone is set up for ${remote.public_url}, but Pack’s public push server is not ready yet. Check Collie Whistle & public access.`;
   }
   $('provider-warning').textContent = warning;
   $('provider-warning').hidden = !warning;
@@ -1561,6 +1561,106 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+$('use-molly').addEventListener('click', () => { $('molly-panel').open = true; });
+
+const mirror = $('mirror-dialog');
+let mirrorSession;
+function stopMirror() {
+  const session = mirrorSession;
+  mirrorSession = null;
+  clearTimeout(session?.timer);
+  if (session?.id) void invoke('mirror_stop', {id: session.id}).catch(() => {});
+  $('mirror-qr').replaceChildren();
+  $('mirror-box').hidden = true;
+  $('mirror-status').textContent = '';
+}
+function closeMirror() {
+  stopMirror();
+  mirror.close();
+}
+mirror.addEventListener('cancel', stopMirror);
+$('mirror-close').addEventListener('click', closeMirror);
+window.addEventListener('pagehide', closeMirror);
+window.addEventListener('hashchange', closeMirror);
+
+async function prepareMirror(message = '') {
+  stopMirror();
+  const session = mirrorSession = {};
+  $('mirror-setup').hidden = false;
+  $('mirror-start').hidden = false;
+  $('mirror-start').disabled = true;
+  $('mirror-choice').hidden = true;
+  $('mirror-status').textContent = message;
+  const select = $('mirror-host');
+  select.replaceChildren();
+  try {
+    const hosts = await invoke('mirror_hosts');
+    if (session !== mirrorSession) return;
+    if (!hosts.length) throw new Error();
+    for (const [host, name] of hosts) select.add(new Option(name + ' · ' + host, host));
+    $('mirror-choice').hidden = hosts.length === 1;
+    $('mirror-start').disabled = false;
+  } catch {
+    if (session === mirrorSession) $('mirror-status').textContent = 'No private network found. Connect to Wi-Fi, then close and reopen this window.';
+  }
+}
+$('enroll').addEventListener('click', event => {
+  if (!desktopTransport || !event.target.closest('.mirror-open')) return;
+  clearMolly();
+  mirror.showModal();
+  void prepareMirror();
+});
+
+$('mirror-start').addEventListener('click', async () => {
+  const session = mirrorSession;
+  $('mirror-start').disabled = true;
+  try {
+    const offer = await invoke('mirror_start', {host: $('mirror-host').value});
+    if (session !== mirrorSession) return void invoke('mirror_stop', {id: offer.id}).catch(() => {});
+    session.id = offer.id;
+    session.until = performance.now() + offer.seconds * 1000;
+    $('mirror-setup').hidden = true;
+    $('mirror-start').hidden = true;
+    $('mirror-status').textContent = 'Scan with Collie IM to send its linking QR to this computer.';
+    $('mirror-qr').setAttribute('aria-label', 'Scan with Collie IM');
+    drawPairingQr(offer.qr.size, offer.qr.path, $('mirror-qr'));
+    $('mirror-box').hidden = false;
+    await pollMirror(session);
+  } catch {
+    if (session === mirrorSession) void prepareMirror('Couldn’t open a private connection. Check your network and try again.');
+  }
+});
+
+async function pollMirror(session) {
+  const seconds = Math.ceil((session.until - performance.now()) / 1000);
+  if (seconds <= 0 && !session.id) return prepareMirror('The code expired. Start again for a new code.');
+  $('mirror-time').textContent = Math.max(0, seconds) + 's';
+  if (seconds <= 0) $('mirror-box').hidden = true;
+  if (session.id) {
+    try {
+      const pollStarted = performance.now();
+      const qr = await invoke('mirror_poll', {id: session.id});
+      if (session !== mirrorSession) return;
+      if (qr) {
+        session.id = null;
+        // Subtract the whole round trip so IPC delay cannot extend the display.
+        session.until = pollStarted + Math.min(40_000, qr.remaining_ms);
+        const remaining = Math.ceil((session.until - performance.now()) / 1000);
+        if (!(remaining > 0)) return prepareMirror('The code expired. Start again for a new code.');
+        $('mirror-box').hidden = false;
+        $('mirror-time').textContent = remaining + 's';
+        $('mirror-status').textContent = 'Check that Collie shows ' + qr.check + '. If it matches, open Linked devices in Molly or Signal and scan below. Then return to Collie to finish.';
+        $('mirror-qr').setAttribute('aria-label', 'Scan with your primary app');
+        drawPairingQr(qr.size, qr.path, $('mirror-qr'));
+      }
+    } catch {
+      if (session === mirrorSession) void prepareMirror('Connection closed. Start again for a new code.');
+      return;
+    }
+  }
+  session.timer = setTimeout(() => pollMirror(session), session.id ? 400 : Math.min(400, session.until - performance.now()));
+}
+
 let mollyQrRequest = 0;
 function clearMolly() {
   mollyQrRequest++;
@@ -1665,7 +1765,7 @@ function updatePairingControls() {
     : hostingState === 'auth_rejected' ? 'Your session token was rejected. Sign in again to pair a phone.'
     : hostingState === 'unreachable' ? 'Could not reach the Collie Pack web server. Check that collie-pack-headless web is running.'
     : !hosting ? 'Start background services in Overview to pair a phone.'
-    : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Push Server & Public Access before pairing.'
+    : !canUseExternal && !managedPushReady ? 'Waiting for Pack’s public push server to become ready. Check Collie Whistle & public access before pairing.'
     : hosting.molly_origin && !selectedAccount ? 'To add a new Collie account, turn off Molly notifications first in Accounts & devices. You can resume them after pairing.'
     : hosting.molly_origin ? 'Use ' + hosting.molly_origin + ' in your distributor.'
     : !canUseExternal ? 'Configure ntfy or Collie Fetch on your phone with Pack’s server below, then pair.'
@@ -1698,10 +1798,112 @@ function updatePairingControls() {
   $('pair-new').disabled = pairingBusy || serviceWritePending || !eligible || !hosting || (!canUseExternal && !managedPushReady);
   $('pair-submit').disabled = pairingBusy || serviceWritePending || !pairingSession || !pairingRequestBytes?.length;
   $('pair-request').disabled = pairingBusy || serviceWritePending || !pairingSession;
+  $('pair-copy').disabled = pairingBusy || serviceWritePending || !eligible || !sameTarget;
   $('pair-cancel').hidden = !pairingSession;
   $('pair-cancel').disabled = pairingBusy || serviceWritePending;
 }
+// Only the clipboard uses this representation. Keep the original JSON for QR
+// rendering and compare it byte-for-byte with fresh status before encoding.
+function clipboardOffer(payload) {
+  const transport = JSON.parse(payload);
+  if (transport.collie_pairing_transport !== 2) return payload;
+  const {offer, signal_provisioning_uuid: address, bridge_device_id: device, submit_url: submit} = transport;
+  const linked = offer.intent === 'add_receiver';
+  const origin = offer.provider_origin;
+  const invalid = () => { throw new Error('Invalid pairing offer'); };
+  if (offer.pairing_version !== 1 || (!linked && offer.intent !== 'pair_bridge') ||
+      !Number.isSafeInteger(offer.expires_at) || offer.expires_at < 1 ||
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(offer.session_id)) invalid();
+
+  const base64url = bytes => btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  function key(value, length) {
+    const bytes = Uint8Array.from(atob(value.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+    if (bytes.length !== length || base64url(bytes) !== value) invalid();
+    return bytes;
+  }
+  const header = new Uint8Array(123);
+  const view = new DataView(header.buffer);
+  header[0] = 2;
+  header[1] = (linked ? 1 : 0) | (origin !== undefined ? 2 : 0) | (submit !== undefined ? 4 : 0);
+  header.set(offer.session_id.replaceAll('-', '').match(/../g).map(hex => parseInt(hex, 16)), 2);
+  view.setBigUint64(18, BigInt(offer.expires_at));
+  header.set(key(offer.vapid_public_key, 65), 26);
+  if (header[26] !== 4) invalid();
+  header.set(key(offer.server_public_key, 32), 91);
+
+  const bytes = [...header];
+  function field(text, wide = false) {
+    if (typeof text !== 'string') invalid();
+    const encoded = new TextEncoder().encode(text);
+    if (!encoded.length || encoded.length > (wide ? 2048 : 64)) invalid();
+    if (wide) bytes.push(encoded.length >> 8);
+    bytes.push(encoded.length & 255, ...encoded);
+  }
+  if (linked) {
+    if (transport.signal_bridge_submit !== true || address !== undefined || submit !== undefined ||
+        !Number.isInteger(device) || device < 2 || device > 0x7fffffff) invalid();
+    const route = new DataView(new ArrayBuffer(4));
+    route.setUint32(0, device);
+    bytes.push(...new Uint8Array(route.buffer));
+  } else {
+    if (device !== undefined || transport.signal_bridge_submit !== undefined ||
+        typeof address !== 'string' || !/^[A-Za-z0-9_=-]{1,64}$/.test(address)) invalid();
+    field(address);
+  }
+  field(offer.host_label);
+  if (origin !== undefined) field(origin, true);
+  if (submit !== undefined) field(submit, true);
+  const compact = 'collie-pair-2:' + base64url(bytes);
+  if (compact.length > 4096) invalid();
+  return compact;
+}
+
+let pairingPayload = null;
+function setPairingPayload(payload) {
+  if (pairingSignal) pairingSignal.pendingCopy = null;
+  pairingPayload = payload;
+  $('pair-copy').hidden = !payload;
+  feedback('pair-copy-status', '');
+}
+$('pair-copy').addEventListener('click', async ({ currentTarget }) => {
+  const session = pairingSession;
+  const payload = pairingPayload;
+  const current = () => payload && payload === pairingPayload && session === pairingSession &&
+    session.expires_at * 1000 > Date.now() && !currentTarget.disabled && currentTarget.getClientRects().length > 0;
+  if (!current()) return;
+  const accepted = await confirmAction({
+    title: 'Copy pairing offer?', trigger: currentTarget, confirmLabel: 'Copy offer', guard: current,
+    paragraphs: ['Paste only into Collie IM’s UnifiedPush setup on a device you trust. Anyone with this offer can try to pair before it expires.',
+      'Clipboard history and synced devices may keep a copy.']
+  });
+  if (!accepted || !current()) return;
+  let verified = false;
+  async function checkedOffer() {
+    const status = await invoke('pairing_status', {sessionId: session.session_id});
+    if (!current() || status.session_id !== session.session_id || status.state !== 'active' ||
+        !(status.expires_at * 1000 > Date.now()) ||
+        ((status.signal || pairingSignal?.offer_seq) && status.signal?.payload_json !== payload)) {
+      throw new Error('Offer changed');
+    }
+    const copy = clipboardOffer(payload);
+    verified = true;
+    return copy;
+  }
+  try {
+    // WebKit requires the write call itself to stay inside the confirmation gesture.
+    if (navigator.clipboard.write && window.ClipboardItem) {
+      const data = checkedOffer().then(text => new Blob([text], {type: 'text/plain'}));
+      await navigator.clipboard.write([new ClipboardItem({'text/plain': data})]);
+    } else {
+      await navigator.clipboard.writeText(await checkedOffer());
+    }
+    if (current()) feedback('pair-copy-status', 'Offer copied. Paste it in Collie IM, then clear your clipboard.', 'ok');
+  } catch {
+    if (current()) feedback('pair-copy-status', verified ? 'Couldn’t copy the offer. Allow clipboard access or scan the QR code.' : 'Couldn’t verify this offer. Check the current QR and try again.', 'bad');
+  }
+});
 function retirePairing() {
+  setPairingPayload(null);
   pairingSession = null;
   pairingSignal = null;
   pairingRequestBytes = null;
@@ -1780,6 +1982,7 @@ function applyPairingSignal(signal, state) {
   if (!pairingSignal || !signal) return;
   if (signal.offer_seq > pairingSignal.offer_seq && signal.payload_json) {
     pairingSignal.offer_seq = signal.offer_seq;
+    setPairingPayload(signal.payload_json);
     drawPairingQr(signal.size, signal.path);
   }
   if (signal.rejected_seq > pairingSignal.rejected_seq) {
@@ -1833,13 +2036,14 @@ async function newPairing() {
     const transport = JSON.parse(detail.payload_json || detail.offer_json);
     pairingSession = offer;
     pairingBoundRouteFingerprint = routeFingerprint(hosting);
+    setPairingPayload(detail.payload_json || detail.offer_json);
     drawPairingQr(detail.size, detail.path);
     $('pair-host').textContent = selectedAccountId ? 'Linked device' : 'Primary phone';
     $('pair-provider').textContent = offer.provider_origin ? ` · ${offer.provider_origin}` : '';
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
     const confirmLabel = intent === 'add_receiver' ? 'Add device' : 'Pair';
-    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code, then tap ${confirmLabel}. Keep the code private.`, 'ok');
+    feedback('pair-msg', `In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap ${confirmLabel}. Keep the code private.`, 'ok');
     pairingSignal = { offer_seq: detail.signal?.offer_seq || 0, rejected_seq: detail.signal?.rejected_seq || 0, error: null };
     pairingFinishWaits = 0;
     $('pair-route-help').textContent = detail.transport === 'signal'
@@ -1861,6 +2065,7 @@ function updatePairingClock() {
   $('pair-route-help').hidden = remaining === 0;
   $('pair-fallback').hidden = remaining === 0;
   if (remaining === 0) {
+    setPairingPayload(null);
     pairingRequestBytes = null;
     $('pair-request').value = '';
     $('pair-submit').disabled = true;
@@ -1890,9 +2095,17 @@ async function refreshPairing() {
   const session = pairingSession;
   pairingPoll = true;
   try {
-    const { state, enrollment: device, signal } = await invoke('pairing_status', { sessionId: session.session_id });
+    const pending = pairingSignal?.pendingCopy;
+    const { state, enrollment: device, signal, session_id, expires_at } = await invoke('pairing_status', { sessionId: session.session_id });
     if (session !== pairingSession || pairingBusy) return;
     applyPairingSignal(signal, state);
+    if (state !== 'active') setPairingPayload(null);
+    else if (pending && pending === pairingSignal?.pendingCopy && session_id === session.session_id &&
+             expires_at * 1000 > Date.now() && session.expires_at * 1000 > Date.now() &&
+             ((!signal && !pairingSignal.offer_seq) ||
+              (signal?.offer_seq === pairingSignal.offer_seq && signal.payload_json === pending))) {
+      setPairingPayload(pending);
+    }
     // Give Pack a moment to record a Signal-delivered enrollment before showing the result.
     if (state === 'consumed' && signal && !signal.finished && pairingFinishWaits++ < 5) return;
     if (state === 'consumed') {
@@ -1978,6 +2191,11 @@ $('pair-cancel').addEventListener('click', async () => {
       feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
     }
   } catch (error) {
+    // Only a new status request may restore copying after an uncertain cancel.
+    if (pairingSignal && pairingPayload) pairingSignal.pendingCopy = pairingPayload;
+    pairingPayload = null;
+    $('pair-copy').hidden = true;
+    feedback('pair-copy-status', '');
     feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Accounts & devices before pairing again.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }

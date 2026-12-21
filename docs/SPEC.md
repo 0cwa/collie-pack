@@ -35,6 +35,16 @@ invalidates outstanding offers and requires pairing the receivers again.
 Enable this in Accounts & devices on Pack desktop. It defaults to off and the web dashboard
 never accepts Molly credentials. Mixed-device delivery still needs phone acceptance.
 
+### Linking Collie on the same phone
+
+Desktop Pack can temporarily display Collie IM's existing linking QR.
+After explicit consent, listen on one private IPv4 address for up to two
+minutes. The phone scans the address, ephemeral TLS certificate pin and
+one-use token. Accept one bounded linking URI and close the listener.
+Show the first eight hex digits of its SHA-256 digest on both devices for
+40 seconds. Only the primary app authorizes linking. Keep both codes in
+memory and out of logs, the clipboard, public routes and the web dashboard.
+
 ### Pairing
 
 Configure the URL and subscriber credentials in the distributor before
@@ -49,6 +59,10 @@ enforce the user's choice or consent to later changes.
   computer hostname do not identify a phone. CollieSocket's `pairing listen-signal`
   receives the sealed request through Signal without an inbound port.
   A local submit listener requires explicit `--listen`.
+- **Copy pairing offer** requires confirmation and a fresh status check.
+  Encode the current transport v2 offer as `collie-pair-2:` plus unpadded
+  base64url. Preserve JSON for older transports, offline offers and all QR
+  codes. Rotation requires fresh consent.
 - If Signal delivery fails, Devices accepts sealed text while the QR is
   active. Require HTTPS outside trusted local networks. Compose retains
   local container exec pairing and the CLI supports file recovery.
@@ -106,7 +120,7 @@ locked-phone delivery gap.
 
 ## Encrypted backups
 
-**Current.** Barkup stores V2 archives exclusively. `backup/v1` identifies
+**Experimental.** Barkup stores V2 archives exclusively. `backup/v1` identifies
 the service protocol. Collie IM creates
 encrypted snapshots from phone history and available attachments. It reuses
 matching media already on the server and resumes interrupted uploads.

@@ -11,6 +11,12 @@ build = "build.rs"
 tauri-build = "2"
 
 [dependencies]
+if-addrs = "0.14"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+sha2 = "0.10"
+getrandom = "0.4"
+url = "2"
 pack-core = { path = "../core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

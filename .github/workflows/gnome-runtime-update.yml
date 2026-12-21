@@ -1,0 +1,204 @@
+name: Track GNOME Flatpak runtime
+
+on:
+  schedule:
+    # Weekly on Mondays at 06:15 UTC
+    - cron: '15 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gnome-runtime-update
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check Flathub for newer GNOME runtime
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Install Flatpak
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak
+      - name: Compare pinned GNOME runtime against Flathub
+        id: check
+        shell: bash
+        run: |
+          set -euo pipefail
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+
+          current=$(sed -nE "s/^runtime-version:[[:space:]]*'([0-9]+)'[[:space:]]*$/\1/p" desktop/flatpak/dev.collie.Pack.yml)
+          if [ -z "$current" ]; then
+            echo "Could not parse runtime-version from desktop/flatpak/dev.collie.Pack.yml" >&2
+            exit 1
+          fi
+
+          latest=$(flatpak remote-ls --user --runtime --columns=application,branch flathub \
+            | awk '$1 == "org.gnome.Platform" && $2 ~ /^[0-9]+$/ { print $2 }' \
+            | sort -n | tail -n1)
+          if [ -z "$latest" ]; then
+            echo "Could not determine latest org.gnome.Platform branch from Flathub" >&2
+            exit 1
+          fi
+
+          echo "Current: GNOME $current, latest on Flathub: GNOME $latest"
+          if [ "$latest" -le "$current" ]; then
+            echo "update_needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          rust_branch=$(flatpak remote-info --user --show-metadata flathub "org.gnome.Sdk//$latest" \
+            | awk '
+              /^\[Extension org\.freedesktop\.Platform\.GL\]$/ { in_gl=1; next }
+              /^\[/ { in_gl=0 }
+              in_gl && /^versions[[:space:]]*=/ {
+                sub(/^versions[[:space:]]*=[[:space:]]*/, "")
+                n = split($0, parts, ";")
+                for (i = 1; i <= n; i++) {
+                  if (parts[i] ~ /^[0-9]{2}\.[0-9]{2}$/) {
+                    print parts[i]
+                    exit
+                  }
+                }
+              }
+            ')
+          if [ -z "$rust_branch" ]; then
+            echo "Could not determine Freedesktop SDK branch for org.gnome.Sdk//$latest" >&2
+            exit 1
+          fi
+
+          if ! flatpak remote-info --user flathub "org.freedesktop.Sdk.Extension.rust-stable//$rust_branch" >/dev/null 2>&1; then
+            echo "org.freedesktop.Sdk.Extension.rust-stable//$rust_branch not yet available on Flathub" >&2
+            exit 1
+          fi
+
+          echo "update_needed=true" >> "$GITHUB_OUTPUT"
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "rust_branch=$rust_branch" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare update branch and link it from a tracking issue
+        if: steps.check.outputs.update_needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CURRENT: ${{ steps.check.outputs.current }}
+          LATEST: ${{ steps.check.outputs.latest }}
+          RUST_BRANCH: ${{ steps.check.outputs.rust_branch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch="update-gnome-platform-$LATEST"
+
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+
+          current = os.environ["CURRENT"]
+          latest = os.environ["LATEST"]
+          rust_branch = os.environ["RUST_BRANCH"]
+
+          replacements = [
+              (
+                  Path("docs/SPEC.md"),
+                  f"Flatpak uses GNOME {current} runtime",
+                  f"Flatpak uses GNOME {latest} runtime",
+              ),
+              (
+                  Path("desktop/flatpak/dev.collie.Pack.yml"),
+                  f"runtime-version: '{current}'",
+                  f"runtime-version: '{latest}'",
+              ),
+              (
+                  Path("desktop/publish/stage.py"),
+                  f'org.gnome.Platform/x86_64/{current}',
+                  f'org.gnome.Platform/x86_64/{latest}',
+              ),
+              (
+                  Path("desktop/publish/stage.py"),
+                  f'GNOME {current} x86_64 runtime',
+                  f'GNOME {latest} x86_64 runtime',
+              ),
+              (
+                  Path("desktop/publish/site/index.html"),
+                  f'GNOME {current} runtime',
+                  f'GNOME {latest} runtime',
+              ),
+              (
+                  Path("desktop/publish/site/index.html"),
+                  f'org.gnome.Platform/x86_64/{current}',
+                  f'org.gnome.Platform/x86_64/{latest}',
+              ),
+              (
+                  Path("desktop/README.md"),
+                  f'GNOME {current} runtime',
+                  f'GNOME {latest} runtime',
+              ),
+              (
+                  Path("desktop/test/build.sh"),
+                  f'GNOME {current} Platform and Sdk',
+                  f'GNOME {latest} Platform and Sdk',
+              ),
+              (
+                  Path("desktop/test/build.sh"),
+                  f'org.gnome.Sdk.*{current}',
+                  f'org.gnome.Sdk.*{latest}',
+              ),
+              (
+                  Path("desktop/test/build.sh"),
+                  f'org.gnome.Platform//{current} org.gnome.Sdk//{current}',
+                  f'org.gnome.Platform//{latest} org.gnome.Sdk//{latest}',
+              ),
+          ]
+
+          for path, old, new in replacements:
+              text = path.read_text(encoding="utf-8")
+              if old not in text:
+                  raise SystemExit(f"Expected snippet not found in {path}: {old!r}")
+              path.write_text(text.replace(old, new), encoding="utf-8")
+
+          build_sh = Path("desktop/test/build.sh")
+          text = build_sh.read_text(encoding="utf-8")
+          updated, count = re.subn(
+              r'org\.freedesktop\.Sdk\.Extension\.rust-stable//[0-9]{2}\.[0-9]{2}',
+              f'org.freedesktop.Sdk.Extension.rust-stable//{rust_branch}',
+              text,
+          )
+          if count != 1:
+              raise SystemExit(f"Expected 1 rust-stable extension pin in {build_sh}, found {count}")
+          build_sh.write_text(updated, encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Never overwrite a branch that a maintainer may already be reviewing.
+          existing=$(git ls-remote --heads origin "refs/heads/$branch")
+          if [ -z "$existing" ]; then
+            git checkout -b "$branch"
+            git add desktop/flatpak/dev.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh docs/SPEC.md
+            git commit -m "Update Flatpak runtime to GNOME $LATEST"
+            git push origin "$branch"
+            proposal=$(git rev-parse HEAD)
+          else
+            proposal=${existing%%[[:space:]]*}
+          fi
+
+          # Actions cannot open PRs here. A maintainer opens the comparison to run normal CI.
+          title="Update Flatpak runtime to GNOME $LATEST"
+          found=$(gh issue list --state all --search "in:title $title" --json title --jq ".[] | select(.title == \"$title\") | .title")
+          if [ -z "$found" ]; then
+            gh issue create --title "$title" --body "Flathub has GNOME $LATEST. Review the runtime and Rust extension in the proposed commit. Check for subsequent branch changes before opening a pull request and verify the Flatpak installation before merging.
+
+          Proposed commit: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$proposal
+
+          $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch?expand=1"
+          fi

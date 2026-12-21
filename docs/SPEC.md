@@ -20,7 +20,7 @@ and [implementation notes and earlier checks](IMPLEMENTATION_NOTES.md).
 | Distributor | Maintains the phone connection and delivers pushes to apps | Use ntfy for daily use while Collie Fetch awaits phone acceptance and release |
 | Collie Barkup | Stores encrypted V2 archives | Local service with opt-in private HTTPS |
 | Collie IM | Decrypts, validates, wakes and fetches from Signal | Receiver, enrollment, endpoint updates and ordered v3 intent handling implemented; acceptance remains below |
-| Pack desktop | Tauri desktop host with native sidecars on Linux, macOS and Windows | GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40; QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
+| Pack desktop | Tauri desktop host with native sidecars on Linux, macOS and Windows | Flatpak uses GNOME 51 runtime (GNOME 49 Flatpak install and Barkup supervisor smoke passed for PR #40); QR-first phone pairing and optional public routes to a token-guarded provider; live tunnel and phone acceptance remain |
 
 Signal → CollieSocket → push server → phone distributor → Collie IM.
 CollieSocket connects outbound and exposes readiness on loopback. Only

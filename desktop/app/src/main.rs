@@ -418,12 +418,21 @@ fn set_local_provider(app: tauri::State<App>, enabled: bool) -> Result<Status, S
 }
 
 #[tauri::command]
-async fn set_barkup(app: tauri::State<'_, App>, enabled: bool) -> Result<Status, String> {
+async fn set_barkup(
+    app: tauri::State<'_, App>,
+    enabled: bool,
+    phone: Option<bool>,
+    tunnel: Option<bool>,
+) -> Result<Status, String> {
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let reply = client::request(
             &dirs,
-            &Request::SetBarkup { enabled },
+            &Request::SetBarkup {
+                enabled,
+                phone: phone.unwrap_or(false),
+                tunnel: tunnel.unwrap_or(false),
+            },
             Duration::from_secs(20),
         )?;
         reply.status.ok_or_else(|| {
@@ -431,6 +440,23 @@ async fn set_barkup(app: tauri::State<'_, App>, enabled: bool) -> Result<Status,
                 "Background services did not answer. Try again or check local logs.".into()
             })
         })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn barkup_phone_pair(app: tauri::State<'_, App>) -> Result<serde_json::Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let reply = client::request(&dirs, &Request::BarkupPhonePair, Duration::from_secs(20))?;
+        let detail = reply.detail.ok_or_else(|| {
+            reply
+                .error
+                .unwrap_or_else(|| "No phone code available.".into())
+        })?;
+        let (size, path) = pack_core::pairing::offer_path(&detail.to_string())?;
+        Ok(serde_json::json!({"size": size, "path": path, "expires_at": detail["expires_at"]}))
     })
     .await
     .map_err(|error| error.to_string())?
@@ -734,6 +760,7 @@ fn window() {
             set_local_provider,
             set_barkup,
             barkup_pair_create,
+            barkup_phone_pair,
             check_route,
             logs_info,
             tuns_ssh_key,

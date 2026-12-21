@@ -81,8 +81,13 @@ pub enum Request {
     },
     SetBarkup {
         enabled: bool,
+        #[serde(default)]
+        phone: bool,
+        #[serde(default)]
+        tunnel: bool,
     },
     BarkupPairCreate,
+    BarkupPhonePair,
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
     /// Return the Pack host's fixed log locations only when explicitly requested.
@@ -137,6 +142,10 @@ pub struct Status {
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct BarkupStatus {
+    #[serde(default)]
+    pub phone: bool,
+    #[serde(default)]
+    pub tunnel: bool,
     pub enabled: bool,
     pub available: bool,
     pub data_dir: std::path::PathBuf,
@@ -147,6 +156,12 @@ pub struct BarkupStatus {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BarkupOffer {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub routes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tunnel: Option<String>,
     pub collie_barkup_pairing: u8,
     pub url: String,
     pub token: String,

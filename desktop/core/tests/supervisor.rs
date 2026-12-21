@@ -201,7 +201,10 @@ fn supervises_restarts_imports_and_stops() {
         !r.ok && r.error.unwrap().contains("token"),
         "the first Cloudflare route needs its token"
     );
-    let r = set(Some("cf-secret"));
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let credential = STANDARD
+        .encode(br#"{"a":"test","t":"12345678-1234-1234-1234-123456789abc","s":"dGVzdA=="}"#);
+    let r = set(Some(&credential));
     assert!(r.ok, "{:?}", r.error);
     let st = r.status.unwrap();
     assert!(!st.devices_verified);
@@ -250,7 +253,7 @@ fn supervises_restarts_imports_and_stops() {
     );
     wait_for("tunnel", || {
         fs::read_to_string(&seen)
-            .is_ok_and(|s| s.trim() == "tunnel --no-autoupdate run token=cf-secret")
+            .is_ok_and(|s| s.trim() == format!("tunnel --no-autoupdate run token={credential}"))
     });
     let tunnel_pid = client::status(&dirs)
         .unwrap()
@@ -325,7 +328,7 @@ fn supervises_restarts_imports_and_stops() {
 
     // Saving a route while clearing the previous one must leave matching live and saved settings.
     for _ in 0..4 {
-        assert!(set(Some("cf-secret")).ok);
+        assert!(set(Some(&credential)).ok);
         let start = Barrier::new(2);
         thread::scope(|scope| {
             let clear = scope.spawn(|| {
@@ -358,7 +361,7 @@ fn supervises_restarts_imports_and_stops() {
     }
 
     // Remove the connector credential to simulate a failed startup; the committed route stays visible and editable.
-    assert!(set(Some("cf-secret")).ok);
+    assert!(set(Some(&credential)).ok);
     let first_instance = client::status(&dirs)
         .unwrap()
         .remote
@@ -397,7 +400,7 @@ fn supervises_restarts_imports_and_stops() {
     assert_ne!(inactive.supervisor_instance, first_instance);
     let inactive_revision = inactive.route_revision;
     let restarted_instance = inactive.supervisor_instance;
-    fs::write(dirs.remote().cloudflare_token(), b"cf-secret").unwrap();
+    fs::write(dirs.remote().cloudflare_token(), &credential).unwrap();
     let retry = set(None);
     assert!(retry.ok, "{:?}", retry.error);
     let retried = retry.status.unwrap().remote.unwrap();

@@ -256,7 +256,7 @@ let setupProviderChoice = null;
 let setupPairingAccepted = false;
 function mountSetupWorkspaces(step) {
   $('remote').append($('remote-workspace'));
-  $('enroll').append($('pairing-workspace'));
+  $('pair-page').append($('pairing-workspace'));
   if (step === 'pushes') $('setup-remote-slot').append($('remote-workspace'));
   if (step === 'pair') $('setup-pairing-slot').append($('pairing-workspace'));
 }
@@ -283,7 +283,7 @@ function renderSetup() {
   else if (hostingState === 'unreachable') recovery = 'Pack could not verify its current status. Check that the headless web server is running, then retry.';
   else if (hostingState !== 'running') recovery = 'Start background services in Overview before continuing phone setup.';
   else if (hostingStatusUncertain) recovery = 'The latest status could not be verified. Refresh Pack status before continuing.';
-  else if (!hosting?.devices_verified) recovery = 'Pack could not verify authorized devices. Open Devices to check the relay before deciding whether a phone needs setup.';
+  else if (!hosting?.devices_verified) recovery = 'Pack could not verify authorized devices. Open Accounts & devices to check the relay before deciding whether a phone needs setup.';
   else if (setupStep === 'pushes' && managed && !managedReady) recovery = 'The saved Pack push server is not ready. Recover it in Push Server & Public Access before continuing.';
   else if (setupStep === 'ntfy' && managedSelected && managed && managed.active === false) recovery = 'The saved Pack push server is unavailable. Recover it in Push Server & Public Access before configuring ntfy.';
   else if (setupStep === 'ntfy' && managedSelected && !managedReady) recovery = 'Choose a ready Pack push server or choose an allowed external HTTPS server in step 1.';
@@ -291,7 +291,7 @@ function renderSetup() {
   else if (setupStep === 'pair' && managedSelected && !managedReady) recovery = 'Choose and configure a ready Pack push server before pairing.';
   else if (setupStep === 'pair' && !managedSelected && !canUseExternal) recovery = 'Choose and configure an allowed push server in step 1 before pairing.';
   else if (setupStep === 'pair' && canUseExternal && !validExternalUrl) recovery = 'Fix or clear the optional external HTTPS server URL in step 2 before pairing.';
-  else if (setupStep === 'pair' && paired && !setupPairingAccepted) recovery = 'Pack already sees an authorized device. Use Devices to add or manage linked devices.';
+  else if (setupStep === 'pair' && paired && !setupPairingAccepted) recovery = 'Pack already sees an authorized device. Open Accounts & devices to add another account or a linked device.';
   else if (setupStep === 'test' && !paired) recovery = 'Pair Collie IM and wait for Pack to verify the authorized device before testing delivery.';
   say($('setup-recovery-text'), recovery);
   $('setup-recovery').hidden = !recovery;
@@ -338,7 +338,18 @@ function showView(focus) {
   const previousStep = setupStep;
   const requested = location.hash.slice(1);
   const match = /^setup\/(pushes|ntfy|pair|test)$/.exec(requested);
-  view = match ? 'setup' : views.includes(requested) ? requested : 'hosting';
+  const addAccount = requested === 'enroll/add';
+  selectedAccount = accountRoutes.get(requested) || null;
+  const pairingPage = addAccount || !!selectedAccount;
+  if (pairingPage && !pairingSession && !pairingBusy) {
+    feedback('pair-msg', '');
+    feedback('pair-result', '');
+    pairingAccount = selectedAccount;
+  }
+  $('account-home').hidden = pairingPage;
+  $('pair-page').hidden = !pairingPage;
+  $('enroll-title').textContent = selectedAccount ? 'Add linked device' : addAccount ? 'Add account' : 'Accounts & devices';
+  view = pairingPage ? 'enroll' : match ? 'setup' : views.includes(requested) ? requested : 'hosting';
   if (match) setupStep = match[1];
   mountSetupWorkspaces(view === 'setup' ? setupStep : null);
   $('phone-password-show').hidden = view === 'setup' && setupStep !== 'ntfy';
@@ -352,6 +363,7 @@ function showView(focus) {
   else if (view !== 'remote' && !(view === 'setup' && setupStep === 'ntfy')) hidePassword();
   if (view !== 'hosting') clearBarkupOffer();
   if (view === 'setup') renderSetup();
+  updatePairingControls();
   if (focus) {
     if (view === 'setup' && !$('setup-recovery').hidden) $('setup-recovery').focus();
     else $(view === 'setup' ? `setup-${setupStep}-title` : view + '-title').focus();
@@ -391,9 +403,29 @@ function modeBadgeClass(label) {
   return 'badge neutral';
 }
 
+// Keep Signal account identifiers out of browser history.
+const accountRoutes = new Map();
+let selectedAccount = null;
+let pairingAccount = null;
+function eligibleAccounts(status) {
+  const bridges = new Map();
+  if (status?.devices_verified) for (const d of status.devices || []) {
+    if (d.active !== true || !d.account_id || !(d.device_id >= 2 && d.device_id <= 2147483647)
+      || !/^encrypted_v[1-4]$/.test(d.mode)) continue;
+    if (!bridges.has(d.account_id)) bridges.set(d.account_id, d.device_id);
+    else if (bridges.get(d.account_id) !== d.device_id) bridges.set(d.account_id, null);
+  }
+  return bridges;
+}
+
+function deviceLabel(device) {
+  const name = device.label?.trim();
+  return name && name !== hosting?.pairing_host_label && !/^default$/i.test(name) ? name : '';
+}
+
 function deviceBaseTitle(device) {
-  const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
-  return device.label || device.instance || (role ? `${role} device` : 'Paired device');
+  return deviceLabel(device) || (device.is_primary === true ? 'Primary phone'
+    : device.is_primary === false ? 'Linked device' : 'Notification receiver');
 }
 
 function deviceStateText(device) {
@@ -417,9 +449,9 @@ function accountLabels(devices) {
   const accounts = [...new Set(devices.map(device => device.account_id).filter(Boolean))];
   const base = new Map(accounts.map(id => {
     const rows = devices.filter(device => device.account_id === id);
-    const labels = [...new Set(rows.map(device => device.label?.trim()).filter(Boolean))];
-    const instance = rows.map(device => device.instance?.trim()).find(Boolean);
-    return [id, labels[0] || instance || 'Signal account'];
+    const primary = rows.find(d => d.is_primary === true) || rows.find(d => d.is_primary == null);
+    const label = primary && deviceLabel(primary);
+    return [id, label && label !== 'Primary phone' ? label : 'Signal account'];
   }));
   const counts = new Map();
   for (const label of base.values()) counts.set(label, (counts.get(label) || 0) + 1);
@@ -478,7 +510,7 @@ function showDevices(st) {
     : (legacy ? 'badge warn' : incomplete ? 'badge neutral' : 'badge');
   feedback('relay-mode', relayModeLabel, relayBadgeClass);
   $('legacy-push-note').hidden = !legacy;
-  const key = JSON.stringify(devices);
+  const key = JSON.stringify([devices, st?.devices_verified, st?.pairing_host_label]);
   if (key === lastDevices) return;
   lastDevices = key;
   const endpoints = $('relay-endpoints');
@@ -492,8 +524,43 @@ function showDevices(st) {
     endpoints.append(item);
   }
   list.replaceChildren();
-  const multipleAccounts = new Set(devices.map(d => d.account_id).filter(Boolean)).size > 1;
   const accountNames = accountLabels(devices);
+  const groups = new Map();
+  const bridges = eligibleAccounts(st);
+  for (const device of devices) {
+    const id = device.account_id;
+    if (groups.has(id)) continue;
+    const card = document.createElement('article');
+    card.className = 'service account-card';
+    const header = document.createElement('div');
+    header.className = 'account-header row';
+    const name = document.createElement('h3');
+    name.textContent = accountNames.get(id) || 'Other receivers';
+    header.append(name);
+    if (bridges.get(id)) {
+      let route = [...accountRoutes].find(([, account]) => account === id)?.[0];
+      if (!route) {
+        route = 'enroll/linked/' + newRequestId();
+        accountRoutes.set(route, id);
+      }
+      const add = document.createElement('a');
+      add.href = '#' + route;
+      add.className = 'add-linked';
+      add.textContent = 'Add linked device';
+      add.setAttribute('aria-label', 'Add linked device to ' + name.textContent);
+      header.append(add);
+    }
+    const bridge = document.createElement('p');
+    bridge.className = 'note';
+    bridge.textContent = bridges.get(id)
+      ? 'This computer · Signal bridge #' + bridges.get(id)
+      : 'No verified active bridge on this computer';
+    const receivers = document.createElement('ul');
+    receivers.className = 'device-list';
+    groups.set(id, receivers);
+    card.append(header, bridge, receivers);
+    list.append(card);
+  }
   const titleCounts = new Map();
   for (const device of devices) {
     const name = deviceBaseTitle(device);
@@ -504,9 +571,10 @@ function showDevices(st) {
     const heading = document.createElement('div');
     heading.className = 'row';
     const title = document.createElement('strong');
-    const role = device.is_primary === true ? 'Primary' : device.is_primary === false ? 'Linked' : '';
+    const role = device.is_primary === true ? 'Primary phone' : device.is_primary === false ? 'Linked receiver' : '';
     const baseTitle = deviceBaseTitle(device);
-    title.textContent = baseTitle;
+    title.textContent = titleCounts.get(baseTitle) > 1 && device.receiver_id
+      ? `${baseTitle} · …${device.receiver_id.slice(-8)}` : baseTitle;
     const badge = document.createElement('span');
     const mode = modeText(device);
     badge.className = modeBadgeClass(mode);
@@ -515,7 +583,7 @@ function showDevices(st) {
     const endpoint = document.createElement('p');
     const activity = deviceStateText(device);
     const originText = device.endpoint_origin || (device.active === true ? 'Push server unverified' : '');
-    endpoint.textContent = [role, activity, originText].filter(Boolean).join(' · ');
+    endpoint.textContent = [role === baseTitle ? '' : role, activity, originText].filter(Boolean).join(' · ');
     item.append(heading, endpoint);
     if (device.state === 'provider_rejected') {
       const hint = document.createElement('p');
@@ -527,12 +595,6 @@ function showDevices(st) {
       hint.className = 'note';
       hint.textContent = 'This device has not updated recently. Check ntfy and Collie IM on the device.';
       item.append(hint);
-    }
-    if (device.account_id && multipleAccounts) {
-      const account = document.createElement('p');
-      account.className = 'note';
-      account.textContent = accountNames.get(device.account_id) || 'Signal account';
-      item.append(account);
     }
     if (device.mode === 'encrypted_v4' && device.active === true && device.account_id && device.receiver_id) {
       const accessibleName = titleCounts.get(baseTitle) > 1
@@ -558,7 +620,7 @@ function showDevices(st) {
       });
       item.append(revoke);
     }
-    list.append(item);
+    groups.get(device.account_id).append(item);
   }
 }
 
@@ -586,6 +648,7 @@ function syncHostControls() {
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
   for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
+  if (desktopTransport) showBarkup(hosting);
   updatePairingControls();
 }
 
@@ -694,7 +757,6 @@ function showHosting(st) {
       : 'Background services are stopped for this session. Select Start background services to start hosting again.');
   say($('background-state'), bgText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'note background-state bad' : 'note background-state');
 
-  if (desktopTransport) showBarkup(st);
   showDevices(st);
   showRemote(remote, !!st);
   updatePairingControls();
@@ -706,11 +768,14 @@ function showHosting(st) {
 let barkupPairing = false;
 let barkupExpiry = 0;
 let barkupPid;
+let barkupRoute;
 let barkupRequest = 0;
 
 function clearBarkupOffer() {
   barkupRequest++;
   barkupExpiry = 0;
+  $('barkup-phone-box').hidden = true;
+  $('barkup-qr').replaceChildren();
   $('barkup-payload').value = '';
   $('barkup-offer').hidden = true;
 }
@@ -723,14 +788,32 @@ function showBarkup(st) {
     : !barkup ? ['Restart background services to manage Barkup.', '']
     : !barkup.available ? ['Unavailable — the Collie Barkup binary was not found in this install.', 'bad']
     : !barkup.enabled ? ['Off', '']
-    : ready ? ['Ready on this computer', 'ok']
+    : ready ? [barkup.phone ? 'Phone access configured' : 'Ready on this computer', 'ok']
     : !barkup.service ? ['Could not start — check local logs.', 'bad']
     : sidecarText(barkup.service);
   say($('barkup-status'), label, style);
+  $('barkup-details').hidden = !barkup;
   $('barkup-location').hidden = !barkup;
   $('barkup-path').textContent = barkup?.data_dir || '';
-  $('barkup-toggle').textContent = barkup?.enabled ? 'Turn off Barkup' : 'Turn on Barkup';
+  $('barkup-toggle').textContent = barkup?.enabled ? 'Stop backup server' : 'Start for local apps only';
+  $('barkup-help').hidden = !!barkup?.enabled;
+  $('barkup-phone').hidden = !!barkup?.enabled && !barkup.phone;
+  $('barkup-phone').textContent = !barkup?.enabled ? 'Enable phone backups'
+    : !$('barkup-phone-box').hidden ? 'Hide QR code' : 'Pair a phone';
   $('barkup-toggle').disabled = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || barkupPairing || pairingRetirementBusy || !(barkup?.enabled || barkup?.available);
+  $('barkup-phone').disabled = $('barkup-toggle').disabled || (barkup?.enabled && (!ready || !$('barkup-offer').hidden));
+  const tunnel = $('barkup-tunnel');
+  const origin = st?.remote?.public_url;
+  $('barkup-access').hidden = !barkup?.enabled || !barkup.phone;
+  tunnel.checked = barkup?.tunnel === true;
+  tunnel.disabled = $('barkup-toggle').disabled || (!origin && !tunnel.checked);
+  $('barkup-route').hidden = !!origin;
+  $('barkup-tunnel-help').textContent = origin
+    ? `Use your notification tunnel at ${origin} for encrypted backups. Scan a fresh QR after enabling access or changing the hostname.`
+    : 'Set up a public notification route first. Private network backups do not need a tunnel.';
+  const route = tunnel.checked ? origin : null;
+  if (route !== barkupRoute) clearBarkupOffer();
+  barkupRoute = route;
   $('barkup-pair').hidden = !barkup?.enabled;
   if (!ready || (barkupPid !== undefined && barkupPid !== barkup?.service?.pid)) clearBarkupOffer();
   barkupPid = barkup?.service?.pid;
@@ -743,62 +826,95 @@ function updateBarkupClock() {
   if (remaining <= 0) {
     clearBarkupOffer();
     showBarkup(hosting);
-    feedback('barkup-message', 'This local pairing offer expired. Create a new offer when you’re ready to connect a backup client.');
+    feedback('barkup-message', 'Code expired. Create a new code to try again.');
     return;
   }
-  $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+  $('barkup-phone-expiry').textContent = $('barkup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
 }
 
+$('barkup-details').addEventListener('toggle', () => {
+  if (!$('barkup-details').open && (barkupPairing === 'local' || !$('barkup-offer').hidden)) {
+    feedback('barkup-message', '');
+    clearBarkupOffer();
+    showBarkup(hosting);
+  }
+});
 $('barkup-toggle').addEventListener('click', () => {
   if (hostingStatusUncertain) return;
   const turningOn = !hosting?.barkup?.enabled;
   clearBarkupOffer();
   hostAction('barkup', $('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: turningOn }, {
     success: turningOn
-      ? 'Collie Barkup turned on. Wait until it is ready before creating a local pairing offer.'
-      : 'Collie Barkup turned off. Existing backups in your backup folder were kept.',
+      ? 'Open local setup to connect a backup app.'
+      : 'Server stopped. Your backups are still on this computer.',
     failurePrefix: turningOn ? 'Could not turn on Collie Barkup' : 'Could not turn off Collie Barkup'
   });
 });
-$('barkup-pair').addEventListener('click', async () => {
+$('barkup-tunnel').addEventListener('change', ({ currentTarget }) => {
+  const tunnel = currentTarget.checked;
+  clearBarkupOffer();
+  hostAction('barkup', currentTarget, 'barkup-message', 'set_barkup', { enabled: true, phone: true, tunnel }, {
+    success: tunnel ? 'Away access enabled. Pair your phone again with a fresh QR code.' : 'Phone backups now use your private network only.',
+    failurePrefix: 'Could not change backup access'
+  });
+});
+$('barkup-phone').addEventListener('click', async () => {
+  if (!hosting?.barkup?.enabled) {
+    await hostAction('barkup', $('barkup-phone'), 'barkup-message', 'set_barkup', { enabled: true, phone: true, tunnel: false }, {
+      success: 'When ready, select Pair a phone to show a one-time QR code.'
+    });
+  } else if (!$('barkup-phone-box').hidden) {
+    clearBarkupOffer();
+    showBarkup(hosting);
+  } else {
+    await createBarkupCode(true);
+  }
+});
+$('barkup-pair').addEventListener('click', () => createBarkupCode(false));
+async function createBarkupCode(phone) {
   if (hostingStatusUncertain || pairingRetirementBusy || pendingActions.size > 0 || kupBusy) return;
-  barkupPairing = true;
+  barkupPairing = phone ? 'phone' : 'local';
   showBarkup(hosting);
   const request = ++barkupRequest;
-  feedback('barkup-message', 'Creating local pairing offer…');
+  feedback('barkup-message', 'Creating a one-time code…');
   try {
-    const offer = await invoke('barkup_pair_create');
+    const offer = await invoke(phone ? 'barkup_phone_pair' : 'barkup_pair_create');
     if (request !== barkupRequest || view !== 'hosting' || !hosting?.barkup?.service?.responding) return;
     const expiry = Date.parse(offer.expires_at);
     if (!Number.isFinite(expiry) || expiry <= Date.now()) throw new Error('Invalid expiry');
     barkupExpiry = expiry;
-    $('barkup-payload').value = JSON.stringify(offer);
-    $('barkup-offer').hidden = false;
+    if (phone) {
+      drawPairingQr(offer.size, offer.path, $('barkup-qr'));
+      $('barkup-phone-box').hidden = false;
+    } else {
+      $('barkup-payload').value = JSON.stringify(offer);
+      $('barkup-offer').hidden = false;
+    }
     feedback('barkup-message', '');
     updateBarkupClock();
   } catch (error) {
     if (request === barkupRequest) {
       const detail = errorDetail(error);
       feedback('barkup-message', detail && detail !== 'Invalid expiry'
-        ? `Could not create a local pairing offer: ${detail}`
-        : 'Could not create a local pairing offer. Check that Barkup is ready and try again.', 'bad');
+        ? `Could not create a pairing code: ${detail}`
+        : 'Could not create a pairing code. Check that Barkup is ready and try again.', 'bad');
     }
   } finally {
     barkupPairing = false;
     showBarkup(hosting);
   }
-});
+}
 $('barkup-copy').addEventListener('click', async () => {
   updateBarkupClock();
   if (!barkupExpiry) return;
   const payload = $('barkup-payload');
   try {
     await navigator.clipboard.writeText(payload.value);
-    feedback('barkup-message', 'Local pairing offer copied. Paste it into your backup client on this computer.', 'ok');
+    feedback('barkup-message', 'Code copied.', 'ok');
   } catch {
     payload.focus();
     payload.select();
-    feedback('barkup-message', 'Clipboard access is unavailable. Press Ctrl+C to copy the selected pairing offer.');
+    feedback('barkup-message', 'Clipboard access is unavailable. Press Ctrl+C to copy the selected code.');
   }
 });
 
@@ -1412,13 +1528,11 @@ function newRequestId() {
 let pairingRequestBytes = null;
 let pairingPoll = false;
 let pairingBusy = false;
-let pairingAccounts = [];
-let pairingAccountOptionsKey = '';
+
 // What this page has already shown from the Signal listener of the current QR.
 let pairingSignal = null;
 let pairingFinishWaits = 0;
-function drawPairingQr(size, path) {
-  const svg = $('pair-qr');
+function drawPairingQr(size, path, svg = $('pair-qr')) {
   const quiet = 4;
   svg.setAttribute('viewBox', `${-quiet} ${-quiet} ${size + quiet * 2} ${size + quiet * 2}`);
   const shape = document.createElementNS('http://www.w3.org/2000/svg', 'path');
@@ -1442,27 +1556,26 @@ function updatePairingControls() {
   say($('pair-readiness'), text, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'bad' : '');
   $('pair-provider-setup').hidden = !managedPushReady;
   $('pair-push-origin').textContent = managedPushReady ? remote.public_url : '';
-  $('pair-new').textContent = pairingSession?.intent === 'pair_bridge' ? 'New QR' : 'Pair phone';
-  const serviceWritePending = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
-  $('pair-new').disabled = pairingBusy || serviceWritePending || !hosting || (!canUseExternal && !managedPushReady);
-  const eligibleDevices = (hosting?.devices_verified === true ? hosting.devices || [] : []).filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
-    && d.account_id && /^encrypted_v[1-4]$/.test(d.mode));
-  const accounts = [...new Set(eligibleDevices.map(d => d.account_id))];
-  const labels = accountLabels(eligibleDevices);
-  const accountSelect = $('pair-account');
-  const optionKey = JSON.stringify(accounts.map(id => [id, labels.get(id)]));
-  if (optionKey !== pairingAccountOptionsKey) {
-    const previous = accountSelect.value;
-    accountSelect.replaceChildren(new Option('Select an account', ''), ...accounts.map(id => new Option(labels.get(id), id)));
-    accountSelect.value = accounts.length === 1 ? accounts[0] : accounts.includes(previous) ? previous : '';
-    pairingAccounts = accounts;
-    pairingAccountOptionsKey = optionKey;
+  const linked = !!selectedAccount;
+  const eligible = !linked || !!eligibleAccounts(hosting).get(selectedAccount);
+  const label = accountLabels(hosting?.devices || []).get(selectedAccount);
+  $('pair-intro').textContent = linked
+    ? eligible ? `Use a phone or tablet already linked to ${label}. Scan with that device to receive notifications through the existing bridge.`
+      : 'This account has no verified active bridge. Return to Accounts & devices and check the account.'
+    : 'Scan with your primary phone. This gives the CollieSocket relay on this computer linked-device access to your Signal account. Only pair a computer you trust.';
+  const sameTarget = pairingAccount === selectedAccount;
+  if (!sameTarget && pairingSession) {
+    $('pair-other').textContent = $('pair-msg').classList.contains('bad')
+      ? $('pair-msg').textContent
+      : 'A QR for a different pairing is still open. Creating a code here will cancel that QR.';
   }
-  $('pair-account-field').hidden = accounts.length < 2;
-  $('pair-linked-row').hidden = accounts.length === 0;
-  $('pair-linked').textContent = pairingSession?.intent === 'add_receiver' ? 'New linked-device QR' : 'Add linked device';
-  $('pair-linked').disabled = $('pair-new').disabled || !accountSelect.value;
-  accountSelect.disabled = pairingBusy || serviceWritePending;
+  $('pair-feedback').hidden = !sameTarget;
+  $('pair-other').hidden = sameTarget || !pairingSession;
+  const renew = sameTarget && pairingSession;
+  $('pair-new').textContent = linked ? (renew ? 'New linked-device QR' : 'Show linked-device QR')
+    : (renew ? 'New account QR' : 'Show account QR');
+  const serviceWritePending = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
+  $('pair-new').disabled = pairingBusy || serviceWritePending || !eligible || !hosting || (!canUseExternal && !managedPushReady);
   $('pair-submit').disabled = pairingBusy || serviceWritePending || !pairingSession || !pairingRequestBytes?.length;
   $('pair-request').disabled = pairingBusy || serviceWritePending || !pairingSession;
   $('pair-cancel').hidden = !pairingSession;
@@ -1482,19 +1595,16 @@ function retirePairing() {
 }
 function pairingErrorText(error, fallback) {
   const code = typeof error === 'string' ? error : error?.message;
+  if (pairingAccount && ['invalid_enrollment', 'account_mismatch', 'wrong_account'].includes(code)) return linkedAccountAdvice;
   switch (code) {
     case 'The selected Signal account is no longer eligible. Choose an active encrypted account and try again.':
-      return code;
-    case 'No active encrypted Signal account is available for a linked device.':
-      return code;
-    case 'Pack could not verify active encrypted Signal accounts. Refresh Devices before adding a linked device.':
       return code;
     case 'session_expired':
       return 'This QR expired. Create a new QR and scan it in Collie IM.';
     case 'invalid_session':
       return 'This QR is no longer active—it may have been cancelled or replaced. Create a new QR and scan it in Collie IM.';
     case 'session_consumed':
-      return 'This QR was already used. Check Authorized devices below before pairing again.';
+      return 'This QR was already used. Check Accounts & devices before pairing again.';
     case 'input_too_large':
       return 'That text is too large to be a pairing request. Copy only the text from Share pairing request in Collie IM.';
     case 'invalid_endpoint':
@@ -1535,7 +1645,9 @@ function signalUnavailableText(code) {
     ? 'The CollieSocket relay isn’t running, so the linked device can’t send its request through Signal. Use Share pairing request in Collie IM and paste the request below.'
     : 'Pack could not reach Signal, so Collie IM can’t send the request automatically. Use Share pairing request in Collie IM and paste the request below.';
 }
+const linkedAccountAdvice = 'Check that this device is linked to the selected Signal account. For a different account, choose Add account and scan with its primary phone.';
 function pairingRejectedText(code) {
+  if (pairingAccount && ['invalid_enrollment', 'account_mismatch', 'wrong_account'].includes(code)) return linkedAccountAdvice;
   const fix = code === 'invalid_endpoint'
     ? 'CollieSocket rejected the phone’s push server address. Check that your distributor uses an allowed HTTPS push server, then scan the QR again.'
     : code === 'input_too_large' ? 'The request was too large to be a pairing request. Scan the QR again in Collie IM.'
@@ -1562,10 +1674,10 @@ function applyPairingSignal(signal, state) {
     }
   }
 }
-async function newPairing(intent) {
-  if ($('pair-new').disabled || (intent === 'add_receiver' && $('pair-linked').disabled)) return;
-  const pairingIntent = intent;
-  const selectedAccountId = pairingIntent === 'add_receiver' && pairingAccounts.length > 1 ? $('pair-account').value : null;
+async function newPairing() {
+  if ($('pair-new').disabled) return;
+  const selectedAccountId = selectedAccount;
+  const intent = selectedAccountId ? 'add_receiver' : 'pair_bridge';
   setupPairingAccepted = false;
   pairingBusy = true;
   updatePairingControls();
@@ -1578,34 +1690,22 @@ async function newPairing(intent) {
       if (cancelled?.state === 'consumed') { showPaired(cancelled.enrollment); return; }
       retirePairing();
     }
+    pairingAccount = selectedAccountId;
     const status = await invoke('supervisor_status');
     if (!status) throw new Error('Background services stopped while preparing the pairing offer.');
     hosting = status;
     hostingState = 'running';
-    if (pairingIntent === 'add_receiver' && status.devices_verified !== true) {
-      showHosting(status);
-      throw new Error('Pack could not verify active encrypted Signal accounts. Refresh Devices before adding a linked device.');
-    }
-    const eligible = new Set((status.devices_verified === true ? status.devices || [] : [])
-      .filter(d => d.active === true && d.device_id >= 2 && d.device_id <= 2147483647
-        && d.account_id && /^encrypted_v[1-4]$/.test(d.mode))
-      .map(d => d.account_id));
-    if (pairingIntent === 'add_receiver' && (eligible.size > 1 && !selectedAccountId || selectedAccountId && !eligible.has(selectedAccountId))) {
-      showHosting(status);
+    showHosting(status);
+    if (selectedAccountId && !eligibleAccounts(status).get(selectedAccountId)) {
       throw new Error('The selected Signal account is no longer eligible. Choose an active encrypted account and try again.');
     }
-    if (pairingIntent === 'add_receiver' && eligible.size === 0) {
-      showHosting(status);
-      throw new Error('No active encrypted Signal account is available for a linked device.');
-    }
-    showHosting(status);
     const requestId = newRequestId();
     pairingCreating = requestId;
     const detail = await invoke('pairing_create', {
       hostLabel: hosting.pairing_host_label || 'This Collie Pack',
       ttlSeconds: 300,
-      intent: pairingIntent,
-      accountId: pairingIntent === 'add_receiver' && eligible.size > 1 ? selectedAccountId : null,
+      intent,
+      accountId: selectedAccountId,
       requestId
     });
     if (pairingCreating === requestId) pairingCreating = null;
@@ -1614,7 +1714,7 @@ async function newPairing(intent) {
     pairingSession = offer;
     pairingBoundRouteFingerprint = routeFingerprint(hosting);
     drawPairingQr(detail.size, detail.path);
-    $('pair-host').textContent = offer.host_label;
+    $('pair-host').textContent = selectedAccountId ? 'Linked device' : 'Primary phone';
     $('pair-provider').textContent = offer.provider_origin ? ` · ${offer.provider_origin}` : '';
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
@@ -1630,7 +1730,7 @@ async function newPairing(intent) {
         : 'Automatic local delivery is unavailable. Use Share pairing request in Collie IM and paste the request below.';
     updatePairingClock();
   } catch (error) {
-    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether it created a QR. Check Authorized devices before creating another offer; an unclaimed QR expires after five minutes.'), 'bad');
+    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether it created a QR. Check Accounts & devices before creating another offer; an unclaimed QR expires after five minutes.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }
 }
@@ -1653,9 +1753,12 @@ function showPaired(device, pasted = false, warning) {
     : pairingSession?.intent === 'add_receiver' ? 'Linked device paired.' : 'Phone paired.';
   const status = ['encrypted_v3', 'encrypted_v4'].includes(device?.mode)
     ? `${modeText(device)} · ${device.endpoint_origin || 'Push server unverified'}.`
-    : 'Device details could not be verified yet—check Authorized devices below.';
-  const saveWarning = warning ? 'Pack could not save the pairing status here. Check Authorized devices below.' : '';
-  setupPairingAccepted = view === 'setup' && setupStep === 'pair';
+    : 'Device details could not be verified yet—check Accounts & devices.';
+  const saveWarning = warning ? 'Pack could not save the pairing status here. Check Accounts & devices.' : '';
+  setupPairingAccepted = !pairingAccount && view === 'setup' && setupStep === 'pair';
+  if (pairingAccount !== selectedAccount || (view === 'enroll' && $('pair-page').hidden)) {
+    feedback('devices-result', [result, status, saveWarning].filter(Boolean).join(' '), 'ok');
+  }
   feedback('pair-result', [result, status, saveWarning].filter(Boolean).join(' '), 'ok');
   retirePairing();
   updatePairingControls();
@@ -1733,17 +1836,15 @@ async function reconcileStalePairing(session) {
       await invoke('pairing_cancel', { sessionId: session.session_id });
       feedback('pair-msg', 'The saved push server changed in another Pack client. The old QR was cancelled; create a new QR after checking the current route.');
     } else if (result.state === 'consumed') {
-      feedback('pair-msg', 'The push server changed while this QR was active. A pairing request may already have completed; check Authorized devices before pairing again.', 'bad');
+      feedback('pair-msg', 'The push server changed while this QR was active. A pairing request may already have completed; check Accounts & devices before pairing again.', 'bad');
     } else {
-      feedback('pair-msg', 'The saved push server changed in another Pack client. The old QR is no longer shown; check Authorized devices before creating another one.');
+      feedback('pair-msg', 'The saved push server changed in another Pack client. The old QR is no longer shown; check Accounts & devices before creating another one.');
     }
   } catch (error) {
-    feedback('pair-msg', `The saved push server changed in another Pack client. Pack hid the old QR but could not verify its state. Check Authorized devices before creating another QR. ${errorDetail(error)}`, 'bad');
+    feedback('pair-msg', `The saved push server changed in another Pack client. Pack hid the old QR but could not verify its state. Check Accounts & devices before creating another QR. ${errorDetail(error)}`, 'bad');
   }
 }
-$('pair-new').addEventListener('click', () => newPairing('pair_bridge'));
-$('pair-linked').addEventListener('click', () => newPairing('add_receiver'));
-$('pair-account').addEventListener('change', updatePairingControls);
+$('pair-new').addEventListener('click', newPairing);
 $('pair-cancel').addEventListener('click', async () => {
   if (pairingBusy || !pairingSession) return;
   pairingBusy = true;
@@ -1757,7 +1858,7 @@ $('pair-cancel').addEventListener('click', async () => {
       feedback('pair-msg', 'Pairing cancelled. This QR can no longer be used.');
     }
   } catch (error) {
-    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Authorized devices before pairing again.'), 'bad');
+    feedback('pair-msg', pairingErrorText(error, 'Pack could not confirm whether this QR was cancelled. It may remain usable until it expires. Check Accounts & devices before pairing again.'), 'bad');
   }
   finally { pairingBusy = false; updatePairingControls(); }
 });
@@ -1795,7 +1896,7 @@ $('pair-submit').addEventListener('click', async () => {
     if (typeof result.receipt_json !== 'string') throw new Error('CollieSocket returned no pairing receipt.');
     showPaired(result.enrollment, true, result.warning);
   } catch (error) {
-    feedback('pair-result', pairingErrorText(error, 'Pack could not confirm the pairing request outcome. Check Authorized devices before submitting it again.'), 'bad');
+    feedback('pair-result', pairingErrorText(error, 'Pack could not confirm the pairing request outcome. Check Accounts & devices before submitting it again.'), 'bad');
   } finally {
     pairingBusy = false;
     updatePairingControls();

@@ -22,6 +22,7 @@ pub struct Barkup {
     binary: PathBuf,
     log: PathBuf,
     service: Mutex<Option<Sidecar>>,
+    tunnel_key: std::sync::OnceLock<String>,
 }
 
 impl Barkup {
@@ -32,11 +33,71 @@ impl Barkup {
             binary: bins.barkup.clone(),
             log: dirs.logs().join("barkup.log"),
             service: Mutex::new(None),
+            tunnel_key: Default::default(),
         }
     }
 
     pub fn enabled(&self) -> bool {
         self.flag.exists()
+    }
+
+    // Older installs used an empty flag and must stay loopback-only.
+    pub fn phone_enabled(&self) -> bool {
+        fs::read(&self.flag).is_ok_and(|bytes| bytes == b"phone") || self.tunnel_origin().is_some()
+    }
+
+    pub fn tunnel_origin(&self) -> Option<String> {
+        let flag = fs::read_to_string(&self.flag).ok()?;
+        let origin = flag.strip_prefix("tunnel ")?;
+        crate::remote::https_origin(origin)
+            .ok()
+            .filter(|s| s == origin)
+    }
+
+    fn tunnel_key(&self) -> Result<&str, String> {
+        if self.tunnel_key.get().is_none() {
+            let _ = self.tunnel_key.set(crate::remote::random_hex(32)?);
+        }
+        Ok(self.tunnel_key.get().expect("initialized above"))
+    }
+
+    // Whistle checks the mode file on each upgrade. Changing backup access
+    // must not restart the push provider or lose its in-memory notification cache.
+    pub fn configure_provider(
+        &self,
+        env: &mut Vec<(String, String)>,
+        origin: String,
+    ) -> Result<(), String> {
+        let path = self
+            .flag
+            .to_str()
+            .ok_or("Backup settings path must use UTF-8")?;
+        env.extend([
+            ("WHISTLE_BACKUP_TUNNEL".into(), self.tunnel_key()?.into()),
+            ("WHISTLE_BACKUP_CONSENT".into(), path.into()),
+            ("WHISTLE_BACKUP_ORIGIN".into(), origin),
+        ]);
+        Ok(())
+    }
+
+    // A route may be removed only once the consent change is durable.
+    // Restarting private service is best-effort and must never prevent removal.
+    pub fn restrict_to(&self, origin: Option<&str>) -> Result<(), String> {
+        let flag = match fs::read_to_string(&self.flag) {
+            Ok(flag) => flag,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("Could not check remote backup access: {e}")),
+        };
+        if flag
+            .strip_prefix("tunnel ")
+            .is_some_and(|saved| Some(saved) != origin)
+        {
+            fs::write(&self.flag, b"phone")
+                .map_err(|e| format!("Could not revoke remote backups: {e}"))?;
+            self.stop();
+            let _ = self.set_enabled(true, true, None);
+        }
+        Ok(())
     }
 
     fn sidecar_status(service: &Sidecar) -> SidecarStatus {
@@ -53,13 +114,15 @@ impl Barkup {
         let service = self.service.lock().unwrap();
         BarkupStatus {
             enabled: self.enabled(),
+            phone: self.phone_enabled(),
+            tunnel: self.tunnel_origin().is_some(),
             available: self.binary.is_file(),
             data_dir: self.root.join("data"),
             service: service.as_ref().map(Self::sidecar_status),
         }
     }
 
-    fn environment(&self) -> Result<Vec<(String, String)>, String> {
+    fn environment(&self, phone: bool) -> Result<Vec<(String, String)>, String> {
         let path = |name| {
             self.root
                 .join(name)
@@ -69,14 +132,23 @@ impl Barkup {
                 .into_string()
                 .map_err(|_| "The backup folder path must use valid UTF-8 characters.".to_owned())
         };
-        Ok(vec![
+        let mut envs = vec![
             ("BARKUP_BIND".into(), format!("127.0.0.1:{BARKUP_PORT}")),
             ("BARKUP_DATA".into(), path("data")?),
             ("BARKUP_STATE_DIR".into(), path("state")?),
-        ])
+        ];
+        if phone {
+            envs.push(("BARKUP_PHONE_PORT".into(), "18083".into()));
+        }
+        Ok(envs)
     }
 
-    pub fn set_enabled(&self, enabled: bool) -> Result<(), String> {
+    pub fn set_enabled(
+        &self,
+        enabled: bool,
+        phone: bool,
+        tunnel: Option<&str>,
+    ) -> Result<(), String> {
         let mut service = self.service.lock().unwrap();
         if !enabled {
             match fs::remove_file(&self.flag) {
@@ -87,7 +159,17 @@ impl Barkup {
             *service = None;
             return Ok(());
         }
-        if service.is_some() {
+        if let Some(origin) = tunnel {
+            if !phone || crate::remote::https_origin(origin)? != origin {
+                return Err(
+                    "Remote backup requires phone access and a public HTTPS origin.".into(),
+                );
+            }
+        }
+        if service.is_some()
+            && self.phone_enabled() == phone
+            && self.tunnel_origin().as_deref() == tunnel
+        {
             return Ok(());
         }
         if !self.binary.is_file() {
@@ -101,12 +183,22 @@ impl Barkup {
             private_directory(dir)
                 .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
         }
-        let envs = self.environment()?;
+        let mut envs = self.environment(phone)?;
+        let mode = if let Some(origin) = tunnel {
+            envs.push(("BARKUP_TUNNEL_KEY".into(), self.tunnel_key()?.into()));
+            format!("tunnel {origin}")
+        } else if phone {
+            "phone".into()
+        } else {
+            String::new()
+        };
         crate::private::file_options()
             .create(true)
-            .truncate(false)
+            .truncate(true)
             .open(&self.flag)
+            .and_then(|mut file| file.write_all(mode.as_bytes()))
             .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
+        *service = None; // Release the previous listeners before rebinding.
         *service = Some(Sidecar::new(
             Spec {
                 program: self.binary.clone(),
@@ -129,7 +221,7 @@ impl Barkup {
         *self.service.lock().unwrap() = None;
     }
 
-    pub fn pair(&self) -> Result<BarkupOffer, String> {
+    pub fn pair(&self, phone: bool) -> Result<BarkupOffer, String> {
         let service = self.service.lock().unwrap();
         if !service
             .as_ref()
@@ -141,10 +233,27 @@ impl Barkup {
             );
         }
         let url = format!("http://127.0.0.1:{BARKUP_PORT}");
+        if phone && !self.phone_enabled() {
+            return Err("Start the backup server with phone access first.".into());
+        }
+        if phone
+            && self.tunnel_origin().is_some()
+            && !service
+                .as_ref()
+                .and_then(|sidecar| sidecar.snapshot().0)
+                .is_some_and(|pid| owns_listener(pid, 18084))
+        {
+            return Err("Remote backup access is unavailable. Check that local port 18084 is free, or turn off remote access to pair privately.".into());
+        }
         let mut command = crate::process::command(&self.binary);
+        command.args(["pair", "create"]);
+        if phone {
+            command.arg("--phone");
+        } else {
+            command.args(["--url", &url]);
+        }
         let mut child = crate::process::clear_environment(&mut command)
-            .args(["pair", "create", "--url", &url])
-            .envs(self.environment()?)
+            .envs(self.environment(phone)?)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
@@ -154,13 +263,14 @@ impl Barkup {
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) if phone => return Err("Could not verify a private backup listener. Connect to your LAN or Tailscale and check that TCP port 18083 is free.".into()),
                 Ok(Some(_)) => return Err("Could not create a local Barkup pairing offer.".into()),
                 Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
                     return Err(
-                        "Creating the local Barkup pairing offer timed out. Try again.".into(),
+                        "Creating the Barkup pairing offer timed out. Try again.".into(),
                     );
                 }
             }
@@ -174,11 +284,24 @@ impl Barkup {
             .take(4097)
             .read_to_end(&mut output)
             .map_err(|_| "Could not read the local Barkup pairing offer.")?;
-        let offer: BarkupOffer = serde_json::from_slice(&output)
+        let mut offer: BarkupOffer = serde_json::from_slice(&output)
             .map_err(|_| "Collie Barkup returned an invalid pairing offer.")?;
-        if offer.collie_barkup_pairing != 1 || offer.url != url || offer.token.is_empty() {
+        let valid_route = if phone {
+            offer.routes.first() == Some(&offer.url)
+                && offer.routes.len() <= 8
+                && offer.routes.iter().all(|route| private_origin(route))
+                && offer
+                    .certificate
+                    .as_ref()
+                    .is_some_and(|cert| !cert.is_empty())
+        } else {
+            offer.url == url && offer.routes.is_empty() && offer.certificate.is_none()
+        };
+        if offer.collie_barkup_pairing != 1 || !valid_route || offer.token.is_empty() {
             return Err("Collie Barkup returned an invalid pairing offer.".into());
         }
+        // The supervisor owns consent. Never accept a public address supplied by a sidecar.
+        offer.tunnel = if phone { self.tunnel_origin() } else { None };
         Ok(offer)
     }
 }
@@ -239,4 +362,71 @@ fn http_ready() -> bool {
         }
     }
     false
+}
+
+fn private_origin(origin: &str) -> bool {
+    origin
+        .strip_prefix("https://")
+        .and_then(|value| value.strip_suffix(":18083"))
+        .and_then(|value| value.parse::<Ipv4Addr>().ok())
+        .is_some_and(|ip| ip.is_private() || matches!(ip.octets(), [100, 64..=127, _, _]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tunnel_consent_is_bound_to_one_exact_origin_and_never_part_of_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(dir.path(), dir.path());
+        let service = Barkup::new(&dirs, &Bins::locate());
+        let origin = "https://push.example.org";
+        service.tunnel_key.set("only-for-sidecars".into()).unwrap();
+        for flag in [
+            "",
+            "phone",
+            "tunnel http://push.example.org",
+            "tunnel https://push.example.org/path",
+        ] {
+            fs::write(&service.flag, flag).unwrap();
+            assert!(service.tunnel_origin().is_none());
+            assert!(!service.status().tunnel);
+        }
+        fs::write(&service.flag, format!("tunnel {origin}")).unwrap();
+        assert_eq!(service.tunnel_origin().as_deref(), Some(origin));
+        let mut env = Vec::new();
+        service
+            .configure_provider(&mut env, origin.to_owned())
+            .unwrap();
+        assert!(env.contains(&("WHISTLE_BACKUP_ORIGIN".into(), origin.into())));
+        let status = service.status();
+        assert!(status.phone && status.tunnel);
+        assert!(!serde_json::to_string(&status)
+            .unwrap()
+            .contains("only-for-sidecars"));
+        service.restrict_to(Some(origin)).unwrap();
+        assert_eq!(service.tunnel_origin().as_deref(), Some(origin));
+        service.restrict_to(None).unwrap();
+        assert_eq!(fs::read(&service.flag).unwrap(), b"phone");
+        service.set_enabled(false, false, None).unwrap();
+        fs::create_dir(&service.flag).unwrap();
+        assert!(service.restrict_to(None).is_err());
+        assert!(service.tunnel_origin().is_none());
+    }
+
+    #[test]
+    fn phone_origins_are_private_and_exact() {
+        for origin in ["https://192.168.1.3:18083", "https://100.64.0.1:18083"] {
+            assert!(private_origin(origin));
+        }
+        for origin in [
+            "http://10.0.0.1:18083",
+            "https://100.128.0.1:18083",
+            "https://127.0.0.1:18083",
+            "https://10.0.0.1:443",
+            "https://10.0.0.1@evil.test:18083",
+        ] {
+            assert!(!private_origin(origin));
+        }
+    }
 }

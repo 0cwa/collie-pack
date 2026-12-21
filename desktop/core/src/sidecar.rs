@@ -149,6 +149,10 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
     cmd.args(&spec.args)
         // A provider gets a subscriber token only from its explicit sidecar configuration.
         .env_remove("WHISTLE_TOKEN")
+        .env_remove("WHISTLE_BACKUP_TUNNEL")
+        .env_remove("WHISTLE_BACKUP_CONSENT")
+        .env_remove("WHISTLE_BACKUP_ORIGIN")
+        .env_remove("BARKUP_TUNNEL_KEY")
         .envs(spec.envs.iter().cloned())
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)

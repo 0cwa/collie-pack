@@ -152,7 +152,7 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
                   "Ctrl-C cancellation did not persist")
 
             cli("route", "set", "url", "--url", origin)
-            process, payload, bound = start_pair(60)
+            process, payload, bound = start_pair(60, "--listen", "127.0.0.1:0")
             session = bound["session_id"]
             check(payload.get("collie_pairing_transport") == 1,
                   "Pack did not advertise its temporary private-LAN submit URL")
@@ -201,7 +201,7 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
                 for device in status["devices"]
             ), "Pack did not verify the imported device and origin")
 
-            expiring_process, expiring_payload, expiring = start_pair(1)
+            expiring_process, expiring_payload, expiring = start_pair(1, "--listen", "127.0.0.1:0")
             check(expiring_payload.get("collie_pairing_transport") == 1,
                   "expiry proof has no temporary submit URL")
             expiring_url = expiring_payload["submit_url"]
@@ -212,6 +212,19 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
             expect_closed(expiring_url)
             check(json.loads(cli("pair", "status", expiring["session_id"]).stdout)["state"] == "expired",
                   "expired pairing status did not persist")
+
+            # Add another independent primary with the same device number and instance.
+            other = json.loads(json.dumps(enrollment))
+            other["account_id"] = "adc703b0-1111-4666-9000-771117621100"
+            other["request_id"] = "b3acae1c-4023-42c1-a6d8-b9b286843f85"
+            other["subscription"]["endpoint"] = f"{origin}/other?up=1"
+            process, payload, second = start_pair(60, "--listen", "127.0.0.1:0")
+            key, second_request, wire = seal(contract, second, other)
+            code, _, response = post(payload["submit_url"], wire)
+            check(code == 200 and contract.open_receipt(second, second_request, json.loads(response), key)["status"] == "accepted",
+                  "second primary account was not accepted")
+            process.communicate(timeout=20)
+            check(process.returncode == 0, "could not verify second primary")
 
             # An unavailable listener still produces the linked-device QR with the bridge ID.
             with socket.socket() as occupied:
@@ -230,7 +243,7 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
                 offline.communicate(timeout=15)
 
             process, wrapped, offer = start_pair(
-                60, "--intent", "add-receiver", "--listen", "127.0.0.1:0",
+                60, "--intent", "add-receiver", "--account-id", enrollment["account_id"], "--listen", "127.0.0.1:0",
             )
             check(set(wrapped) == {"collie_pairing_transport", "submit_url", "bridge_device_id", "offer"}
                   and wrapped["collie_pairing_transport"] == 1
@@ -241,6 +254,11 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
             receiver["account_id"] = enrollment["account_id"]
             receiver["device_id"] = wrapped["bridge_device_id"]
             receiver["subscription"]["endpoint"] = f"{origin}/second?up=1"
+            wrong_account = dict(receiver, account_id=other["account_id"])
+            _, _, invalid = seal(contract, offer, wrong_account)
+            code, _, response = post(wrapped["submit_url"], invalid)
+            check(code == 400 and json.loads(response)["error"] == "invalid_enrollment",
+                  "linked offer accepted a receiver from a different account")
             key, linked_request, exact = seal(contract, offer, receiver)
             code, _, response = post(wrapped["submit_url"], exact)
             check(code == 200, f"linked pairing HTTP submit failed: {response!r}")
@@ -256,9 +274,11 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
             status = json.loads(cli("status", "--json").stdout)
             devices = json.loads(cli("devices", "--json").stdout)["devices"]
             check(status["devices_verified"] and status["devices"] == devices
-                  and len(devices) == 2 and all(device["active"] for device in devices),
-                  "status and devices did not show both active receivers")
-            primary, linked = sorted(devices, key=lambda device: device["receiver_id"] or "")
+                  and len(devices) == 3 and all(device["active"] for device in devices),
+                  "status and devices did not show both accounts and the linked receiver")
+            other_primary, = [d for d in devices if d["account_id"] == other["account_id"]]
+            check(other_primary["is_primary"], "second account lost primary status")
+            primary, linked = sorted((d for d in devices if d["account_id"] == enrollment["account_id"]), key=lambda device: device["receiver_id"] or "")
             check(primary["is_primary"] and linked["is_primary"] is False
                   and linked["receiver_id"] == receiver_id
                   and linked["label"] == receiver["label"] and linked["state"] == "active",
@@ -283,7 +303,7 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
                 finally:
                     web.terminate()
             status = json.loads(cli("status", "--json").stdout)
-            check(primary in status["devices"], "revoking the linked receiver changed the primary")
+            check(primary in status["devices"] and other_primary in status["devices"], "revoking the linked receiver changed the primary")
             tombstone = next(device for device in status["devices"] if device["receiver_id"] == receiver_id)
             check(tombstone["state"] == "revoked" and not tombstone["active"]
                   and tombstone["endpoint_origin"] is None,

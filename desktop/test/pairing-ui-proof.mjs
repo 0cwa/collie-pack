@@ -2,7 +2,7 @@
 // Headless real-browser acceptance for the shared Devices UI. No user profile or external account is used.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -81,6 +81,7 @@ const server = http.createServer(async (req, res) => {
     const route = req.url.slice('/api/'.length);
     apiCalls.push(route);
     if (nextPairingError?.route === route) {
+      if (route === 'pairing_create') assert.equal(JSON.parse(body).accountId, expectedPairingAccount);
       if (route === 'clear_route') {
         const payload = JSON.parse(body);
         assert.deepEqual(payload.expectedIdentity, { supervisor_pid: supervisorPid, supervisor_instance: supervisorInstance, route_revision: routeRevision },
@@ -213,9 +214,10 @@ const server = http.createServer(async (req, res) => {
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));
   if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
-    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true });
+    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true,
+      barkup: { available: true, enabled: true, phone: true, service: { responding: true, pid: 123 }, data_dir: '/example/backups' } });
     const syntheticBackground = JSON.stringify(backgroundStatus);
-    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__TAURI__={core:{invoke:async(command)=>{if(command==='supervisor_status')return ${syntheticStatus};if(command==='background_status')return window.__proofBackgroundStatus;if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
@@ -305,6 +307,13 @@ try {
     }
     return result.result.value;
   };
+  async function screenshot(name) {
+    if (!process.env.PACK_UI_SCREENSHOTS) return;
+    await evaluate('document.fonts.ready.then(() => window.scrollTo(0, 0))');
+    const { cssContentSize: clip } = await cdp('Page.getLayoutMetrics');
+    const { data } = await cdp('Page.captureScreenshot', { captureBeyondViewport: true, clip: { ...clip, scale: 1 } });
+    await writeFile(path.join(scratch, name + '.png'), Buffer.from(data, 'base64'));
+  }
   async function waitFor(check, message) {
     for (let i = 0; i < 100; i++) {
       if (await check()) return;
@@ -459,10 +468,13 @@ try {
   for (const type of ['keyDown', 'keyUp']) {
     await cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
   }
-  assert.ok(await evaluate("document.activeElement.id === 'pair-new' && getComputedStyle(document.activeElement).outlineStyle === 'solid'"));
-  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Pair phone');
+  assert.ok(await evaluate("document.activeElement.id === 'add-account' && getComputedStyle(document.activeElement).outlineStyle === 'solid'"));
+  await click('#add-account');
+  await waitFor(() => evaluate("location.hash === '#enroll/add' && !document.querySelector('#pair-page').hidden"), 'account page did not open');
+  assert.match(await evaluate("document.querySelector('#pair-intro').innerText"), /primary phone/);
+  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Show account QR');
   assert.equal(await evaluate("document.querySelector('#enroll input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
-  assert.equal(await evaluate("document.querySelector('#pair-linked-row').hidden"), true);
+  assert.equal(await evaluate("!document.querySelector('.add-linked')"), true);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), true);
 
   async function click(selector) {
@@ -471,7 +483,7 @@ try {
   async function showQr(number, button = '#pair-new') {
     await click(button);
     await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M" + number + " 0h1v1z'"), 'QR was not rendered');
-    assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
+    assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Primary phone');
     assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   }
   // The phone scans the Signal QR and its request arrives through the fake listen-signal.
@@ -566,6 +578,10 @@ try {
   await click('nav a[href="#enroll"]');
   await waitFor(() => evaluate("!document.querySelector('#enroll').hidden"), 'Devices did not reopen after guided QR pairing');
 
+  await click('#add-account');
+  await waitFor(() => evaluate("!document.querySelector('#pair-page').hidden"), 'Add account did not reopen');
+  assert.equal(await evaluate("document.querySelector('#pair-result').hidden"), true, 'a previous pairing result leaked into Add account');
+  await screenshot('add-account');
   await showQr(3);
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Pair/);
   assert.match(await evaluate("document.querySelector('#pair-provider').textContent"), /https:\/\/push\.example\.test/);
@@ -586,7 +602,7 @@ try {
   assert.equal(await evaluate("!document.querySelector('#pair-box').hidden && document.querySelector('#pair-qr path').getAttribute('d') === 'M3 1h1v1z'"), true, 'an invalid_session rejection must keep the current QR');
   await submitQr('pair_bridge', { slowRecord: true });
   await waitFor(() => evaluate("document.querySelector('#setup-cta').hidden && !document.querySelector('#paired-help').hidden"), 'a verified paired user did not get device-management and delivery-test help');
-  await waitFor(() => evaluate("!document.querySelector('#pair-linked').disabled"), 'linked pairing did not become available');
+  await waitFor(() => evaluate("!!document.querySelector('.add-linked')"), 'linked pairing did not become available');
   await showQr(4);
   // Signal stops while the session is still active: show the offline QR and keep Paste usable.
   Object.assign(signalState, { error: 'signal_unavailable', finished: true, offer_seq: 2, payload_json: offer_json_for(offer), path: 'M4 9h1v1z' });
@@ -601,6 +617,15 @@ try {
   assert.deepEqual(cancelled, [ids[3]]);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
 
+  await click('#pair-page a');
+  await waitFor(() => evaluate("!document.querySelector('#account-home').hidden"), 'account list did not open');
+  await click('.add-linked');
+  await waitFor(() => evaluate("!!selectedAccount"), 'single account did not open');
+  expectedPairingAccount = accountId;
+  nextPairingError = { route: 'pairing_create', error: 'invalid_enrollment' };
+  await click('#pair-new');
+  await waitFor(() => evaluate("document.querySelector('#pair-msg').innerText.includes('primary phone')"), 'single-account request did not explain using the primary phone');
+  expectedPairingAccount = null;
   const accountTwo = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
   const accountThree = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
   extraDevices = [
@@ -608,10 +633,11 @@ try {
     { ...primary, account_id: accountThree, device_id: 4, label: 'Work phone' }
   ];
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option').length === 4"), 'eligible accounts were not shown');
-  assert.equal(await evaluate("document.querySelector('#pair-account').hidden"), false);
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('#pair-account option')].slice(1).map(option => option.value)"), [accountId, accountTwo, accountThree]);
-  const duplicateLabels = await evaluate("[...document.querySelectorAll('#pair-account option')].slice(1).map(option => option.textContent)");
+  await click('#pair-page a');
+  await waitFor(() => evaluate("!document.querySelector('#account-home').hidden && document.querySelectorAll('.add-linked').length === 3"), 'eligible accounts were not shown');
+  const duplicateLabels = await evaluate("[...document.querySelectorAll('.account-header h3')].map(node => node.textContent)");
+  assert.equal(await evaluate("deviceBaseTitle({is_primary:true,label:'Browser Pack',instance:'default'})"), 'Primary phone');
+  assert.equal(await evaluate("deviceBaseTitle({is_primary:false,label:'default'})"), 'Linked device');
   assert.equal(new Set(duplicateLabels).size, 3, 'duplicate account labels must have unambiguous short suffixes');
   assert.ok(duplicateLabels.every(label => !label.includes(accountId) && !label.includes(accountTwo) && !label.includes(accountThree)), 'raw account IDs must not be displayed');
   const collisionTargetId = '12345678-1234-4abc-8abc-123456789abc';
@@ -625,38 +651,41 @@ try {
   const collisionLabels = await evaluate(`Array.from(accountLabels(${JSON.stringify(collisionDevices)}).values())`);
   assert.equal(new Set(collisionLabels).size, collisionLabels.length, 'suffix collisions must fall back to a unique numbered account label');
   assert.match(collisionLabels.at(-1), /Phone \(account \d+\)/, 'exhausted suffixes must use the numbered fallback');
-  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountTwo)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
-  extraDevices[0].label = 'Work tablet';
+  await click('.account-card:nth-child(2) .add-linked');
+  await waitFor(() => evaluate("location.hash.startsWith('#enroll/linked/') && !!selectedAccount"), 'linked-device page did not open');
+  extraDevices[0].label = 'Personal phone';
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option')[2].textContent === 'Work tablet'"), 'a label-only update did not refresh account options');
-  assert.equal(await evaluate("document.querySelector('#pair-account').value"), accountTwo, 'selected account ID must survive a label refresh');
+  assert.equal(await evaluate("selectedAccount"), accountTwo);
+  assert.match(await evaluate("document.querySelector('#pair-intro').innerText"), /Personal phone/);
+  await screenshot('add-linked-device');
   await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M8 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
   delayPairingCancel = true;
   const cancelsBeforeMissingAccount = apiCalls.filter(route => route === 'pairing_cancel').length;
   const createsBeforeMissingAccount = apiCalls.filter(route => route === 'pairing_create').length;
-  await click('#pair-linked');
-  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeMissingAccount && evaluate("document.querySelector('#pair-account').disabled"), 'existing offer was not retired before re-creating a QR');
+  await click('#pair-new');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_cancel').length > cancelsBeforeMissingAccount && evaluate("document.querySelector('#pair-new').disabled"), 'existing offer was not retired before re-creating a QR');
   extraDevices = [extraDevices[1]];
   delayPairingCancel = false;
-  await waitFor(() => evaluate("!document.querySelector('#pair-account').disabled && document.querySelector('#pair-msg').textContent.includes('no longer eligible')"), 'a disappeared account was not rejected after cancellation');
+  await waitFor(() => evaluate("document.querySelector('#pair-new').disabled && document.querySelector('#pair-msg').textContent.includes('no longer eligible')"), 'a disappeared account was not rejected after cancellation');
   assert.equal(apiCalls.filter(route => route === 'pairing_create').length, createsBeforeMissingAccount, 'Pack must not create a linked offer for a disappeared account');
   extraDevices = [
-    { ...primary, account_id: accountTwo, device_id: 3, label: 'Work tablet' },
+    { ...primary, account_id: accountTwo, device_id: 3, label: 'Personal phone' },
     { ...primary, account_id: accountThree, device_id: 4, label: 'Work phone' }
   ];
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelectorAll('#pair-account option').length === 4"), 'eligible accounts were not restored');
-  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountTwo)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
+  await waitFor(() => evaluate("!document.querySelector('#pair-new').disabled"), 'eligible account was not restored');
   expectedPairingAccount = accountTwo;
   delayPairingCreate = true;
-  await click('#pair-linked');
-  await waitFor(() => apiCalls.filter(route => route === 'pairing_create').length === 5 && evaluate("document.querySelector('#pair-account').disabled"), 'account selection was not disabled during QR creation');
-  await evaluate(`document.querySelector('#pair-account').value=${JSON.stringify(accountThree)}; document.querySelector('#pair-account').dispatchEvent(new Event('change'))`);
+  await click('#pair-new');
+  await waitFor(() => apiCalls.filter(route => route === 'pairing_create').length === createsBeforeMissingAccount + 1 && evaluate("document.querySelector('#pair-new').disabled"), 'account selection was not disabled during QR creation');
   await waitFor(() => evaluate("document.querySelector('#pair-qr path')?.getAttribute('d') === 'M5 0h1v1z'"), 'linked QR creation did not finish');
-  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Browser Pack');
+  assert.equal(await evaluate("document.querySelector('#pair-host').textContent"), 'Linked device');
   assert.match(await evaluate("document.querySelector('#pair-countdown').textContent"), /^(?:5:00|4:\d\d)$/);
   delayPairingCreate = false;
   assert.match(await evaluate("document.querySelector('#pair-msg').textContent"), /Notification relay\. Scan this QR code, then tap Add device/);
+  assert.equal(await evaluate("document.querySelector('#pair-new').innerText"), 'New linked-device QR');
+  Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
+  await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');
   // Cancel loses the race to a Signal import: show the pairing instead of "cancelled".
   cancelReportsImport = true;
   await click('#pair-cancel');
@@ -664,10 +693,19 @@ try {
   assert.doesNotMatch(await evaluate("document.querySelector('#pair-msg').textContent"), /cancelled/);
   assert.equal(await evaluate("document.querySelector('#pair-box').hidden"), true);
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Encrypted CollieSocket.*https:\/\/new\.example\.test/);
+  await click('#pair-page a');
+  await waitFor(() => evaluate("!document.querySelector('#account-home').hidden"), 'account list did not reopen');
+  assert.ok(await evaluate(`[...document.querySelectorAll('main a[href^="#"], button')].every(el => {
+    const css = getComputedStyle(el);
+    return css.textDecorationLine === 'none' && parseFloat(css.borderTopWidth) > 0;
+  })`), 'in-app navigation and actions use buttons, not underlined text');
+  await screenshot('accounts');
+  await click('#add-account');
+  await waitFor(() => evaluate("!selectedAccount && location.hash === '#enroll/add'"), 'primary flow did not reopen');
   // "New QR" loses the same race: show the pairing and do not create a replacement QR.
   consumedSession = undefined;
   await evaluate(`pairingSession=${JSON.stringify({ ...offer, intent: 'pair_bridge' })}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M12 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
-  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'New QR');
+  assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'New account QR');
   const createsBeforeImportedNewQr = apiCalls.filter(route => route === 'pairing_create').length;
   const cancelsBeforeImportedNewQr = apiCalls.filter(route => route === 'pairing_cancel').length;
   cancelReportsImport = true;
@@ -677,22 +715,23 @@ try {
   assert.equal(apiCalls.filter(route => route === 'pairing_create').length, createsBeforeImportedNewQr, 'New QR must not replace a QR whose cancel found an imported device');
   assert.match(await evaluate("document.querySelector('#pair-result').textContent"), /Phone paired.*Encrypted CollieSocket/);
   assert.equal(await evaluate("pairingSession === null && document.querySelector('#pair-box').hidden"), true);
+  await click('#pair-page a');
   extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'linked device did not appear');
-  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Primary · Active/);
-  assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked · Active/);
+  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Active/);
+  assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked receiver · Active/);
   const relayMode = () => evaluate("document.querySelector('#relay-mode').textContent");
   assert.equal(await relayMode(), 'Encrypted CollieSocket', 'encrypted versions have the same protection summary');
   const legacy = { label: 'Legacy phone', mode: 'legacy_unkeyed', active: true, endpoint_origin: 'https://legacy.example.test' };
   extraDevices = [legacy];
   await waitFor(async () => await relayMode() === 'Mixed encrypted and legacy push', 'active legacy and encrypted devices were not shown as mixed');
-  assert.match(await evaluate("document.querySelector('#devices-list li:last-child').innerText"), /Legacy phone\s+Legacy MollySocket/);
-  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /unencrypted wake signals.*manual/);
+  assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Legacy phone\s+Legacy MollySocket/);
+  assert.match(await evaluate("document.querySelector('#legacy-push-note').innerText"), /Collie encrypts wake-ups.*automatically.*Legacy MollySocket sends unencrypted wake-ups without message text.*manually/);
   extraDevices = [{ ...legacy, active: null }];
   await waitFor(async () => await relayMode() === 'Encrypted CollieSocket · Some devices unverified', 'uncertain activity was treated as confirmed legacy use');
   assert.equal(await evaluate("document.querySelector('#legacy-push-note').hidden"), true);
   extraDevices = [{ label: 'Unknown phone', mode: 'unknown', active: true }];
-  await waitFor(() => evaluate("document.querySelector('#devices-list li:last-child').innerText.includes('Protection unverified')"), 'unknown push type did not have a plain label');
+  await waitFor(() => evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText.includes('Protection unverified')"), 'unknown push type did not have a plain label');
   extraDevices = [];
   await waitFor(() => evaluate("document.querySelectorAll('#devices-list li').length === 2"), 'test devices remained visible');
   const confirmRevocation = async accept => {
@@ -706,8 +745,8 @@ try {
   await confirmRevocation(false);
   assert.equal(apiCalls.includes('enrollment_revoke'), false, 'dismissing confirmation must preserve access');
   await confirmRevocation(true);
-  await waitFor(() => evaluate("document.querySelector('#devices-list li:last-child').innerText.includes('Revoked')"), 'revoked state did not appear');
-  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary · Active/);
+  await waitFor(() => evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText.includes('Revoked')"), 'revoked state did not appear');
+  assert.match(await evaluate("document.querySelector('#devices-list li:first-child').innerText"), /Primary phone\s+Encrypted CollieSocket\s+Active/);
   assert.equal(await evaluate("document.querySelector('.device-revoke')"), null);
   assert.equal(apiCalls.filter(route => route === 'pairing_submit').length, 3);
   assert.ok(!apiCalls.some(route => ['import_enrollment', 'get_phone_link'].includes(route)));
@@ -772,6 +811,9 @@ try {
   assert.equal(await evaluate("pairingSession === null && document.querySelector('#pair-box').hidden"), true);
   consumedSession = consumedBeforeImportedCancel;
   linkedPaired = linkedBeforeImportedCancel;
+  // Model a fresh active QR. A status poll must not see the previous QR's terminal state.
+  offer = { ...offer, session_id: 'fresh-route-recovery', expires_at: Math.floor(Date.now() / 1000) + 300 };
+  signalState = null;
   const routesBeforeFailedCancellation = apiCalls.filter(route => route === 'set_route').length;
   await evaluate(`pairingSession=${JSON.stringify(offer)}; pairingBoundRouteFingerprint=routeFingerprint(hosting); drawPairingQr(21, 'M10 0h1v1z'); document.querySelector('#pair-box').hidden=false; updatePairingControls()`);
   nextPairingError = { route: 'pairing_cancel', error: 'synthetic cancellation failure' };
@@ -781,6 +823,9 @@ try {
   assert.equal(apiCalls.filter(route => route === 'set_route').length, routesBeforeFailedCancellation, 'Pack must not change a route when QR cancellation is uncertain');
   assert.equal(await evaluate("pairingSession !== null && !document.querySelector('#pair-box').hidden"), true, 'a failed cancellation must keep the offer state visible for recovery');
   await click('nav a[href="#enroll"]');
+  await waitFor(() => evaluate("!document.querySelector('#account-home').hidden"), 'account list did not open for recovery');
+  await click('#add-account');
+  await waitFor(() => evaluate("!document.querySelector('#pair-page').hidden && !document.querySelector('#pair-cancel').disabled"), 'pairing page did not open for recovery');
   await click('#pair-cancel');
   await waitFor(() => evaluate("document.querySelector('#pair-msg').textContent.includes('cancelled') && document.querySelector('#pair-box').hidden"), 'the active QR could not be explicitly cancelled after route-change failure');
   await evaluate("location.hash='#remote'");
@@ -793,7 +838,7 @@ try {
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
   await click('#hosting details summary');
-  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted wake signals/);
+  assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted wake-ups without message text/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   phoneProvider = 'unverified';
   await waitFor(() => evaluate("document.querySelector('#provider-warning').innerText.includes('phone is set up to receive push')"), 'unverified push destination was not explained');
@@ -906,8 +951,8 @@ try {
   await waitFor(() => evaluate("document.querySelector('#confirm-dialog').open"), 'stop confirmation did not open for confirmation');
   await click('#confirm-ok');
   await waitFor(() => evaluate("document.querySelector('#start-stop').disabled && document.querySelector('#start-stop').getAttribute('aria-busy') === 'true'"), 'stop operation did not expose pending state');
-  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore + 1, 'confirm must send exactly one stop request');
   await waitFor(() => evaluate("document.querySelector('#start-stop').textContent === 'Start background services' && document.querySelector('#background-state').textContent.includes('stopped for this session')"), 'status polling did not confirm services stopped');
+  assert.equal(apiCalls.filter(route => route === 'stop_hosting').length, stopCallsBefore + 1, 'confirm must send exactly one stop request');
   assert.match(await evaluate("document.querySelector('#services-message').textContent"), /stopped for this session/);
   await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
   assert.equal(await evaluate("getComputedStyle(document.querySelector('.route')).gridTemplateColumns.split(' ').length"), 2);
@@ -952,13 +997,42 @@ try {
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response from an earlier session')"),
     'a reopened window did not identify the persisted portal response as prior-session history');
   assert.match(await evaluate("document.querySelector('#bg-text').textContent"), /Current permission is unknown/);
+  assert.equal(await evaluate("document.querySelector('#barkup-tunnel').disabled"), true);
   servicesRunning = true;
+  phoneProvider = 'this_computer';
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/?desktop-proof=1&viewport-proof=1#kup` });
   await waitFor(() => evaluate("document.readyState === 'complete' && hostingState === 'running' && hosting?.remote?.provider?.responding === true && hosting?.devices_verified === true"),
     'viewport proof did not establish a ready, verified phone setup state');
+  await evaluate("location.hash='#hosting'");
+  await waitFor(() => evaluate("view === 'hosting' && !document.querySelector('#barkup-pair').disabled"), 'local backup server was not ready');
+  assert.equal(await evaluate("document.querySelector('#barkup-details').open"), false);
+  await evaluate("document.querySelector('#barkup-details summary').click(); document.querySelector('#barkup-pair').click()");
+  await waitFor(() => evaluate("document.querySelector('#barkup-payload').value.includes('fixture-only')"), 'local code did not appear');
+  await evaluate("document.querySelector('#barkup-details summary').click()");
+  await waitFor(() => evaluate("document.querySelector('#barkup-payload').value === '' && document.querySelector('#barkup-offer').hidden"), 'closing setup retained the pairing code');
+  await evaluate("document.querySelector('#barkup-details').open=true; document.querySelector('#barkup-phone').click(); document.querySelector('#barkup-details').open=false");
+  await waitFor(() => evaluate("typeof window.finishPhoneQr === 'function'"), 'phone pairing was not requested');
+  await evaluate("window.finishPhoneQr()");
+  await waitFor(() => evaluate("!document.querySelector('#barkup-phone-box').hidden && !!document.querySelector('#barkup-qr path')"), 'phone backup QR did not appear');
+  await evaluate("document.querySelector('#barkup-phone').click()");
+  assert.equal(await evaluate("document.querySelector('#barkup-qr').childElementCount"), 0);
   await evaluate("setupPairingAccepted=true");
+  assert.equal(await evaluate("document.querySelector('#barkup-tunnel').checked"), false);
+  await screenshot('overview');
+  await evaluate("window.finishPhoneQr = null; document.querySelector('#barkup-phone').click()");
+  await waitFor(() => evaluate("!!window.finishPhoneQr"), 'second phone QR was not requested');
+  await evaluate('window.finishPhoneQr()');
+  await waitFor(() => evaluate("!document.querySelector('#barkup-phone-box').hidden"), 'second phone QR did not appear');
+  for (const tunnel of [true, false]) {
+    await click('#barkup-tunnel');
+    await waitFor(() => evaluate(`window.lastBackup?.tunnel === ${tunnel} && !document.querySelector('#barkup-tunnel').disabled`), 'backup access did not settle');
+    assert.deepEqual(await evaluate('window.lastBackup'), {enabled:true, phone:true, tunnel});
+    assert.equal(await evaluate("document.querySelector('#barkup-tunnel').checked"), tunnel);
+    assert.equal(await evaluate("document.querySelector('#barkup-qr').childElementCount"), 0, 'old backup QR survived a tunnel change');
+  }
   const renderedHashes = ['#hosting', '#remote', '#enroll', '#kup', '#setup/pushes', '#setup/ntfy', '#setup/pair', '#setup/test'];
   await evaluate("setupProviderChoice='managed'");
   for (const colorScheme of ['light', 'dark']) {
@@ -989,6 +1063,7 @@ try {
   }
   assert.equal(await evaluate("new Set([...document.querySelectorAll('[id]')].map(node => node.id)).size === document.querySelectorAll('[id]').length"), true, 'canonical setup workspaces must keep DOM IDs unique');
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
+  await cdp('Browser.close');
   console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
 } catch (error) {
   console.error(error);

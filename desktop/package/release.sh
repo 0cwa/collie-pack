@@ -46,13 +46,18 @@ for name in "${installers[@]}"; do [[ -s "$name" ]] || fail "Missing $name"; don
 gh release download "$tag" --repo "$repo" --pattern "$flatpak" --pattern SHA256SUMS --clobber
 grep -F "$flatpak" SHA256SUMS | sha256sum --check --strict -
 sha256sum "$flatpak" "${installers[@]}" > SHA256SUMS
-gh release upload "$tag" --repo "$repo" --clobber "${installers[@]}" SHA256SUMS
+# Check again: the draft may have been published or moved since the download started.
+require_draft
+gh release upload "$tag" --repo "$repo" --clobber "${installers[@]}"
+# Replacing a file deletes the old one first, so a failure here can leave none.
+gh release upload "$tag" --repo "$repo" --clobber SHA256SUMS ||
+  fail "SHA256SUMS may be missing from $tag. Attach one for $flatpak again, then rerun."
 
-# Compare what GitHub stored with the checksums people will download.
-stored=$(gh release view "$tag" --repo "$repo" --json isDraft,assets)
-[[ $(jq -r .isDraft <<< "$stored") == true ]] || fail "$tag was published during the upload"
+# Compare what GitHub stored with the files and checksums people will download.
+require_draft
+stored=$(gh release view "$tag" --repo "$repo" --json assets)
 while read -r digest name; do
   [[ $(jq -r --arg name "$name" '.assets[] | select(.name == $name).digest' <<< "$stored") == "sha256:$digest" ]] ||
     fail "GitHub stored a different $name"
-done < SHA256SUMS
+done < <(cat SHA256SUMS; sha256sum SHA256SUMS)
 cat SHA256SUMS

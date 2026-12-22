@@ -21,6 +21,7 @@ use pack_core::{
 #[cfg(target_os = "linux")]
 use serde::Deserialize;
 use serde::Serialize;
+use serde_json::Value;
 use std::{sync::Mutex, time::Duration};
 
 #[cfg(target_os = "linux")]
@@ -606,6 +607,93 @@ async fn recovery_erase(
     .map_err(|error| error.to_string())?
 }
 
+/// CollieSocket runs as a separate process, so none of these may block the window.
+async fn remote_erase<T: Send + 'static>(
+    app: tauri::State<'_, App>,
+    run: impl FnOnce(&pack_core::paths::Dirs, &Bins) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || run(&dirs, &Bins::locate()))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn remote_phones(app: tauri::State<'_, App>) -> Result<Vec<Value>, String> {
+    remote_erase(app, pack_core::remote_erase::phones).await
+}
+
+#[tauri::command]
+async fn remote_add_phone(app: tauri::State<'_, App>) -> Result<Value, String> {
+    remote_erase(app, |dirs, _| pack_core::remote_erase::add_phone(dirs)).await
+}
+
+#[tauri::command]
+async fn remote_paste(app: tauri::State<'_, App>, details: String) -> Result<Value, String> {
+    remote_erase(app, move |dirs, bins| {
+        pack_core::remote_erase::paste(dirs, bins, &details)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_approve(
+    app: tauri::State<'_, App>,
+    installation_id: String,
+    fingerprint: String,
+) -> Result<Value, String> {
+    remote_erase(app, move |dirs, bins| {
+        pack_core::remote_erase::approve(dirs, bins, &installation_id, &fingerprint)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_remove(
+    app: tauri::State<'_, App>,
+    installation_id: String,
+) -> Result<Value, String> {
+    remote_erase(app, move |dirs, bins| {
+        pack_core::remote_erase::remove(dirs, bins, &installation_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_cancel(app: tauri::State<'_, App>, command_id: String) -> Result<Value, String> {
+    remote_erase(app, move |dirs, bins| {
+        pack_core::remote_erase::cancel(dirs, bins, &command_id)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn remote_send(
+    app: tauri::State<'_, App>,
+    installation_id: String,
+    action: String,
+    confirmation: Option<String>,
+    passphrase: String,
+) -> Result<Value, String> {
+    let passphrase = pack_core::recovery::Zeroizing::new(passphrase);
+    let action = match action.as_str() {
+        "lock" => pack_core::recovery::Action::Lock,
+        "erase" => pack_core::recovery::Action::Erase,
+        _ => return Err("Unknown command.".into()),
+    };
+    remote_erase(app, move |dirs, bins| {
+        pack_core::remote_erase::send(
+            dirs,
+            bins,
+            &installation_id,
+            action,
+            confirmation.as_deref(),
+            &passphrase,
+        )
+    })
+    .await
+}
+
 #[tauri::command]
 async fn recovery_status(
     app: tauri::State<'_, App>,
@@ -627,19 +715,6 @@ async fn recovery_cancel(
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
         pack_core::recovery::recovery_cancel(&dirs, &command_id)
-    })
-    .await
-    .map_err(|error| error.to_string())?
-}
-
-#[tauri::command]
-async fn recovery_enroll_receipt(
-    app: tauri::State<'_, App>,
-    receipt_json: String,
-) -> Result<pack_core::recovery::RecoveryReceiptEnrollResult, String> {
-    let dirs = app.dirs.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        pack_core::recovery::enroll_recovery_receipt(&dirs, receipt_json.as_bytes())
     })
     .await
     .map_err(|error| error.to_string())?
@@ -1018,11 +1093,17 @@ fn window() {
             logs_info,
             tuns_ssh_key,
             phone_login,
+            remote_phones,
+            remote_add_phone,
+            remote_paste,
+            remote_approve,
+            remote_remove,
+            remote_cancel,
+            remote_send,
             recovery_endpoint,
             configure_recovery_endpoint,
             recovery_key_info,
             recovery_keygen,
-            recovery_enroll_receipt,
             recovery_targets,
             recovery_lock,
             recovery_erase,

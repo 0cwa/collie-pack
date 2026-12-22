@@ -291,40 +291,13 @@ function isValidUuidV4(value) {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value);
 }
 
-function decodeCanonicalBase64Url(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
-  const pad = (4 - (value.length % 4)) % 4;
-  if (pad === 3) return null;
-  const b64 = value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat(pad);
-  let raw;
-  try {
-    raw = atob(b64);
-  } catch {
-    return null;
-  }
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  const reencoded = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  if (reencoded !== value) return null;
-  return bytes;
-}
-
-function recoveryPublicKeyFingerprint(publicKeyB64) {
-  const bytes = decodeCanonicalBase64Url(publicKeyB64);
-  if (!bytes || bytes.length !== 32) return null;
-  const parts = [];
-  for (let i = 0; i < 12; i += 2) {
-    parts.push(
-      bytes[i].toString(16).toUpperCase().padStart(2, '0') +
-      bytes[i + 1].toString(16).toUpperCase().padStart(2, '0')
-    );
-  }
-  return parts.join('-');
-}
-
 let recoveryRefresh = 0;
+let oldPhones = false;
+let oldAddress = false;
+function showOldRecovery() {
+  $('recovery-old').hidden = !oldPhones && !oldAddress;
+  $('recovery-disable').hidden = !oldAddress;
+}
 async function refreshRecoveryReachability() {
   if (!desktopTransport) return;
   const seq = ++recoveryRefresh;
@@ -334,9 +307,13 @@ async function refreshRecoveryReachability() {
     const targets = await invoke('recovery_targets');
     if (seq !== recoveryRefresh) return;
     list.replaceChildren(...targets.map(recoveryTargetDetails));
-    if (!targets.length) list.textContent = 'No phones enrolled for recovery on this computer.';
+    oldPhones = targets.length > 0;
+    showOldRecovery();
   } catch {
-    if (seq === recoveryRefresh) list.textContent = 'Could not check enrolled phones. Refresh to try again.';
+    if (seq !== recoveryRefresh) return;
+    list.textContent = 'Could not check these phones. Reopen Pack to try again.';
+    oldPhones = true;
+    showOldRecovery();
   }
 }
 
@@ -684,156 +661,12 @@ function recoveryTargetDetails(device) {
   return details;
 }
 
-let inspectedReceiptState = null;
-
-function inspectRecoveryReceiptInput() {
-  if (!desktopTransport) return null;
-  const input = $('recovery-receipt-input');
-  const preview = $('recovery-receipt-preview');
-  const validation = $('recovery-enroll-validation');
-  const confirmBox = $('recovery-receipt-confirm');
-  const submit = $('recovery-enroll-submit');
-  if (!input || !preview || !validation || !confirmBox || !submit) return null;
-
-  const raw = input.value.trim();
-  inspectedReceiptState = null;
-  if (!raw) {
-    preview.hidden = true;
-    validation.hidden = true;
-    validation.textContent = '';
-    submit.disabled = true;
-    return null;
-  }
-
-  const showValidation = (msg) => {
-    validation.textContent = msg;
-    validation.hidden = false;
-    submit.disabled = true;
-  };
-
-  if (new TextEncoder().encode(raw).length > 3072) {
-    preview.hidden = true;
-    showValidation('Recovery receipt is too large.');
-    return null;
-  }
-
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    preview.hidden = true;
-    showValidation('Recovery receipt must be valid JSON.');
-    return null;
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    preview.hidden = true;
-    showValidation('Recovery receipt must be a JSON object.');
-    return null;
-  }
-  if (parsed.protocol !== 'remote-control/v1') {
-    preview.hidden = true;
-    showValidation('Unsupported recovery receipt protocol (expected remote-control/v1).');
-    return null;
-  }
-  if (!Array.isArray(parsed.capabilities) || !parsed.capabilities.includes('remote-control/v1')) {
-    preview.hidden = true;
-    showValidation('Recovery receipt is missing the remote-control/v1 capability.');
-    return null;
-  }
-  if (!isValidUuidV4(parsed.account_id) || !isValidUuidV4(parsed.receiver_id) || !isValidUuidV4(parsed.installation_id)) {
-    preview.hidden = true;
-    showValidation('Recovery receipt account_id, receiver_id, and installation_id must be valid lowercase UUIDv4 values.');
-    return null;
-  }
-  if (typeof parsed.product !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(parsed.product)) {
-    preview.hidden = true;
-    showValidation('Recovery receipt has an invalid product identifier.');
-    return null;
-  }
-  if (!Number.isInteger(parsed.enrollment_generation) || parsed.enrollment_generation < 1) {
-    preview.hidden = true;
-    showValidation('Recovery receipt enrollment_generation must be 1 or higher.');
-    return null;
-  }
-  if (!['armed', 'unreachable', 'unsupported'].includes(parsed.reachability)) {
-    preview.hidden = true;
-    showValidation('Recovery receipt has an invalid reachability value.');
-    return null;
-  }
-  if (typeof parsed.erase_allowed !== 'boolean' || typeof parsed.erase_after_unlink_consented !== 'boolean') {
-    preview.hidden = true;
-    showValidation('Recovery receipt permission flags must be booleans.');
-    return null;
-  }
-  if (parsed.erase_after_unlink_consented && !parsed.erase_allowed) {
-    preview.hidden = true;
-    showValidation('Recovery receipt cannot consent to post-unlink erase when erase_allowed is false.');
-    return null;
-  }
-  const ctrlPk = decodeCanonicalBase64Url(parsed.controller_public_key);
-  if (!ctrlPk || ctrlPk.length !== 32) {
-    preview.hidden = true;
-    showValidation('Recovery receipt controller_public_key is malformed.');
-    return null;
-  }
-  const deviceFingerprint = recoveryPublicKeyFingerprint(parsed.device_public_key);
-  if (!deviceFingerprint) {
-    preview.hidden = true;
-    showValidation('Recovery receipt device_public_key is malformed.');
-    return null;
-  }
-  const devSig = decodeCanonicalBase64Url(parsed.device_signature);
-  if (!devSig || devSig.length !== 64) {
-    preview.hidden = true;
-    showValidation('Recovery receipt device_signature is malformed.');
-    return null;
-  }
-
-  $('recovery-receipt-fingerprint').textContent = deviceFingerprint;
-  $('recovery-receipt-label').textContent = (typeof parsed.label === 'string' && parsed.label.trim()) ? parsed.label.trim() : 'Unnamed linked device';
-  $('recovery-receipt-product').textContent = parsed.product;
-  $('recovery-receipt-install').textContent = parsed.installation_id;
-  $('recovery-receipt-generation').textContent = String(parsed.enrollment_generation);
-  $('recovery-receipt-permissions').textContent = parsed.erase_allowed
-    ? (parsed.erase_after_unlink_consented
-      ? 'Lock and erase (post-unlink erase consented)'
-      : 'Lock and erase (only while linked)')
-    : 'Lock only';
-  $('recovery-receipt-reachability').textContent = parsed.reachability;
-  preview.hidden = false;
-
-  if (!recoveryKeyInfo) {
-    showValidation('Create a local owner recovery key above before enrolling a recovery receipt.');
-    return null;
-  }
-  if (parsed.controller_public_key !== recoveryKeyInfo.public_key) {
-    showValidation('This receipt’s controller public key does not match this computer’s owner recovery key.');
-    return null;
-  }
-
-  validation.hidden = true;
-  validation.textContent = '';
-  inspectedReceiptState = { raw, parsed, deviceFingerprint };
-  submit.disabled = recoveryBusy || !confirmBox.checked;
-  return inspectedReceiptState;
-}
-
 function showRecoveryKey(info) {
   recoveryKeyInfo = info || null;
   if (!desktopTransport) return;
+  $('recovery-key-state').hidden = true;
   $('recovery-key-facts').hidden = !recoveryKeyInfo;
-  if (recoveryKeyInfo) {
-    say($('recovery-key-state'), 'Passphrase-encrypted owner recovery key is stored locally on this computer.');
-    $('recovery-public-key').textContent = recoveryKeyInfo.public_key;
-    $('recovery-fingerprint').textContent = recoveryKeyInfo.fingerprint;
-    $('recovery-keygen').textContent = 'Rotate owner recovery key';
-  } else {
-    say($('recovery-key-state'), 'No owner recovery key created on this computer yet.');
-    $('recovery-public-key').textContent = '';
-    $('recovery-fingerprint').textContent = '';
-    $('recovery-keygen').textContent = 'Create owner recovery key';
-  }
-  inspectRecoveryReceiptInput();
+  $('recovery-fingerprint').textContent = recoveryKeyInfo?.fingerprint || '';
 }
 
 async function refreshRecoveryKey() {
@@ -943,157 +776,249 @@ $('recovery-lock-ok')?.addEventListener('click', () => finishLockPrompt(true));
 $('recovery-lock-dialog')?.addEventListener('cancel', (event) => { event.preventDefault(); finishLockPrompt(false); });
 $('recovery-lock-dialog')?.addEventListener('click', (event) => { if (event.target === $('recovery-lock-dialog')) finishLockPrompt(false); });
 
-if (desktopTransport) {
-  const originField = $('recovery-origin');
-  const portField = $('recovery-port');
-  const saveEndpoint = async enabled => {
-    const endpoint = enabled ? { origin: originField.value.trim(), port: Number(portField.value) } : null;
-    try {
-      await invoke('configure_recovery_endpoint', { endpoint });
-      if (!enabled) originField.value = '';
-      feedback('recovery-config-msg', 'Restart Pack background services to apply this change. Changing the address also requires updating the phone.', 'ok');
-    } catch (error) {
-      feedback('recovery-config-msg', errorDetail(error) || 'Could not save recovery settings.', 'bad');
-    }
+const PHONE_EDITIONS = { 'collieim-android': 'Collie IM', 'collieim-android-trailblazer': 'TrailBlazer Beta' };
+// A push server may still hold an erase for this long after Pack stops sending it.
+const ERASE_IN_FLIGHT_SECONDS = 6 * 3600 + 60;
+let remotePhones = [];
+let remoteShown = '';
+
+function phoneName(phone) {
+  return phone.label?.trim() || PHONE_EDITIONS[phone.product] || 'Phone';
+}
+
+/** Must match what Pack's core expects. */
+function phoneConfirmation(phone) {
+  return phone.label?.trim() || phone.installation_id.slice(-8);
+}
+
+function remoteCommandText(command, now = Date.now() / 1000) {
+  const name = command.action === 'lock' ? 'Lock' : 'Erase';
+  const time = (seconds) => new Date(seconds * 1000).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
+  if (command.state === 'cancelled') {
+    const until = (command.last_sent_at || 0) + ERASE_IN_FLIGHT_SECONDS;
+    if (command.action !== 'erase' || until <= now) return null;
+    return `Erase cancelled. It was already sent, so it can still run until ${time(until)}.`;
+  }
+  if (command.state === 'superseded') return null;
+  if (command.state === 'expired') return `${name} expired${command.last_sent_at ? `. Last sent ${time(command.last_sent_at)}` : ' before it could be sent'}.`;
+  if (command.state === 'failed') return `${name} could not be sent.`;
+  const repeats = command.until_cancelled ? ' Pack sends it again until you cancel.' : '';
+  if (command.last_sent_at) return `${name} sent ${time(command.last_sent_at)}. The phone cannot confirm it.${repeats}`;
+  return `${name} waiting to be sent.`;
+}
+
+function openErase(phone) {
+  return phone.commands.find((c) => c.action === 'erase' && c.until_cancelled && ['queued', 'sent'].includes(c.state));
+}
+
+function remotePhoneCard(phone) {
+  const card = document.createElement('section');
+  card.className = 'device-recovery-status remote-phone';
+  const add = (tag, text, className) => {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    node.textContent = text;
+    card.append(node);
+    return node;
   };
-  $('recovery-enable')?.addEventListener('click', () => saveEndpoint(true));
-  $('recovery-disable')?.addEventListener('click', () => saveEndpoint(false));
-  void invoke('recovery_endpoint').then(endpoint => {
-    if (endpoint && !originField.value) {
-      originField.value = endpoint.origin;
-      portField.value = endpoint.port;
-    }
-  }).catch(() => feedback('recovery-config-msg', 'Could not load recovery settings.', 'bad'));
-  $('recovery-keygen')?.addEventListener('click', async ({ currentTarget }) => {
-    if (recoveryBusy) return;
-    const isRotate = !!recoveryKeyInfo;
-    const paragraphs = isRotate ? [
-      'Creating a new owner recovery key replaces the encrypted private signing key stored on this computer.',
-      'Any linked device still holding the old public key will reject new recovery commands until you pair the new public key on that device.',
-      'Your passphrase encrypts the key on disk and is never saved or echoed.'
-    ] : [
-      'Choose a passphrase to encrypt your local owner recovery signing key on this computer.',
-      'Your passphrase is never stored or echoed and must be entered each time you sign a lock or erase command.'
-    ];
-    const passphrase = await promptRecoveryKeygen({
-      title: isRotate ? 'Rotate owner recovery key?' : 'Create owner recovery key',
-      confirmLabel: isRotate ? 'Rotate key' : 'Create key',
-      trigger: currentTarget,
-      paragraphs
-    });
-    if (!passphrase) return;
-    recoveryBusy = true;
-    syncHostControls();
-    feedback('recovery-key-msg', '');
-    try {
-      const info = await invoke('recovery_keygen', { passphrase, replace: isRotate });
-      showRecoveryKey(info);
-      feedback('recovery-key-msg', 'Passphrase-sealed owner recovery key saved locally on this computer.', 'ok');
-    } catch (error) {
-      feedback('recovery-key-msg', errorDetail(error) || 'Could not create owner recovery key.', 'bad');
-    } finally {
-      recoveryBusy = false;
-      syncHostControls();
-    }
-  });
-  $('recovery-copy-key')?.addEventListener('click', async () => {
-    if (!recoveryKeyInfo?.public_key) return;
-    try {
-      await navigator.clipboard.writeText(recoveryKeyInfo.public_key);
-      feedback('recovery-key-msg', 'Owner recovery public key copied.', 'ok');
-    } catch {
-      feedback('recovery-key-msg', 'Could not copy the public key. Select and copy it manually.', 'bad');
-    }
-  });
-  $('recovery-reachability-refresh')?.addEventListener('click', () => {
-    void refreshRecoveryReachability();
-  });
-  $('recovery-enroll-toggle')?.addEventListener('click', () => {
-    const form = $('recovery-enroll-form');
-    const toggle = $('recovery-enroll-toggle');
-    if (!form || !toggle) return;
-    const opening = form.hidden;
-    form.hidden = !opening;
-    toggle.setAttribute('aria-expanded', String(opening));
-    if (opening) {
-      feedback('recovery-enroll-msg', '');
-      $('recovery-receipt-input')?.focus();
-    }
-  });
-  $('recovery-enroll-cancel')?.addEventListener('click', () => {
-    const form = $('recovery-enroll-form');
-    const toggle = $('recovery-enroll-toggle');
-    if (form) form.hidden = true;
-    if (toggle) toggle.setAttribute('aria-expanded', 'false');
-    if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
-    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
-    inspectRecoveryReceiptInput();
-    toggle?.focus();
-  });
-  $('recovery-receipt-load')?.addEventListener('click', () => {
-    $('recovery-receipt-file')?.click();
-  });
-  $('recovery-receipt-file')?.addEventListener('change', async ({ currentTarget }) => {
-    const file = currentTarget.files?.[0];
-    currentTarget.value = '';
-    if (!file) return;
-    feedback('recovery-enroll-msg', '');
-    if (file.size > 3072) {
-      if ($('recovery-receipt-preview')) $('recovery-receipt-preview').hidden = true;
-      if ($('recovery-enroll-validation')) {
-        $('recovery-enroll-validation').textContent = 'Selected receipt file is too large (max 3072 bytes).';
-        $('recovery-enroll-validation').hidden = false;
+  const row = document.createElement('div');
+  row.className = 'row';
+  const button = (text, className, action) => {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.className = `${className} device-recovery-action`;
+    node.textContent = text;
+    node.setAttribute('aria-label', `${text.replace('…', '')}: ${phoneName(phone)}`);
+    node.disabled = recoveryBusy;
+    node.addEventListener('click', () => action(node));
+    row.append(node);
+  };
+
+  add('strong', phoneName(phone));
+  const waiting = phone.state !== 'approved';
+  const allowed = [phone.lock_allowed && 'lock', phone.erase_allowed && 'erase'].filter(Boolean).join(' and ');
+  if (waiting) {
+    add('p', `Wants to be paired. This computer could ${allowed || 'do nothing yet'}.`);
+    const code = add('p', 'Phone code: ');
+    code.append(Object.assign(document.createElement('code'), { textContent: phone.fingerprint }));
+    button('Approve…', '', (node) => approvePhone(phone, node));
+    button('Ignore', 'secondary', (node) => removePhone(phone, node));
+  } else {
+    if (!allowed) add('p', 'Remote lock and erase are both off on this phone.');
+    if (!phone.signal_linked) add('p', 'Not linked to Signal here. Remote lock and erase still work.');
+    if (phone.address_gone) add('p', 'The phone’s push address stopped working. Commands wait until Collie IM reports a new one.', 'bad');
+    if (phone.lock_allowed) button('Lock…', 'secondary', (node) => sendToPhone(phone, 'lock', node));
+    if (phone.erase_allowed && !openErase(phone)) button('Erase…', 'danger', (node) => sendToPhone(phone, 'erase', node));
+    for (const command of phone.commands.slice(0, 5)) {
+      const text = remoteCommandText(command);
+      if (text) add('p', text);
+      if (['queued', 'sent'].includes(command.state)) {
+        const name = command.action === 'lock' ? 'Cancel lock' : 'Cancel erase';
+        button(name, 'secondary', () => remoteChange('remote_cancel', { commandId: command.command_id }));
       }
-      if ($('recovery-enroll-submit')) $('recovery-enroll-submit').disabled = true;
-      return;
     }
-    try {
-      const text = await file.text();
-      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = text;
-      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
-      inspectRecoveryReceiptInput();
-    } catch {
-      feedback('recovery-enroll-msg', 'Could not read the selected receipt file.', 'bad');
-    }
-  });
-  $('recovery-receipt-input')?.addEventListener('input', () => {
-    if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
-    feedback('recovery-enroll-msg', '');
-    inspectRecoveryReceiptInput();
-  });
-  $('recovery-receipt-confirm')?.addEventListener('change', () => {
-    inspectRecoveryReceiptInput();
-  });
-  $('recovery-enroll-submit')?.addEventListener('click', async () => {
+    button('Remove…', 'secondary', (node) => removePhone(phone, node));
+  }
+  card.append(row);
+  return card;
+}
+
+function showRemotePhones(phones) {
+  // Redrawing would take the focus away, so only do it for a change.
+  const next = JSON.stringify([phones, recoveryBusy]);
+  if (next === remoteShown) return;
+  remoteShown = next;
+  remotePhones = phones;
+  $('remote-phones').replaceChildren(...phones.map(remotePhoneCard));
+}
+
+async function refreshRemotePhones() {
+  if (!desktopTransport || recoveryBusy) return;
+  try {
+    const phones = await invoke('remote_phones');
     if (recoveryBusy) return;
-    const inspected = inspectRecoveryReceiptInput();
-    if (!inspected || !$('recovery-receipt-confirm')?.checked) return;
-    recoveryBusy = true;
+    $('recovery-key-state').hidden = true;
+    showRemotePhones(phones);
+  } catch (error) {
+    say($('recovery-key-state'), errorDetail(error) || 'Could not load the paired phones.', 'bad');
+    $('recovery-key-state').hidden = false;
+  }
+}
+
+/** Returns false when it failed, after showing why. */
+async function remoteChange(command, args, done = '') {
+  if (recoveryBusy) return false;
+  recoveryBusy = true;
+  showRemotePhones(remotePhones);
+  syncHostControls();
+  feedback('recovery-key-msg', '');
+  let ok = true;
+  try {
+    await invoke(command, args);
+    if (done) feedback('recovery-key-msg', done, 'ok');
+  } catch (error) {
+    ok = false;
+    feedback('recovery-key-msg', errorDetail(error) || 'This did not work. Try again.', 'bad');
+  } finally {
+    recoveryBusy = false;
     syncHostControls();
-    feedback('recovery-enroll-msg', '');
+  }
+  await refreshRemotePhones();
+  return ok;
+}
+
+async function approvePhone(phone, trigger) {
+  const accepted = await confirmAction({
+    title: `Approve ${phoneName(phone)}?`,
+    confirmLabel: 'The codes match',
+    trigger,
+    paragraphs: [`Phone code: ${phone.fingerprint}`, 'Approve only if Collie IM on your phone shows exactly this phone code.']
+  });
+  if (!accepted) return;
+  const args = { installationId: phone.installation_id, fingerprint: phone.fingerprint };
+  if (await remoteChange('remote_approve', args, `${phoneName(phone)} is paired.`)) $('remote-add-box').hidden = true;
+}
+
+async function removePhone(phone, trigger) {
+  const pending = openErase(phone);
+  const accepted = await confirmAction({
+    title: `Remove ${phoneName(phone)}?`,
+    confirmLabel: 'Remove phone',
+    trigger,
+    paragraphs: [
+      ...(pending ? ['An erase is still waiting for this phone. Removing the phone cancels that erase.'] : []),
+      'This computer will no longer be able to lock or erase it. To undo this, you need the phone.'
+    ]
+  });
+  if (accepted) await remoteChange('remote_remove', { installationId: phone.installation_id });
+}
+
+async function sendToPhone(phone, action, trigger) {
+  const name = phoneName(phone);
+  const answer = action === 'lock'
+    ? await confirmRecoveryLock({
+      title: `Lock Collie IM on ${name}?`,
+      trigger,
+      paragraphs: ['Collie IM then needs its passphrase to open. If the phone stays offline for 24 hours, the lock is dropped.']
+    })
+    : await confirmRecoveryErase({
+      title: `Erase Collie IM on ${name}?`,
+      trigger,
+      allowedConfirmations: [phoneConfirmation(phone)],
+      expectedHint: phoneConfirmation(phone),
+      paragraphs: [
+        'This permanently erases all Collie IM messages, keys and settings on the phone. It does not erase the rest of the phone.',
+        'If the phone is offline, Pack keeps trying until you cancel. The phone cannot confirm the erase.'
+      ]
+    });
+  if (!answer) return;
+  const secret = action === 'lock' ? { passphrase: answer } : answer;
+  await remoteChange('remote_send', { installationId: phone.installation_id, action, ...secret });
+}
+
+async function chooseRecoveryKey(trigger, replace) {
+  const passphrase = await promptRecoveryKeygen({
+    title: replace ? 'Replace this computer’s key?' : 'Choose a passphrase',
+    confirmLabel: replace ? 'Replace key' : 'Continue',
+    trigger,
+    paragraphs: replace
+      ? ['Every paired phone stops accepting commands from this computer until you pair it again.']
+      : ['Pack asks for this passphrase each time you lock or erase a phone. It cannot be recovered if you forget it.']
+  });
+  if (!passphrase || !await remoteChange('recovery_keygen', { passphrase, replace })) return false;
+  $('remote-add-box').hidden = true;
+  await refreshRecoveryKey();
+  return !!recoveryKeyInfo;
+}
+
+if (desktopTransport) {
+  $('remote-add').addEventListener('click', async ({ currentTarget }) => {
+    if (recoveryBusy || (!recoveryKeyInfo && !await chooseRecoveryKey(currentTarget, false))) return;
     try {
-      const res = await invoke('recovery_enroll_receipt', { receiptJson: inspected.raw });
-      const form = $('recovery-enroll-form');
-      const toggle = $('recovery-enroll-toggle');
-      if (form) form.hidden = true;
-      if (toggle) toggle.setAttribute('aria-expanded', 'false');
-      if ($('recovery-receipt-input')) $('recovery-receipt-input').value = '';
-      if ($('recovery-receipt-confirm')) $('recovery-receipt-confirm').checked = false;
-      inspectRecoveryReceiptInput();
-      const fp = res?.device_fingerprint || inspected.deviceFingerprint;
-      const relayNote = res?.relay_confirmed
-        ? `Confirmed with CollieSocket (grant revision ${res.grant_revision ?? '1'}).`
-        : 'Saved locally (CollieSocket relay configuration is not initialized yet).';
-      feedback('recovery-enroll-msg', `Enrolled recovery receipt for device fingerprint ${fp}. ${relayNote}`, 'ok');
-      void refreshRecoveryReachability();
-      void refreshHosting();
+      const shown = await invoke('remote_add_phone');
+      drawPairingQr(shown.size, shown.path, $('remote-qr'));
+      $('remote-code').textContent = shown.code;
+      $('remote-add-box').hidden = false;
+      feedback('recovery-key-msg', '');
     } catch (error) {
-      feedback('recovery-enroll-msg', errorDetail(error) || 'Could not enroll recovery receipt.', 'bad');
-    } finally {
-      recoveryBusy = false;
-      syncHostControls();
+      feedback('recovery-key-msg', errorDetail(error) || 'Could not show the code.', 'bad');
     }
   });
+  $('remote-add-close').addEventListener('click', () => {
+    $('remote-add-box').hidden = true;
+    $('remote-add').focus();
+  });
+  $('remote-copy').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText($('remote-code').textContent);
+      feedback('recovery-key-msg', 'Code copied.', 'ok');
+    } catch {
+      feedback('recovery-key-msg', 'Could not copy the code. Select it and copy it yourself.', 'bad');
+    }
+  });
+  $('remote-paste').addEventListener('click', async () => {
+    const added = await remoteChange('remote_paste', { details: $('remote-details').value }, 'Phone added. Compare its code and approve it.');
+    if (added) $('remote-details').value = '';
+  });
+  $('recovery-keygen').addEventListener('click', ({ currentTarget }) => {
+    if (!recoveryBusy) void chooseRecoveryKey(currentTarget, true);
+  });
+  $('recovery-disable').addEventListener('click', async () => {
+    try {
+      await invoke('configure_recovery_endpoint', { endpoint: null });
+      oldAddress = false;
+      $('recovery-disable').hidden = true;
+      feedback('recovery-config-msg', 'Restart Pack background services to apply this.', 'ok');
+    } catch (error) {
+      feedback('recovery-config-msg', errorDetail(error) || 'Could not turn it off.', 'bad');
+    }
+  });
+  void invoke('recovery_endpoint').then((endpoint) => {
+    oldAddress = !!endpoint;
+    showOldRecovery();
+  }).catch(() => {});
+  $('recovery-key-panel').addEventListener('toggle', () => { void refreshRemotePhones(); });
+  setInterval(() => { if ($('recovery-key-panel').open && !document.hidden) void refreshRemotePhones(); }, 5000);
 }
 
 function finishEraseConfirm(confirmed) {
@@ -1569,12 +1494,7 @@ function syncHostControls() {
     button.disabled = any || recoveryBusy || button.dataset.modeDisabled === '1';
   }
   if ($('recovery-keygen')) $('recovery-keygen').disabled = recoveryBusy;
-  if ($('recovery-enroll-toggle')) $('recovery-enroll-toggle').disabled = recoveryBusy;
-  if ($('recovery-receipt-load')) $('recovery-receipt-load').disabled = recoveryBusy;
-  if ($('recovery-reachability-refresh')) $('recovery-reachability-refresh').disabled = recoveryBusy;
-  if ($('recovery-enroll-submit')) {
-    $('recovery-enroll-submit').disabled = recoveryBusy || !inspectedReceiptState || !$('recovery-receipt-confirm')?.checked;
-  }
+  for (const id of ['remote-add', 'remote-paste']) if ($(id)) $(id).disabled = recoveryBusy;
   if (desktopTransport) showBarkup(hosting);
   updatePairingControls();
 }
@@ -2474,6 +2394,40 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+
+// Codes with a lot of data are too fine to scan at the size that fits beside the text.
+const largeQr = $('qr-dialog');
+let largeQrSource = null;
+function syncLargeQr() {
+  if (!largeQrSource) return;
+  // The code was hidden, expired or finished underneath.
+  if (!largeQrSource.getClientRects().length || !largeQrSource.hasChildNodes()) return largeQr.close();
+  const copy = $('qr-large');
+  if (copy.innerHTML === largeQrSource.innerHTML) return;
+  copy.setAttribute('viewBox', largeQrSource.getAttribute('viewBox'));
+  copy.setAttribute('aria-label', largeQrSource.getAttribute('aria-label'));
+  copy.innerHTML = largeQrSource.innerHTML;
+}
+function openLargeQr(svg) {
+  largeQrSource = svg;
+  largeQr.showModal();
+  syncLargeQr();
+}
+largeQr.addEventListener('close', () => {
+  largeQrSource = null;
+  $('qr-large').replaceChildren();
+});
+largeQr.addEventListener('click', () => largeQr.close());
+setInterval(syncLargeQr, 500);
+for (const svg of document.querySelectorAll('.phone-link svg')) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary qr-enlarge';
+  button.textContent = 'Enlarge QR code';
+  button.addEventListener('click', () => openLargeQr(svg));
+  svg.addEventListener('click', () => openLargeQr(svg));
+  svg.after(button);
+}
 $('use-molly').addEventListener('click', () => { $('molly-panel').open = true; });
 
 const mirror = $('mirror-dialog');
@@ -3185,5 +3139,6 @@ tick();
 if (desktopTransport) {
   void refreshRecoveryKey();
   void refreshRecoveryReachability();
+  void refreshRemotePhones();
 }
 setInterval(tick, 2000);

@@ -255,7 +255,20 @@ const server = http.createServer(async (req, res) => {
       enrollment_generation: 1, unlinked: state === 'unlinked', messaging_active: !index, reachability: index ? 'armed' : 'unsupported',
       erase_allowed: Boolean(index), erase_after_unlink_consented: Boolean(index)
     }));
-    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    const at = Math.floor(Date.now() / 1000);
+    const remotePhone = (index, more) => ({
+      installation_id: ids[index], product: 'collieim-android-trailblazer', label: '', state: 'approved', generation: 1,
+      fingerprint: '89AB-CDEF-0123-4567-89AB-CDEF', lock_allowed: true, erase_allowed: true, signal_linked: true,
+      address_gone: false, commands: [], ...more
+    });
+    const remotePhones = [
+      remotePhone(0, { label: 'New phone', state: 'waiting' }),
+      remotePhone(1, { label: 'Lost phone', signal_linked: false, commands: [{
+        command_id: ids[4], action: 'erase', until_cancelled: true, state: 'sent', last_sent_at: at - 60
+      }] }),
+      remotePhone(2, { lock_allowed: false })
+    ];
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command.startsWith('remote_')){(window.remoteCalls??=[]).push([command,args]);if(command==='remote_phones')return window.remotePhonesFixture??${JSON.stringify(remotePhones)};if(command==='remote_add_phone')return {code:'c3ludGhldGljLXB1YmxpYy1rZXktZm9yLXRoZS10ZXN0',fingerprint:'0123-4567-89AB-CDEF-0123-4567',size:32,path:'M1 1h30v30h-30z'};return {}}if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
@@ -517,9 +530,8 @@ try {
   await waitFor(() => evaluate("location.hash === '#enroll/add' && !document.querySelector('#pair-page').hidden"), 'account page did not open');
   assert.match(await evaluate("document.querySelector('#pair-intro').innerText"), /primary phone/);
   assert.equal(await evaluate("document.querySelector('#pair-new').textContent"), 'Show account QR');
-  // The only file picker belongs to desktop recovery, never to account pairing.
-  assert.deepEqual(await evaluate("[...document.querySelectorAll('#enroll input[type=file]')].map(input => input.id)"), ['recovery-receipt-file']);
-  assert.equal(await evaluate("!!document.querySelector('#account-home[hidden] #recovery-key-panel[data-capability=desktop] #recovery-receipt-file[hidden]')"), true);
+  assert.equal(await evaluate("document.querySelector('#enroll input[type=file]')"), null, 'account pairing never asks for a file');
+  assert.equal(await evaluate("!!document.querySelector('#account-home[hidden] #recovery-key-panel[data-capability=desktop]')"), true);
   assert.equal(await evaluate("document.querySelector('#pair-page input[type=file], #manual-setup, #pair-host-label, #pair-consent, #pair-offer-json, #pair-receipt')"), null);
   assert.equal(await evaluate("!document.querySelector('.add-linked')"), true);
   assert.equal(await evaluate("document.querySelector('#pair-fallback').hidden"), true);
@@ -1081,6 +1093,55 @@ try {
       reachability:'unreachable',pending:['queued','accepted_by_provider'].map((state,i) => ({command_id:String(i),state,action:'erase'}))});
     return [d.querySelectorAll('.device-recovery-cancel').length,d.querySelector('.device-recovery-erase').parentElement.hidden];
   })()`), [2,true], 'offline listener must keep cancellation for every pending command');
+  await waitFor(() => evaluate("document.querySelectorAll('.remote-phone').length === 3"), 'phones for remote lock and erase did not load');
+  const phoneButtons = (index) => evaluate(`[...document.querySelectorAll('.remote-phone')[${index}].querySelectorAll('button')].map(b => b.textContent)`);
+  assert.deepEqual(await phoneButtons(0), ['Approve…', 'Ignore'], 'a phone must be approved before anything can be sent');
+  assert.deepEqual(await phoneButtons(1), ['Lock…', 'Cancel erase', 'Remove…'], 'a waiting erase must offer cancel, not a second erase');
+  assert.deepEqual(await phoneButtons(2), ['Erase…', 'Remove…'], 'only what the phone allows may be offered');
+  assert.match(await evaluate("document.querySelectorAll('.remote-phone')[1].innerText || document.querySelectorAll('.remote-phone')[1].textContent"), /Not linked to Signal here.*cannot confirm it.*until you cancel/s);
+  assert.deepEqual(await evaluate(`(() => {
+    const now = 1000000, c = { action: 'erase', until_cancelled: true, state: 'cancelled' };
+    return [remoteCommandText({ ...c, last_sent_at: now - 60 }, now).includes('can still run until'),
+      remoteCommandText({ ...c, last_sent_at: now - 7 * 3600 }, now), remoteCommandText({ ...c, state: 'queued' }, now)];
+  })()`), [true, null, 'Erase waiting to be sent.'], 'cancelling must say how long a sent erase can still run');
+  // Approving sends exactly the code that was shown for comparison.
+  await evaluate("location.hash = 'enroll'; $('recovery-key-panel').open = true; document.querySelector('.remote-phone button').click()");
+  await waitFor(() => evaluate("$('confirm-dialog').open && $('confirm-body').textContent.includes('89AB-CDEF-0123-4567-89AB-CDEF')"), 'approval did not show the phone code');
+  await evaluate("$('confirm-ok').click()");
+  await waitFor(() => evaluate("window.remoteCalls.some(([c]) => c === 'remote_approve')"), 'approval was not sent');
+  assert.deepEqual(await evaluate("window.remoteCalls.find(([c]) => c === 'remote_approve')[1]"),
+    { installationId: ids[0], fingerprint: '89AB-CDEF-0123-4567-89AB-CDEF' });
+  // An erase needs both the phone's name and the passphrase.
+  await waitFor(() => evaluate("!recoveryBusy"), 'approval did not finish');
+  await evaluate("document.querySelectorAll('.remote-phone')[2].querySelector('button').click()");
+  await waitFor(() => evaluate("$('recovery-erase-dialog').open"), 'erase did not ask for confirmation');
+  const typeInto = (id, value) => evaluate(`$('${id}').value = ${JSON.stringify(value)}; $('${id}').dispatchEvent(new Event('input'))`);
+  await typeInto('recovery-erase-passphrase-input', 'synthetic');
+  assert.equal(await evaluate("$('recovery-erase-ok').disabled"), true);
+  await typeInto('recovery-erase-confirm-input', ids[2].slice(-8));
+  await evaluate("$('recovery-erase-ok').click()");
+  await waitFor(() => evaluate("window.remoteCalls.some(([c]) => c === 'remote_send')"), 'erase was not sent');
+  assert.deepEqual(await evaluate("window.remoteCalls.find(([c]) => c === 'remote_send')[1]"),
+    { installationId: ids[2], action: 'erase', confirmation: ids[2].slice(-8), passphrase: 'synthetic' });
+  await waitFor(() => evaluate("!recoveryBusy"), 'erase did not finish');
+  // Every QR can fill the window, follows its source and closes with it.
+  assert.equal(await evaluate("document.querySelectorAll('.phone-link svg').length === document.querySelectorAll('.qr-enlarge').length"), true);
+  await evaluate("$('remote-add').click()");
+  await waitFor(() => evaluate("!$('remote-add-box').hidden"), 'the code for a new phone was not shown');
+  const smallQr = await evaluate("$('remote-qr').getBoundingClientRect().width");
+  await evaluate("$('remote-qr').nextElementSibling.click()");
+  const [large, windowWidth, windowHeight] = await evaluate("(() => { const r = $('qr-large').getBoundingClientRect(); return [Math.min(r.width, r.height), innerWidth, innerHeight]; })()");
+  assert.ok(large > smallQr && large >= Math.min(windowWidth, windowHeight - 80), 'the enlarged QR does not fill the window');
+  if (process.env.PACK_RECOVERY_SCREENSHOTS) {
+    const { data } = await cdp('Page.captureScreenshot', {});
+    await writeFile(path.join(process.env.PACK_RECOVERY_SCREENSHOTS, 'qr-large.png'), Buffer.from(data, 'base64'));
+  }
+  await evaluate("drawPairingQr(40, 'M2 2h1v1h-1z', $('remote-qr'))");
+  await waitFor(() => evaluate("$('qr-large').innerHTML.includes('M2 2h1v1h-1z')"), 'the enlarged QR did not follow a new code');
+  await evaluate("$('remote-add-box').hidden = true");
+  await waitFor(() => evaluate("!$('qr-dialog').open"), 'the enlarged QR outlived its code');
+  await evaluate("location.hash = 'kup'");
+  await waitFor(() => evaluate("!$('kup').hidden"), 'could not return to background settings');
   assert.equal(await evaluate("recoveryDeliveryText('acked','rejected')"), 'The phone rejected the request.');
   assert.equal(await evaluate("document.querySelector('#kde-whistle-status').closest('article').hidden"), false, 'desktop transport must show the KDE job');
   assert.equal(await evaluate("document.querySelector('#phone-whistle-status').textContent"), 'Off (optional)', 'phone server state must be independent from KDE');
@@ -1089,7 +1150,8 @@ try {
   if (process.env.PACK_RECOVERY_SCREENSHOTS) {
     await evaluate("location.hash = 'enroll'");
     await waitFor(() => evaluate("!$('enroll').hidden && !$('account-home').hidden"), 'could not show recovery setup');
-    await evaluate("document.querySelectorAll('#recovery-key-panel, #recovery-key-panel details').forEach(d => d.open = true)");
+    await evaluate("$('recovery-key-panel').open = true; if ($('remote-add-box').hidden) $('remote-add').click()");
+    await waitFor(() => evaluate("!$('remote-add-box').hidden"), 'the code for a new phone was not shown');
     for (const width of [560, 360]) {
       await cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
       await evaluate('document.fonts.ready.then(() => window.scrollTo(0, 0))');

@@ -181,9 +181,11 @@ pair_listener() {
 pair_listener_open() { [[ -n "$(pair_listener)" ]]; }
 pair_listener_closed() { [[ -z "$(pair_listener)" ]]; }
 pair_listener_closed || fail "pairing listener was running before the user selected Pair phone"
-open_view 3
+open_view 2
+xdotool key --clearmodifiers Tab Return # Add account
+sleep 1
 shot "6-devices-before-pairing"
-xdotool key --clearmodifiers Tab Return
+xdotool key --clearmodifiers Tab Tab Return # past the back link
 # Pairing goes over Signal. Signal is unreachable here, so Pack falls back to an offline QR, never to a LAN port.
 # A QR makes the area below the pairing buttons much darker than text alone does.
 pair_qr_shown() {
@@ -195,11 +197,13 @@ pair_qr_hidden || fail "a pairing QR was shown before the user selected Pair pho
 waitfor 60 pair_qr_shown || { shot "6-devices-pairing"; fail "Pair phone did not show a QR"; }
 pair_listener_closed || fail "Pair phone opened a LAN listener without an explicit listen address"
 shot "6-devices-pairing"
-# Re-enter Devices to focus the heading, then pass New QR to reach Cancel.
+# Re-enter Add account to focus the heading, then pass the back link and New QR to reach Cancel.
+open_view 1
 open_view 2
-open_view 3
+xdotool key --clearmodifiers Tab Return
+sleep 1
 pair_qr_shown || fail "the QR was gone before Cancel"
-xdotool key --clearmodifiers Tab Tab Return
+xdotool key --clearmodifiers Tab Tab Tab Return
 waitfor 15 pair_qr_hidden || { shot "6-devices-cancelled"; fail "Cancel did not remove the QR"; }
 shot "6-devices-cancelled"
 note "Pair phone showed a QR without opening a LAN listener; Cancel removed it"

@@ -448,7 +448,7 @@ impl Files {
         if !key.is_file() {
             let _ = fs::remove_file(&pubkey);
             let mut private = ssh_key::PrivateKey::random(
-                &mut ssh_key::rand_core::OsRng,
+                &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
                 ssh_key::Algorithm::Ed25519,
             )
             .map_err(|e| format!("cannot generate SSH key: {e}"))?;
@@ -1208,7 +1208,7 @@ mod tests {
             0o600
         );
         // Verify the generated private key parses cleanly as an OpenSSH Ed25519 key matching the public key.
-        let parsed = ssh_key::PrivateKey::read_openssh_file(&f.ssh_key()).unwrap();
+        let parsed = ssh_key::PrivateKey::read_openssh_file(f.ssh_key()).unwrap();
         assert_eq!(parsed.public_key().to_openssh().unwrap(), first);
     }
 

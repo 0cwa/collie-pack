@@ -4,7 +4,7 @@
 //! Collie IM recognizes a relay by this public key, not by an address, so every Pack install needs a key of its own,
 //! kept for as long as CollieSocket's database is. It lives next to that database and is removed with it.
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use p256::{elliptic_curve::sec1::ToEncodedPoint, SecretKey};
+use p256::{elliptic_curve::sec1::ToSec1Point, SecretKey};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -27,7 +27,7 @@ pub fn public_key(private: &str) -> Result<String, String> {
     }
     let secret =
         SecretKey::from_slice(&bytes).map_err(|_| "the VAPID key file is not a P-256 key")?;
-    Ok(URL_SAFE_NO_PAD.encode(secret.public_key().to_encoded_point(false).as_bytes()))
+    Ok(URL_SAFE_NO_PAD.encode(secret.public_key().to_sec1_point(false).as_bytes()))
 }
 
 /// Read the key at `path`, creating it (mode 0600, as CollieSocket insists) if it does not exist yet. Returns the

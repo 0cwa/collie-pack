@@ -17,18 +17,18 @@ desktop = ["dep:zbus"]
 headless = []
 
 [dependencies]
-base64 = "0.21"
+base64 = "0.23"
 colliesocket-recovery = { git = "https://github.com/0cwa/colliesocket", rev = "8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d" }
 getrandom = "0.4"
 libc = "0.2"
-p256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+p256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 qrcodegen = "1.8"
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
-ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "getrandom", "std"] }
+sha2 = "0.11"
+ssh-key = { version = "0.7", default-features = false, features = ["ed25519", "getrandom", "std"] }
 tempfile = "3"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 url = "2"
@@ -37,9 +37,9 @@ zeroize = "1"
 rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "5", optional = true }
+zbus = { version = "6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 uds_windows = "1.2"
 collie-windows-private-files = { git = "https://github.com/0cwa/colliesocket", rev = "80d1702c83a0b01f9090cf478fe3d2f6410603cf" }
-windows-sys = { version = "0.61", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+windows-sys = { version = "0.101", features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }

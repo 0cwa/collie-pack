@@ -47,7 +47,7 @@ jobs:
             tag: aa672a84b0d1
           - name: barkup
             file: Containerfile.barkup
-            tag: e43686c2f6a8
+            tag: 16fa38d0379c
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"
@@ -192,7 +192,7 @@ jobs:
             tag: aa672a84b0d1
           - name: barkup
             file: Containerfile.barkup
-            tag: e43686c2f6a8
+            tag: 16fa38d0379c
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"

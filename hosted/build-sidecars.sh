@@ -9,7 +9,7 @@ fi
 provider=$1 socket=$2 build=$3 out=$4
 provider_pin=aa672a84b0d104db7cbd209be8cac0ab3f8978bc
 socket_pin=9e9f48ce07da3cb05b1ebe398174b3244f2517a8
-barkup_pin=e43686c2f6a818d8f1c6b88ec751e95042c91942
+barkup_pin=16fa38d0379c7af1ffbf7131003b2a5c75a4867e
 
 check_output() {
     name=$1

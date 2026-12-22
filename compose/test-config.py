@@ -93,7 +93,7 @@ def check_compose_profiles():
             assert barkup["volumes"][0]["target"] == "/data"
             assert barkup["healthcheck"]["test"] == ["CMD", "/collie-barkup", "healthcheck"]
             assert "networks" not in barkup or "pack" not in barkup["networks"]
-            assert barkup["image"] == "localhost/collie-pack-barkup:e43686c2f6a8"
+            assert barkup["image"] == "localhost/collie-pack-barkup:16fa38d0379c"
             assert barkup["pull_policy"] == "missing"
             assert barkup["build"]["dockerfile"] == "Containerfile.barkup"
             assert barkup["build"]["args"]["BARKUP_REPO"] == "https://github.com/0cwa/collie-barkup.git"
@@ -118,7 +118,7 @@ def check_env_overrides():
         model = config("--profile", "caddy", "--profile", "barkup", env_file=Path(tmp.name).name)
     assert model["services"]["colliesocket"]["image"] == "ghcr.io/0cwa/collie-pack-colliesocket:9e9f48ce07da"
     assert model["services"]["whistle"]["image"] == "ghcr.io/0cwa/collie-pack-whistle:aa672a84b0d1"
-    assert model["services"]["barkup"]["image"] == "ghcr.io/0cwa/collie-pack-barkup:e43686c2f6a8"
+    assert model["services"]["barkup"]["image"] == "ghcr.io/0cwa/collie-pack-barkup:16fa38d0379c"
     assert model["services"]["caddy"]["image"] == "ghcr.io/0cwa/collie-pack-caddy:2.10"
     for name in ("colliesocket", "whistle", "barkup", "caddy"):
         assert model["services"][name]["pull_policy"] == "always", name
@@ -182,7 +182,7 @@ def check_quadlet_units():
 
     barkup = parse_quadlet(quadlet_dir / "collie-pack-barkup.container")
     check_common("barkup", barkup, "%h/.config/collie-pack/barkup.env")
-    assert section_values(barkup, "Container", "Image") == ["localhost/collie-pack-barkup:e43686c2f6a8"]
+    assert section_values(barkup, "Container", "Image") == ["localhost/collie-pack-barkup:16fa38d0379c"]
     assert section_values(barkup, "Container", "PublishPort") == ["127.0.0.1:18082:8082"]
     assert section_values(barkup, "Container", "HealthCmd") == ['["/collie-barkup", "healthcheck"]']
     assert not section_values(barkup, "Container", "Network")

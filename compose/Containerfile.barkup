@@ -1,6 +1,6 @@
 FROM docker.io/library/rust:1.90-alpine AS build
 ARG BARKUP_REPO=https://github.com/0cwa/collie-barkup.git
-ARG BARKUP_COMMIT=e43686c2f6a818d8f1c6b88ec751e95042c91942
+ARG BARKUP_COMMIT=16fa38d0379c7af1ffbf7131003b2a5c75a4867e
 RUN apk add --no-cache git musl-dev
 WORKDIR /src
 RUN git init . && git remote add origin "${BARKUP_REPO}" \

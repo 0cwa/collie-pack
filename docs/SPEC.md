@@ -226,7 +226,9 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
   has private storage and loopback pairing.
 - Pack for Android hosts independent sidecars on a spare phone without root
   or Docker. The foreground supervisor uses a private local socket for
-  administration and exposes no HTTP admin server.
+  administration and exposes no HTTP admin server. Its screens are native, and
+  its build takes the wording, colors, fonts and icon from `desktop/ui`. Put
+  text both apps show in `desktop/ui/shared.js`.
 
 ## Acceptance requirements
 

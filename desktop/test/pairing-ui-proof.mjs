@@ -450,7 +450,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#setup-next').disabled"), false);
   await evaluate("document.querySelector('#setup-next').click()");
   await waitFor(() => evaluate("location.hash === '#setup/pair' && !document.querySelector('#setup-panel-pair').hidden"), 'pair step was not URL-addressable');
-  assert.match(await evaluate("document.querySelector('#setup-panel-pair').innerText"), /CollieSocket as a linked device.*trust this computer.*CollieSocket encrypts notifications.*push server/s);
+  assert.match(await evaluate("document.querySelector('#setup-panel-pair').innerText"), /CollieSocket as a linked device.*trust the computer running Pack.*CollieSocket encrypts notifications.*push server/s);
   assert.match(await evaluate("document.querySelector('#pair-fallback').textContent"), /Share pairing request/);
   await evaluate("location.hash='#setup/test'");
   await waitFor(() => evaluate("!document.querySelector('#setup-recovery').hidden && document.querySelector('#setup-recovery-text').textContent.includes('Pair Collie IM')"), 'direct test step did not explain its pairing prerequisite');

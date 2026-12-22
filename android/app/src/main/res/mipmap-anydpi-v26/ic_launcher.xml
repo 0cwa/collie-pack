@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@drawable/ic_launcher_background" />
-    <foreground android:drawable="@drawable/ic_launcher_foreground" />
+    <!-- collie_icon comes from desktop/ui/assets at build time. The inset fits it to the visible 72 of 108 dp. -->
+    <foreground>
+        <inset android:drawable="@drawable/collie_icon" android:inset="16.67%" />
+    </foreground>
 </adaptive-icon>

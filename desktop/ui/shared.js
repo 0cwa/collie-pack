@@ -11,6 +11,14 @@ const packText = {
     "purpose": "Get notifications for Collie IM when there’s activity on your Signal account.",
     "privacy": "CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes."
   },
+  "service": {
+    "paused": "Paused",
+    "stopped": "Stopped",
+    "not_enrolled": "Waiting for a paired device",
+    "running": "Running",
+    "starting": "Starting…",
+    "restarting": "Restarting after an error"
+  },
   "provider": {
     "this_computer": "Using this {host}",
     "external": "Using an external push server",
@@ -47,7 +55,7 @@ const packText = {
   },
   "pairing": {
     "steps": "On your primary phone, open Collie IM and go to Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket, scan the QR, then tap Pair.",
-    "trust": "Pairing adds CollieSocket as a linked device on your Signal account. Only approve the request on your phone if you trust this {host}.",
+    "trust": "Pairing adds CollieSocket as a linked device on your Signal account. Only approve it if you trust the {host} running Pack.",
     "enlarge": "Enlarge QR code",
     "copy": "Copy pairing offer",
     "paste": "Paste pairing request",

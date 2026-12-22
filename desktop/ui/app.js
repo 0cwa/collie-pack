@@ -1207,12 +1207,13 @@ for (const link of document.querySelectorAll('nav a')) {
 }
 
 function sidecarText(s, { paused = false } = {}) {
-  if (paused) return ['Paused', ''];
-  if (!s || s.state === 'stopped') return ['Stopped', ''];
-  if (s.state === 'not-enrolled') return ['Waiting for a paired device', ''];
-  if (s.state === 'running') return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
-  if (s.last_exit && s.last_exit !== 'stopped') return [`Restarting after an error (${s.last_exit})`, 'bad'];
-  return ['Starting…', ''];
+  const text = packText.service;
+  if (paused) return [text.paused, ''];
+  if (!s || s.state === 'stopped') return [text.stopped, ''];
+  if (s.state === 'not-enrolled') return [text.not_enrolled, ''];
+  if (s.state === 'running') return s.responding ? [text.running, 'ok'] : [text.starting, ''];
+  if (s.last_exit && s.last_exit !== 'stopped') return [`${text.restarting} (${s.last_exit})`, 'bad'];
+  return [text.starting, ''];
 }
 
 const encryptedPush = packText.devices.encrypted;

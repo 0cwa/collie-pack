@@ -41,6 +41,10 @@ def main():
                 base = Path(folder).resolve() / src.stem
                 shutil.copy2(src, f"{base}-{triple}{suffix}")
                 bundle["externalBin"].append(str(base))
+        if target == "dmg":
+            # Sign ad hoc so macOS offers "Open Anyway" instead of calling the app damaged.
+            # APPLE_SIGNING_IDENTITY overrides this when a Developer ID is available.
+            bundle["macOS"] = {"signingIdentity": "-"}
         config = Path(folder).resolve() / "native.conf.json"
         config.write_text(json.dumps({"bundle": bundle}), encoding="utf-8")
         subprocess.run([*cli, "build", "--bundles", target, "--config", str(config), "--", "--locked"],

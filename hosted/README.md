@@ -30,7 +30,7 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
-The current hosted pins are CollieSocket `50e13b10c4bb0e20b7730f67db7d56000aa90e5b`
+The current hosted pins are CollieSocket `8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d`
 and the provider `aa672a84b0d104db7cbd209be8cac0ab3f8978bc`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
@@ -160,7 +160,7 @@ authenticated receipt; the command does not expose a public pairing route.
 "$data/bin/colliesocket" -c "$data/config.toml" pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/50e13b10c4bb0e20b7730f67db7d56000aa90e5b/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. The Collie Pack desktop UI is not part of this hosted flow.
 
@@ -227,10 +227,10 @@ a provider 2xx is not phone delivery.
 ## Phone and sender protocol reference
 
 The authoritative wire formats for the hosted sender pin
-`50e13b10c4bb0e20b7730f67db7d56000aa90e5b` are the pinned
-[pairing v1 contract](https://github.com/0cwa/colliesocket/blob/50e13b10c4bb0e20b7730f67db7d56000aa90e5b/contracts/pairing/v1/README.md),
-[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/50e13b10c4bb0e20b7730f67db7d56000aa90e5b/contracts/encrypted-push/v2/README.md)
-and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/50e13b10c4bb0e20b7730f67db7d56000aa90e5b/contracts/encrypted-push/v3/README.md),
+`8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d` are the pinned
+[pairing v1 contract](https://github.com/0cwa/colliesocket/blob/8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d/contracts/pairing/v1/README.md),
+[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d/contracts/encrypted-push/v2/README.md)
+and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d/contracts/encrypted-push/v3/README.md),
 including their linked schemas, fixtures, status codes, fixed errors and replay
 rules. The v3 introduction is stale: the hosted pin implements and advertises
 v3; the contract text alone does not prove a particular deployment or phone.
@@ -456,7 +456,7 @@ From a capped scratch filesystem, archive the pinned Socket revision and build
 the test binary (set paths for your local repositories and scratch directory):
 
 ```sh
-git -C /path/to/colliesocket archive 50e13b10c4bb0e20b7730f67db7d56000aa90e5b \
+git -C /path/to/colliesocket archive 8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d \
   -o /private/scratch/socket.tar
 mkdir /private/scratch/socket-source
 tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source

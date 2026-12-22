@@ -8,7 +8,7 @@ jobs:
   download-page-preview:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Capture the download page at desktop and phone widths
         run: |
           mkdir -p "$RUNNER_TEMP/flatpak-page"

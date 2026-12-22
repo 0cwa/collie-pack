@@ -2,14 +2,14 @@ name: collie-pack
 
 services:
   colliesocket:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:50e13b10c4bb
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-colliesocket:8d7e9fc0d2ad
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     build:
       context: .
       dockerfile: Containerfile.colliesocket
       args:
         COLLIESOCKET_REPO: ${COLLIESOCKET_REPO:-https://github.com/0cwa/colliesocket.git}
-        COLLIESOCKET_COMMIT: 50e13b10c4bb0e20b7730f67db7d56000aa90e5b
+        COLLIESOCKET_COMMIT: 8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       PUSH_ORIGIN: ${PUSH_ORIGIN:-https://push.example.org}
@@ -67,7 +67,7 @@ services:
       start_period: 5s
 
   cloudflare:
-    image: cloudflare/cloudflared:2026.10.7
+    image: cloudflare/cloudflared:2026.12.2
     profiles: [cloudflare]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}
@@ -139,7 +139,7 @@ services:
     networks: [pack]
 
   tailscale:
-    image: tailscale/tailscale:v1.92.3
+    image: tailscale/tailscale:v1.106.6
     profiles: [tailscale]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}

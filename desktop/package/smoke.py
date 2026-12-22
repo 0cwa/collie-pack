@@ -27,7 +27,7 @@ def smoke(image, root):
     env = dict(os.environ, HOME=str(root), XDG_DATA_HOME=str(root / "data"),
                XDG_RUNTIME_DIR=str(runtime))
     window = subprocess.Popen([image, "window"], env=env, start_new_session=True)
-    path = runtime / "app/dev.collie.Pack/supervisor.sock"
+    path = runtime / "app/im.collie.Pack/supervisor.sock"
     try:
         for _ in range(120):
             if window.poll() is not None:

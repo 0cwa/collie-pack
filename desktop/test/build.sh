@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the Flatpak bundle in a container (needs podman; run it through agent-heavy).
-# usage: build.sh <scratch dir> <dir with the pinned sidecars>   -> <scratch>/work/dev.collie.Pack.flatpak
+# usage: build.sh <scratch dir> <dir with the pinned sidecars>   -> <scratch>/work/im.collie.Pack.flatpak
 # Runtimes (GNOME 51 Platform and Sdk, rust-stable extension: about 1.8 GB to download, 5.4 GB installed) go into the
 # throwaway HOME <scratch>/fphome and are reused by later runs. Nothing is installed on the host.
 set -eu
@@ -24,10 +24,10 @@ podman exec -e HOME=/fphome $C bash -c '
   set -e
   rm -rf /work/src && mkdir -p /work/src && cp -r /desktop/. /work/src/ && rm -rf /work/src/target
   mkdir -p /work/src/flatpak/sidecars && cp /bins/collie-whistle /bins/colliesocket /bins/collie-barkup /work/src/flatpak/sidecars/
-  if [ -d /host-cargo/registry ]; then python3 -c "from pathlib import Path; p=Path(\"/work/src/flatpak/dev.collie.Pack.yml\"); s=p.read_text(); old=\"        - --share=network\"+chr(10); new=old+\"        - --filesystem=/host-cargo\"+chr(10); p.write_text(s.replace(old,new,1).replace(\"CARGO_HOME: /run/build/collie-pack/cargo\",\"CARGO_HOME: /host-cargo\",1))"; fi
+  if [ -d /host-cargo/registry ]; then python3 -c "from pathlib import Path; p=Path(\"/work/src/flatpak/im.collie.Pack.yml\"); s=p.read_text(); old=\"        - --share=network\"+chr(10); new=old+\"        - --filesystem=/host-cargo\"+chr(10); p.write_text(s.replace(old,new,1).replace(\"CARGO_HOME: /run/build/collie-pack/cargo\",\"CARGO_HOME: /host-cargo\",1))"; fi
   cd /work/src/flatpak
   # Erase only the assembled app directory. The separate state directory keeps source mirrors and, with
   # --keep-build-dirs, the module build tree for incremental rebuilds.
-  flatpak-builder --user --force-clean --keep-build-dirs --disable-rofiles-fuse --state-dir=/work/fb-state --repo=/work/repo /work/build dev.collie.Pack.yml
-  flatpak build-bundle /work/repo /work/dev.collie.Pack.flatpak dev.collie.Pack
-  ls -l /work/dev.collie.Pack.flatpak'
+  flatpak-builder --user --force-clean --keep-build-dirs --disable-rofiles-fuse --state-dir=/work/fb-state --repo=/work/repo /work/build im.collie.Pack.yml
+  flatpak build-bundle /work/repo /work/im.collie.Pack.flatpak im.collie.Pack
+  ls -l /work/im.collie.Pack.flatpak'

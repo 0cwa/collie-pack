@@ -8,7 +8,7 @@ usage='usage: release.sh check|attach TAG [DIR]'
 mode=${1:?$usage}
 tag=${2:?$usage}
 repo=${GITHUB_REPOSITORY:?}
-flatpak=dev.collie.Pack.flatpak
+flatpak=im.collie.Pack.flatpak
 fail() { echo "$*" >&2; exit 1; }
 
 version=$(jq -r .version "$(dirname "$0")/../app/tauri.conf.json")

@@ -30,7 +30,7 @@ file for your computer. Releases up to v0.4.0 only have the Flatpak.
 
 | Computer | File |
 | --- | --- |
-| Linux, as a sandboxed Flatpak app | `dev.collie.Pack.flatpak` |
+| Linux, as a sandboxed Flatpak app | `im.collie.Pack.flatpak` |
 | Linux, one file with nothing to install | `Collie-Pack-…-Linux-x86_64.AppImage` |
 | Mac with Apple silicon (M1 or later) | `Collie-Pack-…-macOS-arm64.dmg` |
 | Mac with an Intel processor | `Collie-Pack-…-macOS-x86_64.dmg` |
@@ -48,7 +48,21 @@ To check a download, compare its SHA-256 with the line for that file in
 - Windows PowerShell: `Get-FileHash .\Collie-Pack-*.exe`
 
 **Flatpak.** With [Flathub set up](https://flathub.org/setup), run
-`flatpak install --user --bundle dev.collie.Pack.flatpak`.
+`flatpak install --user --bundle im.collie.Pack.flatpak`.
+
+Up to v0.4.0 the Flatpak was called `dev.collie.Pack`. To keep your pairing,
+move its data after installing the new one and before opening it:
+
+```sh
+flatpak kill dev.collie.Pack
+mv -T ~/.var/app/dev.collie.Pack ~/.var/app/im.collie.Pack
+cd ~/.var/app/im.collie.Pack/data/collie-pack
+sed -i 's|/dev\.collie\.Pack/|/im.collie.Pack/|' colliesocket/config.toml
+rm -f background-requested ~/.config/autostart/dev.collie.Pack.desktop
+flatpak uninstall --user dev.collie.Pack
+```
+
+Pack then asks again to run in the background.
 
 **AppImage.** Allow the file to run, then open it:
 

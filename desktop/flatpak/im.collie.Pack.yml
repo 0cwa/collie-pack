@@ -1,5 +1,5 @@
 # Collie Pack for Linux/KDE. Build: see desktop/README.md.
-app-id: dev.collie.Pack
+app-id: im.collie.Pack
 runtime: org.gnome.Platform   # the runtime that carries WebKitGTK, which Tauri's window needs
 runtime-version: '51'
 sdk: org.gnome.Sdk
@@ -58,9 +58,9 @@ modules:
     build-commands:
       - cargo build --release --locked -p collie-pack
       - install -Dm755 target/release/collie-pack /app/bin/collie-pack
-      - install -Dm644 flatpak/dev.collie.Pack.desktop /app/share/applications/dev.collie.Pack.desktop
-      - install -Dm644 flatpak/dev.collie.Pack.metainfo.xml /app/share/metainfo/dev.collie.Pack.metainfo.xml
-      - install -Dm644 ui/assets/collie-icon.png /app/share/icons/hicolor/256x256/apps/dev.collie.Pack.png
+      - install -Dm644 flatpak/im.collie.Pack.desktop /app/share/applications/im.collie.Pack.desktop
+      - install -Dm644 flatpak/im.collie.Pack.metainfo.xml /app/share/metainfo/im.collie.Pack.metainfo.xml
+      - install -Dm644 ui/assets/collie-icon.png /app/share/icons/hicolor/256x256/apps/im.collie.Pack.png
     sources:
       - type: dir
         path: ..

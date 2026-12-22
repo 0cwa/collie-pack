@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-APP = "dev.collie.Pack"
+APP = "im.collie.Pack"
 URL = "http://127.0.0.1:18082"
 UNRELATED_TOKEN = "inherited-test-token"
 

@@ -4,7 +4,7 @@ set -euo pipefail
 export HOME=/fphome XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:99 XDG_CURRENT_DESKTOP=stub QT_QPA_PLATFORM=offscreen
 export DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
 export LIBGL_ALWAYS_SOFTWARE=1
-APP=dev.collie.Pack
+APP=im.collie.Pack
 W=/work
 EV=$W/evidence.txt
 DATA=$HOME/.var/app/$APP/data/collie-pack
@@ -102,7 +102,7 @@ note "KUnifiedPush initial provider: $(mgmt pushProviderId) $(mgmt pushProviderC
 
 say "P1. fresh install of the built bundle, first run"
 flatpak uninstall --user -y "$APP" >/dev/null 2>&1 || true
-flatpak install --user -y --no-related --bundle "$W/dev.collie.Pack.flatpak" | tee -a "$EV"
+flatpak install --user -y --no-related --bundle "$W/im.collie.Pack.flatpak" | tee -a "$EV"
 sh_ "flatpak info --user --show-permissions $APP"
 flatpak run --env=WEBKIT_DISABLE_COMPOSITING_MODE=1 --env=WEBKIT_DISABLE_DMABUF_RENDERER=1 "$APP" > "$W/window.log" 2>&1 &
 waitfor 40 xdotool search --name "Collie Pack" || fail "the window did not open"

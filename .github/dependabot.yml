@@ -39,5 +39,5 @@ updates:
 
 # Dependabot does not natively support Flatpak manifests.
 # The GNOME Platform/SDK runtime and matching Rust SDK extension in
-# desktop/flatpak/dev.collie.Pack.yml are tracked by
+# desktop/flatpak/im.collie.Pack.yml are tracked by
 # .github/workflows/gnome-runtime-update.yml.

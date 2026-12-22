@@ -2,7 +2,7 @@
 # Proof 1, run inside the container (see run.sh). Private D-Bus session bus, throwaway HOME, nothing from the real desktop.
 set -u
 . /proofs/flatpak/env.sh
-P=/proofs/flatpak; APP=dev.collie.DesktopProof
+P=/proofs/flatpak; APP=im.collie.DesktopProof
 EV=/work/evidence.txt; : > $EV
 say() { printf '\n== %s\n' "$*" | tee -a $EV; }
 run() { echo "\$ $*" | tee -a $EV; "$@" 2>&1 | tee -a $EV; }
@@ -16,8 +16,8 @@ sh_ "rpm -q kunifiedpush flatpak flatpak-builder bubblewrap; flatpak --version; 
 sh_ "flatpak list --user --columns=ref,origin,size"
 
 say "setup: private session bus, the user's-style KUnifiedPush config pointing at an unreachable provider, distributor, test app"
-flatpak kill dev.collie.DesktopProof 2>/dev/null; pkill -x collie-whistle; pkill -x mollysocket; pkill -x xdg-desktop-portal; pkill -f portal-backend-stub; pkill -f '^kunifiedpush-distributor'; pkill -f connector.py; pkill dbus-daemon; sleep 1
-rm -rf $HOME/.var/app/dev.collie.DesktopProof/data $HOME/.config/autostart $HOME/.config/KDE $HOME/.local/share/kunifiedpush* $HOME/.config/*nifiedpush* /run/user/0/app
+flatpak kill im.collie.DesktopProof 2>/dev/null; pkill -x collie-whistle; pkill -x mollysocket; pkill -x xdg-desktop-portal; pkill -f portal-backend-stub; pkill -f '^kunifiedpush-distributor'; pkill -f connector.py; pkill dbus-daemon; sleep 1
+rm -rf $HOME/.var/app/im.collie.DesktopProof/data $HOME/.config/autostart $HOME/.config/KDE $HOME/.local/share/kunifiedpush* $HOME/.config/*nifiedpush* /run/user/0/app
 mkdir -p -m 700 $XDG_RUNTIME_DIR $HOME/.config/KDE /run/kup
 printf '[PushProvider]\nType=Ntfy\n\n[Ntfy]\nUrl=http://127.0.0.1:9\n' > $KUPCONF
 for n in org.example.kupapp1; do printf '[D-BUS Service]\nName=%s\nExec=/usr/bin/true\n' $n > /usr/share/dbus-1/services/$n.service; done
@@ -29,8 +29,8 @@ sleep 3
 sh_ "cat $KUPCONF"
 
 say "P1. install the app (built by flatpak-builder from the manifest) into the throwaway user installation"
-rm -rf /work/staging && mkdir -p /work/staging && cp /bins/collie-whistle /bins/mollysocket /work/staging/ && cp $P/dev.collie.DesktopProof.yml $P/proof-app.sh /work/
-( cd /work && run flatpak-builder --force-clean --disable-rofiles-fuse --disable-cache --repo=repo build dev.collie.DesktopProof.yml | tail -3 )
+rm -rf /work/staging && mkdir -p /work/staging && cp /bins/collie-whistle /bins/mollysocket /work/staging/ && cp $P/im.collie.DesktopProof.yml $P/proof-app.sh /work/
+( cd /work && run flatpak-builder --force-clean --disable-rofiles-fuse --disable-cache --repo=repo build im.collie.DesktopProof.yml | tail -3 )
 flatpak uninstall --user -y $APP >/dev/null 2>&1; flatpak remote-delete --user devrepo >/dev/null 2>&1
 flatpak remote-add --user --no-gpg-verify devrepo /work/repo
 run flatpak install --user -y --no-related devrepo $APP | tail -2

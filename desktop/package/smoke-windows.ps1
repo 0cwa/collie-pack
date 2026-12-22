@@ -9,7 +9,7 @@ $bin = Join-Path $install 'collie-pack.exe'
 foreach ($name in 'colliesocket', 'collie-whistle', 'collie-barkup', 'cloudflared') {
     if (!(Test-Path "$install/$name.exe")) { throw "Missing $name" }
 }
-$endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\dev.collie.Pack\supervisor.sock")
+$endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\im.collie.Pack\supervisor.sock")
 function Invoke-Pack($command) {
     $socket = [System.Net.Sockets.Socket]::new('Unix', 'Stream', 'Unspecified')
     try {
@@ -25,7 +25,7 @@ function Invoke-Pack($command) {
 }
 # Exercise the installed daemon directly first so startup errors reach CI.
 $daemonLog = Join-Path $root 'daemon.stderr'
-$stateRoot = Join-Path $env:LOCALAPPDATA 'dev.collie.Pack'
+$stateRoot = Join-Path $env:LOCALAPPDATA 'im.collie.Pack'
 Write-Host "State directory existed before startup: $(Test-Path $stateRoot)"
 $daemon = Start-Process $bin -ArgumentList daemon -RedirectStandardError $daemonLog -PassThru
 try {

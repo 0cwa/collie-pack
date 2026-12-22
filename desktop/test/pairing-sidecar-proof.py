@@ -125,7 +125,7 @@ def pack_proof(pack, binary, state, contract, fixture, receiver, origin):
             check(False, "pairing listener accepted a connection after the session closed")
 
         try:
-            socket_path = Path(runtime) / "app/dev.collie.Pack/supervisor.sock"
+            socket_path = Path(runtime) / "app/im.collie.Pack/supervisor.sock"
             for _ in range(200):
                 if socket_path.is_socket():
                     break

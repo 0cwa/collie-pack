@@ -6,7 +6,7 @@
 #                              provider config over D-Bus and, with --set, point it at the local provider. Then exit.
 #   proof-app kup-get | kup-set   just the D-Bus part
 set -u
-ID=${FLATPAK_ID:-dev.collie.DesktopProof}
+ID=${FLATPAK_ID:-im.collie.DesktopProof}
 DATA=${XDG_DATA_HOME:-$HOME/.local/share}; RUN=${XDG_RUNTIME_DIR:-/tmp}/app/$ID
 mkdir -p "$DATA/logs" "$RUN" && chmod 700 "$DATA" 2>/dev/null
 WHISTLE_ADDR=127.0.0.1:18080

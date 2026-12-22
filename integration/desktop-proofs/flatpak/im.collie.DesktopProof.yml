@@ -1,7 +1,7 @@
 # Minimal stand-in for the future Pack app. The real app is a Tauri bundle; this one only has to prove
 # what the sandbox allows: two bundled sidecars, supervision that outlives the "window" process, and
 # reaching KUnifiedPush's Management D-Bus interface.
-app-id: dev.collie.DesktopProof
+app-id: im.collie.DesktopProof
 runtime: org.freedesktop.Platform
 runtime-version: '25.08'
 # A real build uses org.freedesktop.Sdk (plus the rust extension or a prebuilt bundle). Platform is enough

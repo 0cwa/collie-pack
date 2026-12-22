@@ -1,6 +1,6 @@
 # Collie Pack desktop (Linux/KDE)
 
-A small Tauri window plus a background supervisor, shipped as a Flatpak (`dev.collie.Pack`). Pack runs CollieSocket for the phone and can also run Collie Whistle as a push server and Collie Barkup for local encrypted backups. Normal desktop installs need no Docker, root, phone VPN or always-on Linux box. See [the spec](../docs/SPEC.md).
+A small Tauri window plus a background supervisor, shipped as a Flatpak (`im.collie.Pack`). Pack runs CollieSocket for the phone and can also run Collie Whistle as a push server and Collie Barkup for local encrypted backups. Normal desktop installs need no Docker, root, phone VPN or always-on Linux box. See [the spec](../docs/SPEC.md).
 
 ## Overview
 
@@ -173,7 +173,7 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 
 | Piece | What it does |
 | --- | --- |
-| `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/dev.collie.Pack/`), answering the window over a Unix socket in the same place. |
+| `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/im.collie.Pack/`), answering the window over a Unix socket in the same place. |
 | `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, creates QR offers and accepts sealed text during an active pairing session. |
 | Starting the supervisor | The window asks the Flatpak portal (`Spawn`) for a second instance of the app running `daemon`, so it is not a child of the window. Outside a Flatpak it re-runs itself as a detached session leader. |
 | Start at login | On first run the window calls the Background portal `RequestBackground` with `autostart`. The desktop shows its own prompt; the portal writes the autostart entry. A button asks again. |
@@ -187,7 +187,7 @@ verbatim, so treat it as private if that URL embeds access credentials. When KDE
 is still switching providers, Pack keeps the record and reports that the switch
 is pending.
 
-CollieSocket's config is written to `~/.var/app/dev.collie.Pack/data/collie-pack/colliesocket/config.toml`
+CollieSocket's config is written to `~/.var/app/im.collie.Pack/data/collie-pack/colliesocket/config.toml`
 (webserver off, readiness on `127.0.0.1:18021`, public HTTPS endpoints allowed).
 Pack keeps the file and passes policy overrides to CollieSocket for self-hosted-only mode.
 Logs are in `.../collie-pack/logs/`.
@@ -216,7 +216,7 @@ cargo build -p collie-pack                      # needs the WebKitGTK 4.1 and GT
 pinned desktop sidecar revisions (`colliesocket`, `collie-whistle`, and
 `collie-barkup`) ahead of time so the offline Flatpak build can package
 prebuilt binaries.
-The Flatpak manifest ([`flatpak/dev.collie.Pack.yml`](flatpak/dev.collie.Pack.yml))
+The Flatpak manifest ([`flatpak/im.collie.Pack.yml`](flatpak/im.collie.Pack.yml))
 also bundles `cloudflared` 2026.10.7, pinned by its release digest.
 Hosted builds select their revisions separately in
 [`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
@@ -236,7 +236,7 @@ seal a request and verify the receipt. Set `COLLIESOCKET_BIN`,
 ```
 agent-heavy -- test/build-sidecars.sh <bin dir> <fresh scratch dir>
 agent-heavy -- podman build -t localhost/collie-pack-app-test:1 test/container
-agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a container -> <scratch>/work/dev.collie.Pack.flatpak
+agent-heavy -- test/build.sh <scratch dir> <bin dir>      # flatpak-builder in a container -> <scratch>/work/im.collie.Pack.flatpak
 agent-heavy -- test/proof.sh <scratch dir> [<captured Socket ciphertext file>]  # also checks exact provider byte delivery
 ```
 
@@ -246,7 +246,7 @@ a real desktop, KUnifiedPush configuration, autostart entries or installed Flatp
 Install or update Pack for your user from a locally built bundle:
 
 ```
-./install-flatpak.sh <scratch dir>/work/dev.collie.Pack.flatpak
+./install-flatpak.sh <scratch dir>/work/im.collie.Pack.flatpak
 ```
 
 The script installs the bundle in place and keeps Pack's user data. The bundle
@@ -267,7 +267,7 @@ separate release steps.
 | --- | --- | --- |
 | Linux x86-64 | AppImage | `$XDG_DATA_HOME/collie-pack` or `~/.local/share/collie-pack` |
 | macOS Apple silicon and Intel | DMG containing Collie Pack.app | `~/Library/Application Support/collie-pack` |
-| Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\dev.collie.Pack` |
+| Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\im.collie.Pack` |
 
 For a local build, install the Tauri 2 CLI and native build prerequisites.
 Run the command below from `desktop/` with the four native executables
@@ -300,8 +300,8 @@ Flatpak is still built locally.
    checksum. Use the full commit hash as the target:
 
    ```sh
-   sha256sum dev.collie.Pack.flatpak > SHA256SUMS
-   gh release create v0.5.0 --draft --target COMMIT dev.collie.Pack.flatpak SHA256SUMS
+   sha256sum im.collie.Pack.flatpak > SHA256SUMS
+   gh release create v0.5.0 --draft --target COMMIT im.collie.Pack.flatpak SHA256SUMS
    ```
 
 3. While that commit is the newest on `main`, build and attach the installers:

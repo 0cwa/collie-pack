@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>dev.collie.Pack</id>
+  <id>im.collie.Pack</id>
   <name>Collie Pack</name>
   <summary>Self-hosted push notifications for Collie on Linux/KDE</summary>
   <metadata_license>CC0-1.0</metadata_license>
@@ -8,7 +8,10 @@
   <description>
     <p>Runs the Collie Whistle push provider and CollieSocket in the background and points KUnifiedPush at them.</p>
   </description>
-  <launchable type="desktop-id">dev.collie.Pack.desktop</launchable>
+  <launchable type="desktop-id">im.collie.Pack.desktop</launchable>
+  <replaces>
+    <id>dev.collie.Pack</id>
+  </replaces>
   <content_rating type="oars-1.1"/>
   <releases>
     <release version="0.5.0" date="2026-12-22"/>

@@ -4,7 +4,7 @@ Wants=network-online.target
 After=network-online.target
 
 [Container]
-Image=localhost/collie-pack-headless:0.4.0
+Image=localhost/collie-pack-headless:0.5.0
 Pull=never
 Volume=collie-pack-headless-data:/var/lib/collie-pack
 

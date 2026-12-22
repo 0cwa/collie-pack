@@ -127,6 +127,7 @@ jobs:
   attach:
     needs: package
     if: inputs.release_tag != ''
+    concurrency: attach-${{ inputs.release_tag }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

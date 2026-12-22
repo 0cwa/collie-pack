@@ -310,8 +310,14 @@ Flatpak is still built locally.
    gh workflow run native-packages.yml --ref main -f release_tag=v0.5.0
    ```
 
+   Leave the draft alone until the run ends. If the upload fails and
+   `SHA256SUMS` is missing, attach the one from step 2 again and rerun.
+
 4. When the run passes, the draft holds all five downloads and one
-   `SHA256SUMS`. Review it, then publish.
+   `SHA256SUMS`. Review it, then publish. Publishing a stable release also
+   starts the signed Flatpak repository workflow. It needs the
+   [setup and three extra files](publish/README.md#publish-on-github-pages),
+   and fails without them. The downloads on the release still work.
 
 [`package/release.sh`](package/release.sh) refuses a published release, a draft
 for another commit and a tag that does not match the app version.

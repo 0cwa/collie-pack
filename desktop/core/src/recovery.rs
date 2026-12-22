@@ -1929,8 +1929,9 @@ pub(crate) fn sign_with_owner_key(
 }
 
 pub(crate) fn parse_colliesocket_error(out: &str, err: &str) -> Option<String> {
-    for text in [err.trim(), out.trim()] {
-        if let Ok(value) = serde_json::from_str::<Value>(text) {
+    // CollieSocket logs to the same stream before it prints the error.
+    for text in err.lines().rev().chain(out.lines().rev()) {
+        if let Ok(value) = serde_json::from_str::<Value>(text.trim()) {
             if let Some(code) = value["error"].as_str() {
                 return Some(code.to_owned());
             }

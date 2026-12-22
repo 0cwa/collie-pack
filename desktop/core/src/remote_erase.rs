@@ -349,6 +349,15 @@ mod tests {
     }
 
     #[test]
+    fn a_log_line_before_the_error_does_not_hide_the_reason() {
+        let err = "[2026-01-01T00:00:00Z INFO  mollysocket::config] Config file supplied\n{\"error\":\"fingerprint_mismatch\"}\n";
+        assert_eq!(
+            explain(recovery::parse_colliesocket_error("", err).as_deref()),
+            "The codes do not match. Do not approve this phone."
+        );
+    }
+
+    #[test]
     fn phone_code_needs_an_owner_key_and_no_config_means_no_phones() {
         let f = with_key(|_| {});
         let shown = add_phone(&f.dirs).unwrap();

@@ -2,13 +2,12 @@ import groovy.json.JsonSlurper
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
 android {
     namespace = "dev.collie.pack"
-    compileSdk = 35
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "im.collie.pack"

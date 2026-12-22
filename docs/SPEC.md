@@ -219,7 +219,8 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
   ntfy and optional exposure profiles. Keep HTTP administration on loopback.
   Remote access requires a TLS proxy or secure tunnel plus the session token.
   Barkup uses loopback, a separate network from Whistle and its own volume
-  for archives and device state.
+  for archives and device state. Only an opt-in override gives it the host
+  network, adding private HTTPS phone backups on TCP 18083.
 - The [hosted Linux guide](../hosted/README.md) covers persistent unprivileged
   user services, DNS, TLS, proxy and subscriber authentication. No Docker,
   phone VPN, root for application installation or always-on local computer

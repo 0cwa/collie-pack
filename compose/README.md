@@ -154,6 +154,49 @@ Keep the pairing offer private. The `barkup-data` volume mounts at `/data` and
 holds `SignalBackups/`, unfinished uploads and device credentials. Back up the
 stopped volume as a unit. `compose down -v` deletes it.
 
+### Phone backups
+
+Off by default. Turning it on gives Barkup the host's network, so it needs a
+Linux host. The HTTP service stays on `127.0.0.1`, and an HTTPS listener on port
+18083 opens on every private IPv4 address of the host, including VPNs and
+container bridges. Allow TCP 18083 only from networks you trust. Collie on
+Android accepts that port only, so it must be free.
+
+Desktop Pack's phone backups use the same two ports (18082 and 18083), so both
+cannot run on one computer.
+
+```sh
+podman compose --env-file .env -f compose.yml -f compose.barkup-phone.yml \
+  --profile barkup up -d --build barkup
+```
+
+Keep both `-f` options on later commands. Run these inside the running
+container, so that the offer stays out of the container logs:
+
+```sh
+podman compose --env-file .env -f compose.yml -f compose.barkup-phone.yml \
+  --profile barkup exec barkup /collie-barkup pair create --phone --qr
+podman compose --env-file .env -f compose.yml -f compose.barkup-phone.yml \
+  --profile barkup exec barkup /collie-barkup devices list
+podman compose --env-file .env -f compose.yml -f compose.barkup-phone.yml \
+  --profile barkup exec barkup /collie-barkup devices revoke ID
+```
+
+The code needs a terminal at least 97 columns wide, and more when the host has
+several private addresses. In a narrower terminal the command says so; widen the
+window or zoom out and run it again, or paste the JSON into Collie IM. The offer
+works once and expires after 10 minutes.
+
+With Quadlet (Podman 5 or newer), add the drop-in and restart Barkup:
+
+```sh
+mkdir -p ~/.config/containers/systemd/collie-pack-barkup.container.d
+cp compose/quadlet/collie-pack-barkup.container.d/phone.conf.example \
+  ~/.config/containers/systemd/collie-pack-barkup.container.d/phone.conf
+systemctl --user daemon-reload && systemctl --user restart collie-pack-barkup
+podman exec -it collie-pack-barkup /collie-barkup pair create --phone --qr
+```
+
 ## Single-use QR pairing (primary)
 
 Configure ntfy on the phone first. To pair over Signal, run:

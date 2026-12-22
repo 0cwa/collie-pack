@@ -67,7 +67,7 @@ services:
       start_period: 5s
 
   cloudflare:
-    image: cloudflare/cloudflared:2026.10.7
+    image: cloudflare/cloudflared:2026.12.2
     profiles: [cloudflare]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}
@@ -139,7 +139,7 @@ services:
     networks: [pack]
 
   tailscale:
-    image: tailscale/tailscale:v1.92.3
+    image: tailscale/tailscale:v1.106.6
     profiles: [tailscale]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}

@@ -240,7 +240,7 @@ const server = http.createServer(async (req, res) => {
   }
   const requestUrl = new URL(req.url, 'http://127.0.0.1');
   const file = requestUrl.pathname === '/' ? 'index.html' : requestUrl.pathname.slice(1);
-  const allowed = new Set(['index.html', 'app.js', 'style.css', 'assets/collie-icon.png',
+  const allowed = new Set(['index.html', 'shared.js', 'app.js', 'style.css', 'assets/collie-icon.png',
     'assets/manrope.ttf', 'assets/sora.ttf']);
   if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));

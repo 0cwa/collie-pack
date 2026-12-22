@@ -80,17 +80,22 @@ Validate schema, instance, version, epoch, expiry and
 replay before side effects. Preserve ordered v3 import intents, exact replay
 handling, durable transition recovery and receiver-level observer admission.
 
-Opt-in lost-device recovery uses a separate signed receipt per installation.
-Only the local controller signs commands. Ordinary unlink ends messaging.
-Explicitly consented erase-only recovery can remain available through a
-separate HTTPS origin. The operator forwards only POST requests for
-`/v1/recovery/check-pending` and `/v1/recovery/ack` to the configured
-loopback port. Set this in the desktop recovery panel or run
-`collie-pack-headless recovery configure https://recovery.example.org 18022`
-and restart the daemon. Use `recovery configure off` and restart to disable
-the managed listener. This does not revoke grants or cancel pending commands.
-Keep signing keys on a trusted local computer. A phone check-in confirms
-reachability at that time only. An acknowledgment cannot prove data removal.
+Remote lock and erase (`remote-control/v2`) is opt-in per phone. The phone
+scans this computer's public key, registers its own push address and sends its
+signed pairing details to CollieSocket over Signal, or by copy and paste. The
+owner compares the phone code and approves it in Pack. The pairing does not
+depend on Signal afterwards, so lock and erase keep working after unlinking.
+Only the local computer signs commands, with a passphrase each time. A lock
+expires after 24 hours. An erase is sent again until the owner cancels it; one
+already sent can still run for about 6 hours. A push receipt never proves that
+the phone acted. Command line: `collie-pack-headless phones`.
+
+The earlier `remote-control/v1` setup keeps working for phones that have it:
+erase after unlinking uses a separate HTTPS address that forwards only POST
+requests for `/v1/recovery/check-pending` and `/v1/recovery/ack` to a loopback
+port. `collie-pack-headless recovery configure` sets it, and `recovery
+configure off` with a daemon restart removes it. The desktop app no longer
+offers this setup for new phones.
 
 Legacy MollySocket is a separate per-enrollment choice. It sends plaintext
 wakes without message text and requires manual endpoint changes.

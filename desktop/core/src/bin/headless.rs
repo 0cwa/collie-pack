@@ -8,7 +8,7 @@ use pack_core::{
     proto::{PairingIntent, PhoneProvider, Reply, Request, Status},
     recovery::{self, DeliveryMode, RecoveryCommandParams, Zeroizing},
     remote::{Check, EndpointPolicy, Route},
-    supervisor,
+    remote_erase, supervisor,
 };
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
@@ -53,6 +53,12 @@ Usage:\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
   collie-pack-headless route set url --url https://<host> [--allow-external]\n\
+  collie-pack-headless phones [list | code | paste --stdin]\n\
+  collie-pack-headless phones approve --phone <id> --code <shown-on-phone>\n\
+  collie-pack-headless phones lock --phone <id> [--passphrase-stdin]\n\
+  collie-pack-headless phones erase --phone <id> --confirm <phone-name> [--passphrase-stdin]\n\
+  collie-pack-headless phones cancel --command <id>\n\
+  collie-pack-headless phones remove --phone <id>\n\
   collie-pack-headless recovery configure (https://<host> <loopback-port> | off)\n\
   collie-pack-headless recovery keygen [--replace] [--passphrase-stdin] [--json]\n\
   collie-pack-headless recovery fingerprint [--json]\n\
@@ -133,6 +139,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             enroll(dirs, Path::new(path))
         }
         "pair" => pair_command(dirs, &args[1..]),
+        "phones" => phones_command(dirs, &Bins::locate(), &args[1..], None),
         "recovery" => recovery_command(dirs, &Bins::locate(), &args[1..]),
         "route" => route_command(dirs, &args[1..]),
         "check-route" => route_check(dirs),
@@ -919,6 +926,74 @@ fn reject_secret_cli_flag(flag: &str) -> Option<&'static str> {
         ),
         _ => None,
     }
+}
+
+/// Remote lock and erase. Prints CollieSocket's JSON, which holds no secrets.
+fn phones_command(
+    dirs: &Dirs,
+    bins: &Bins,
+    args: &[String],
+    passphrase_input: Option<&mut dyn Read>,
+) -> Result<(), String> {
+    const USAGE: &str =
+        "usage: collie-pack-headless phones list|code|paste|approve|lock|erase|cancel|remove";
+    let command = args.first().map_or("list", String::as_str);
+    let mut options = HashMap::new();
+    let mut from_stdin = false;
+    let mut rest = args.iter().skip(1);
+    while let Some(option) = rest.next() {
+        match option.as_str() {
+            "--stdin" | "--passphrase-stdin" => from_stdin = true,
+            "--phone" | "--code" | "--confirm" | "--command" => {
+                let value = rest.next().ok_or(USAGE)?;
+                if options.insert(option.as_str(), value.as_str()).is_some() {
+                    return Err(format!("{option} was given twice"));
+                }
+            }
+            other => return Err(format!("unknown phones option {other:?}\n{USAGE}")),
+        }
+    }
+    let get = |name: &str| {
+        options
+            .get(name)
+            .copied()
+            .ok_or_else(|| format!("missing {name}\n{USAGE}"))
+    };
+    let result = match command {
+        "list" => serde_json::json!({"phones": remote_erase::phones(dirs, bins)?}),
+        "code" => {
+            let shown = remote_erase::add_phone(dirs)?;
+            let code = shown["code"].as_str().unwrap_or_default();
+            println!("{code}\n{}", qr_text(code)?);
+            return Ok(());
+        }
+        "paste" if from_stdin => {
+            let mut details = String::new();
+            std::io::stdin()
+                .take(4096)
+                .read_to_string(&mut details)
+                .map_err(|e| format!("cannot read pairing details: {e}"))?;
+            remote_erase::paste(dirs, bins, &details)?
+        }
+        "approve" => remote_erase::approve(dirs, bins, get("--phone")?, get("--code")?)?,
+        "remove" => remote_erase::remove(dirs, bins, get("--phone")?)?,
+        "cancel" => remote_erase::cancel(dirs, bins, get("--command")?)?,
+        "lock" | "erase" => {
+            let action = if command == "lock" {
+                recovery::Action::Lock
+            } else {
+                get("--confirm")?;
+                recovery::Action::Erase
+            };
+            let phone = get("--phone")?;
+            let passphrase = read_recovery_passphrase(from_stdin, false, passphrase_input)?;
+            let confirm = options.get("--confirm").copied();
+            remote_erase::send(dirs, bins, phone, action, confirm, &passphrase)?
+        }
+        _ => return Err(USAGE.into()),
+    };
+    println!("{result}");
+    Ok(())
 }
 
 fn recovery_command(dirs: &Dirs, bins: &Bins, args: &[String]) -> Result<(), String> {

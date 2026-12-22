@@ -416,7 +416,7 @@ pub fn recovery_reachability_for_dirs_with_timeout(
     recovery_reachability_with_timeout(port, recovery_origin, timeout)
 }
 
-fn unix_now() -> i64 {
+pub(crate) fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -1538,10 +1538,7 @@ pub fn sign_and_relay_with(
     }
 
     // Fresh local unlock: unseal seed only for this signing operation and drop immediately.
-    let seed = unseal_seed(&dirs.recovery_key(), passphrase)?;
-    let frame = sign_command(&seed.0, &cmd)
-        .map_err(|e| format!("Cannot sign recovery command ({}).", e.code()))?;
-    drop(seed);
+    let frame = sign_with_owner_key(dirs, passphrase, &cmd)?;
     let payload_bytes = encode_payload(&frame)
         .map_err(|e| format!("Cannot encode recovery envelope ({}).", e.code()))?;
 
@@ -1920,7 +1917,18 @@ pub fn recovery_cancel_with(
     })
 }
 
-fn parse_colliesocket_error(out: &str, err: &str) -> Option<String> {
+/// Unlock the owner key for this one signature.
+pub(crate) fn sign_with_owner_key(
+    dirs: &Dirs,
+    passphrase: &str,
+    command: &Command,
+) -> Result<Vec<u8>, String> {
+    let seed = unseal_seed(&dirs.recovery_key(), passphrase)?;
+    sign_command(&seed.0, command)
+        .map_err(|e| format!("Cannot sign recovery command ({}).", e.code()))
+}
+
+pub(crate) fn parse_colliesocket_error(out: &str, err: &str) -> Option<String> {
     for text in [err.trim(), out.trim()] {
         if let Ok(value) = serde_json::from_str::<Value>(text) {
             if let Some(code) = value["error"].as_str() {

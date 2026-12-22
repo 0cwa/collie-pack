@@ -16,17 +16,17 @@ case "$system/$arch" in
     digest=$(sed -n 's/^ *sha256: //p' "$desktop/flatpak/im.collie.Pack.yml") ;;
   Darwin/arm64)
     asset=cloudflared-darwin-arm64.tgz
-    digest=3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd ;;
+    digest=9a01239dc2fbdb1af4b7ea7230db612069ae2e6a2ca4466ee70e18b04b7156e3 ;;
   Darwin/x86_64)
     asset=cloudflared-darwin-amd64.tgz
-    digest=02f3edfd87684dd5b705607688e4eb4b323f6e777b81e7b3a85af556aa356848 ;;
+    digest=f64432dc7b116f78f70853900cc2bb2fd8bc2d9b38acd704b23dcdce2cacfa97 ;;
   MINGW*/x86_64|MSYS*/x86_64)
     # OpenSSL for MSVC needs native Perl. Git Bash puts its minimal Perl first.
     export OPENSSL_SRC_PERL="${OPENSSL_SRC_PERL:-C:/Strawberry/perl/bin/perl.exe}"
     "$OPENSSL_SRC_PERL" -MLocale::Maketext::Simple -e 'die "Expected native Windows Perl" unless $^O eq "MSWin32"'
     suffix=.exe
     asset=cloudflared-windows-amd64.exe
-    digest=2493dbc168923bb3e59e5e7716f71deced92992eea9acd6e9d74f84ac7751343 ;;
+    digest=6957105acaf646bd45a85f651057bde93738a7124dc41d6324f8abfe530a7264 ;;
   *) echo "Unsupported native package platform: $system/$arch" >&2; exit 1 ;;
 esac
 export CARGO_TARGET_DIR="$work/native-target"

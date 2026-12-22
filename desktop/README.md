@@ -238,7 +238,7 @@ pinned desktop sidecar revisions (`colliesocket`, `collie-whistle`, and
 `collie-barkup`) ahead of time so the offline Flatpak build can package
 prebuilt binaries.
 The Flatpak manifest ([`flatpak/im.collie.Pack.yml`](flatpak/im.collie.Pack.yml))
-also bundles `cloudflared` 2026.10.7, pinned by its release digest.
+also bundles `cloudflared` 2026.12.2, pinned by its release digest.
 Hosted builds select their revisions separately in
 [`hosted/build-sidecars.sh`](../hosted/build-sidecars.sh).
 

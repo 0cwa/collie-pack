@@ -26,7 +26,7 @@ RUN test -x /src/desktop/target/release/collie-pack-headless && test -x /src/des
 COPY --from=sidecars /out/ /verified-sidecars/
 RUN test -x /verified-sidecars/colliesocket && test -x /verified-sidecars/collie-whistle
 
-FROM docker.io/cloudflare/cloudflared:2026.10.7 AS cloudflared
+FROM docker.io/cloudflare/cloudflared:2026.12.2 AS cloudflared
 
 FROM docker.io/library/alpine:3.22
 RUN apk add --no-cache ca-certificates libgcc libstdc++ openssl sqlite-libs \

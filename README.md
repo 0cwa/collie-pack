@@ -30,7 +30,7 @@ file for your computer. Releases up to v0.4.0 only have the Flatpak.
 
 | Computer | File |
 | --- | --- |
-| Linux, installed with updates to the GNOME runtime | `dev.collie.Pack.flatpak` |
+| Linux, as a sandboxed Flatpak app | `dev.collie.Pack.flatpak` |
 | Linux, one file with nothing to install | `Collie-Pack-…-Linux-x86_64.AppImage` |
 | Mac with Apple silicon (M1 or later) | `Collie-Pack-…-macOS-arm64.dmg` |
 | Mac with an Intel processor | `Collie-Pack-…-macOS-x86_64.dmg` |

@@ -23,12 +23,22 @@ const ids = ['11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-22
 // Decode independently using Node buffers, including every byte of the routing fields.
 function checkCompact(text, payload) {
   const envelope = JSON.parse(payload);
-  const {offer, bridge_device_id: device, signal_provisioning_uuid: address, submit_url: submit} = envelope;
-  assert.match(text, /^collie-pair-2:[A-Za-z0-9_-]+$/);
+  const {
+    collie_pairing_transport: version,
+    offer,
+    bridge_device_id: device,
+    account_tag: accountTag,
+    signal_provisioning_uuid: address,
+    submit_url: submit
+  } = envelope;
+  assert.ok(version === 2 || version === 3, `unexpected transport version: ${version}`);
+  const prefix = `collie-pair-${version}:`;
+  assert.ok(text.startsWith(prefix), `expected ${prefix}, got ${text}`);
+  assert.match(text.slice(prefix.length), /^[A-Za-z0-9_-]+$/);
   assert.ok(text.length < payload.length);
-  const bytes = Buffer.from(text.slice('collie-pair-2:'.length), 'base64url');
-  assert.equal('collie-pair-2:' + bytes.toString('base64url'), text);
-  assert.equal(bytes[0], 2);
+  const bytes = Buffer.from(text.slice(prefix.length), 'base64url');
+  assert.equal(prefix + bytes.toString('base64url'), text);
+  assert.equal(bytes[0], version);
   assert.equal(bytes[1], (device ? 1 : 0) + (offer.provider_origin ? 2 : 0) + (submit ? 4 : 0));
   assert.equal(bytes.toString('hex', 2, 18), offer.session_id.replaceAll('-', ''));
   assert.equal(bytes.readBigUInt64BE(18), BigInt(offer.expires_at));
@@ -44,7 +54,20 @@ function checkCompact(text, payload) {
   if (device) {
     assert.equal(bytes.readUInt32BE(offset), device);
     offset += 4;
-  } else field(address);
+    if (version === 3) {
+      assert.match(accountTag, /^[A-Za-z0-9_-]{22}$/);
+      const tagBytes = Buffer.from(accountTag, 'base64url');
+      assert.equal(tagBytes.length, 16);
+      assert.equal(tagBytes.toString('base64url'), accountTag);
+      assert.deepEqual(bytes.subarray(offset, offset + 16), tagBytes);
+      offset += 16;
+    } else {
+      assert.equal(accountTag, undefined);
+    }
+  } else {
+    assert.equal(accountTag, undefined);
+    field(address);
+  }
   field(offer.host_label);
   if (offer.provider_origin) field(offer.provider_origin, 2);
   if (submit) field(submit, 2);
@@ -190,7 +213,7 @@ const server = http.createServer(async (req, res) => {
       } else {
         // The pinned listen-signal qr_payload, passed through unchanged.
         currentPayload = intent === 'add_receiver'
-          ? '{"collie_pairing_transport":2,"bridge_device_id":2,"signal_bridge_submit":true,"offer":' + signedOffer + '}'
+          ? '{"collie_pairing_transport":3,"bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"AAECAwQFBgcICQoLDA0ODw","offer":' + signedOffer + '}'
           : '{"collie_pairing_transport":2,"signal_provisioning_uuid":"address-' + offerCount + '-1","offer":' + signedOffer + '}';
         signalState = { offer_seq: 1, payload_json: currentPayload, size: 21, path, rejected: null, rejected_seq: 0, error: null, finished: false };
         result = { offer_json: signedOffer, payload_json: currentPayload, offer, size: 21, path, transport: 'signal', signal: { ...signalState },
@@ -771,7 +794,38 @@ try {
   await click('#pair-copy');
   await click('#confirm-ok');
   await waitFor(() => evaluate("window.copied.length === 1"), 'linked offer was not copied');
-  checkCompact(await evaluate("window.copied.pop()"), currentPayload);
+  const linkedCompact = await evaluate("window.copied.pop()");
+  assert.match(linkedCompact, /^collie-pair-3:/);
+  checkCompact(linkedCompact, currentPayload);
+  // Check transport 2 add_receiver compatibility and transport 3 pair_bridge without account_tag.
+  const linkedV2 = { ...JSON.parse(currentPayload), collie_pairing_transport: 2 };
+  delete linkedV2.account_tag;
+  const linkedV2Compact = await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(linkedV2)) + ')');
+  assert.match(linkedV2Compact, /^collie-pair-2:/);
+  checkCompact(linkedV2Compact, JSON.stringify(linkedV2));
+  const primaryV3 = {
+    collie_pairing_transport: 3,
+    signal_provisioning_uuid: 'address-v3-1',
+    offer: { ...offer, intent: 'pair_bridge' }
+  };
+  const primaryV3Compact = await evaluate('clipboardOffer(' + JSON.stringify(JSON.stringify(primaryV3)) + ')');
+  assert.match(primaryV3Compact, /^collie-pair-3:/);
+  checkCompact(primaryV3Compact, JSON.stringify(primaryV3));
+  for (const invalidPayload of [
+    // Transport 3 add_receiver missing account_tag.
+    { ...linkedV2, collie_pairing_transport: 3 },
+    // Transport 3 add_receiver with padded, wrong-length, or non-canonical account_tag.
+    { ...JSON.parse(currentPayload), account_tag: 'AAECAwQFBgcICQoLDA0O==' },
+    { ...JSON.parse(currentPayload), account_tag: 'AAECAwQFBgcICQoLDA0OD' },
+    { ...JSON.parse(currentPayload), account_tag: 'AAECAwQFBgcICQoLDA0ODx' },
+    // Transport 3 pair_bridge with forbidden account_tag.
+    { ...primaryV3, account_tag: 'AAECAwQFBgcICQoLDA0ODw' },
+    // Transport 2 add_receiver with forbidden account_tag.
+    { ...linkedV2, account_tag: 'AAECAwQFBgcICQoLDA0ODw' }
+  ]) {
+    const threw = await evaluate(`(() => { try { clipboardOffer(${JSON.stringify(JSON.stringify(invalidPayload))}); return false; } catch { return true; } })()`);
+    assert.equal(threw, true, 'clipboardOffer accepted invalid payload: ' + JSON.stringify(invalidPayload));
+  }
   Object.assign(signalState, { rejected: 'invalid_enrollment', rejected_seq: 1 });
   await waitFor(() => evaluate("document.querySelector('#pair-result').innerText.includes('different account')"), 'missing wrong-account recovery');
   // Cancel loses the race to a Signal import: show the pairing instead of "cancelled".

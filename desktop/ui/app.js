@@ -2719,8 +2719,15 @@ function updatePairingControls() {
 // rendering and compare it byte-for-byte with fresh status before encoding.
 function clipboardOffer(payload) {
   const transport = JSON.parse(payload);
-  if (transport.collie_pairing_transport !== 2) return payload;
-  const {offer, signal_provisioning_uuid: address, bridge_device_id: device, submit_url: submit} = transport;
+  const transportVersion = transport.collie_pairing_transport;
+  if (transportVersion !== 2 && transportVersion !== 3) return payload;
+  const {
+    offer,
+    signal_provisioning_uuid: address,
+    bridge_device_id: device,
+    account_tag: accountTag,
+    submit_url: submit
+  } = transport;
   const linked = offer.intent === 'add_receiver';
   const origin = offer.provider_origin;
   const invalid = () => { throw new Error('Invalid pairing offer'); };
@@ -2736,7 +2743,7 @@ function clipboardOffer(payload) {
   }
   const header = new Uint8Array(123);
   const view = new DataView(header.buffer);
-  header[0] = 2;
+  header[0] = transportVersion;
   header[1] = (linked ? 1 : 0) | (origin !== undefined ? 2 : 0) | (submit !== undefined ? 4 : 0);
   header.set(offer.session_id.replaceAll('-', '').match(/../g).map(hex => parseInt(hex, 16)), 2);
   view.setBigUint64(18, BigInt(offer.expires_at));
@@ -2758,15 +2765,21 @@ function clipboardOffer(payload) {
     const route = new DataView(new ArrayBuffer(4));
     route.setUint32(0, device);
     bytes.push(...new Uint8Array(route.buffer));
+    if (transportVersion === 3) {
+      if (typeof accountTag !== 'string' || !/^[A-Za-z0-9_-]{22}$/.test(accountTag)) invalid();
+      bytes.push(...key(accountTag, 16));
+    } else if (accountTag !== undefined) {
+      invalid();
+    }
   } else {
-    if (device !== undefined || transport.signal_bridge_submit !== undefined ||
+    if (device !== undefined || transport.signal_bridge_submit !== undefined || accountTag !== undefined ||
         typeof address !== 'string' || !/^[A-Za-z0-9_=-]{1,64}$/.test(address)) invalid();
     field(address);
   }
   field(offer.host_label);
   if (origin !== undefined) field(origin, true);
   if (submit !== undefined) field(submit, true);
-  const compact = 'collie-pair-2:' + base64url(bytes);
+  const compact = `collie-pair-${transportVersion}:` + base64url(bytes);
   if (compact.length > 4096) invalid();
   return compact;
 }

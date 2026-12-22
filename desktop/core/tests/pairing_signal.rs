@@ -129,6 +129,16 @@ struct Session {
 
 /// Write the lines the fake prints for one session and return what Pack must show.
 fn prepare(d: &Path, id: &str, intent: &str) -> Session {
+    prepare_transport(d, id, intent, 2, None)
+}
+
+fn prepare_transport(
+    d: &Path,
+    id: &str,
+    intent: &str,
+    transport: u64,
+    account_tag: Option<&str>,
+) -> Session {
     let expires_at = pack_core::pairing::unix_now() + 300;
     let offer_json = json!({
         "pairing_version": 1, "session_id": id, "intent": intent, "expires_at": expires_at,
@@ -138,12 +148,17 @@ fn prepare(d: &Path, id: &str, intent: &str) -> Session {
     let offer_line = |address: &str| {
         let (qr, mut line) = if intent == "pair_bridge" {
             (
-                format!("{{\"collie_pairing_transport\":2,\"signal_provisioning_uuid\":\"{address}\",\"offer\":{offer_json}}}"),
+                format!("{{\"collie_pairing_transport\":{transport},\"signal_provisioning_uuid\":\"{address}\",\"offer\":{offer_json}}}"),
                 json!({"signal_provisioning_uuid": address}),
+            )
+        } else if let Some(tag) = account_tag {
+            (
+                format!("{{\"collie_pairing_transport\":{transport},\"bridge_device_id\":2,\"signal_bridge_submit\":true,\"account_tag\":\"{tag}\",\"offer\":{offer_json}}}"),
+                json!({"bridge_device_id": 2, "account_tag": tag}),
             )
         } else {
             (
-                format!("{{\"collie_pairing_transport\":2,\"bridge_device_id\":2,\"signal_bridge_submit\":true,\"offer\":{offer_json}}}"),
+                format!("{{\"collie_pairing_transport\":{transport},\"bridge_device_id\":2,\"signal_bridge_submit\":true,\"offer\":{offer_json}}}"),
                 json!({"bridge_device_id": 2}),
             )
         };
@@ -511,6 +526,24 @@ fn signal_pairing_is_the_default_and_never_outlives_its_session() {
         status(&dirs, &linked.id)["signal"]["finished"] == true
     });
     assert_eq!(status(&dirs, &linked.id)["state"], "consumed");
+
+    // 12b. Transport 3 add_receiver carries account_tag verbatim in payload_json.
+    let linked_v3 = prepare_transport(
+        &d,
+        "88888888-8888-4888-8888-888888888889",
+        "add_receiver",
+        3,
+        Some("AAECAwQFBgcICQoLDA0ODw"),
+    );
+    let detail = create(&dirs, PairingIntent::AddReceiver);
+    assert_eq!(detail["transport"], "signal");
+    assert_eq!(detail["payload_json"], linked_v3.qr[0]);
+    assert_eq!(detail["bridge_device_id"], 2);
+    trigger(&d, "accept");
+    wait_for("transport 3 linked device result", || {
+        status(&dirs, &linked_v3.id)["signal"]["finished"] == true
+    });
+    assert_eq!(status(&dirs, &linked_v3.id)["state"], "consumed");
 
     // 13. bridge_unavailable falls back to an offline linked-device QR, so Paste still works.
     let bridge = prepare(&d, "99999999-9999-4999-8999-999999999999", "add_receiver");

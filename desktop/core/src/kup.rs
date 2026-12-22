@@ -7,10 +7,7 @@ use std::{
     os::unix::fs::DirBuilderExt,
     path::Path,
 };
-use zbus::{
-    blocking::{Connection, Proxy},
-    zvariant::{OwnedValue, Value},
-};
+use zbus::{block_on, Connection, OwnedVariant, Proxy, Variant};
 
 pub const BUS_NAME: &str = "org.unifiedpush.Distributor.kde";
 const PATH: &str = "/Management";
@@ -219,15 +216,25 @@ pub struct Kup {
 impl Kup {
     pub fn session() -> Result<Self, Error> {
         Ok(Kup {
-            conn: Connection::session().map_err(map_err)?,
+            conn: block_on(Connection::session()).map_err(map_err)?,
         })
     }
     pub fn with_connection(conn: Connection) -> Self {
         Kup { conn }
     }
 
-    fn proxy(&self) -> Result<Proxy<'_>, Error> {
-        Proxy::new(&self.conn, BUS_NAME, PATH, IFACE).map_err(map_err)
+    fn call<B, R>(&self, method: &str, body: &B) -> Result<R, Error>
+    where
+        B: serde::Serialize + zbus::wire::DynamicType,
+        R: for<'d> zbus::wire::DynamicDeserialize<'d>,
+    {
+        block_on(async {
+            Proxy::new(&self.conn, BUS_NAME, PATH, IFACE)
+                .await?
+                .call(method, body)
+                .await
+        })
+        .map_err(map_err)
     }
 
     /// Read the provider id and its configuration. Never changes anything.
@@ -250,14 +257,12 @@ impl Kup {
     }
 
     fn provider(&self) -> Result<String, Error> {
-        self.proxy()?.call("pushProviderId", &()).map_err(map_err)
+        self.call("pushProviderId", &())
     }
 
     fn settings(&self, provider: &str) -> Result<Settings, Error> {
-        let raw: HashMap<String, OwnedValue> = self
-            .proxy()?
-            .call("pushProviderConfiguration", &(provider,))
-            .map_err(map_err)?;
+        let raw: HashMap<String, OwnedVariant> =
+            self.call("pushProviderConfiguration", &(provider,))?;
         raw.into_iter()
             .map(|(key, value)| {
                 String::try_from(value)
@@ -272,13 +277,11 @@ impl Kup {
     }
 
     fn set(&self, provider: &str, config: &Settings) -> Result<(), Error> {
-        let values: HashMap<&str, Value<'_>> = config
+        let values: HashMap<&str, Variant<'_>> = config
             .iter()
-            .map(|(key, value)| (key.as_str(), Value::from(value.as_str())))
+            .map(|(key, value)| (key.as_str(), Variant::from(value.as_str())))
             .collect();
-        self.proxy()?
-            .call("setPushProvider", &(provider, values))
-            .map_err(map_err)
+        self.call("setPushProvider", &(provider, values))
     }
 
     /// Point KUnifiedPush at `our_url`. A different provider requires the exact state shown in the confirmation.
@@ -408,7 +411,7 @@ mod tests {
         process::{Child, Command, Stdio},
         sync::{Arc, Mutex},
     };
-    use zbus::blocking::connection::Builder;
+    use zbus::connection::Builder;
 
     pub struct Bus(Child, pub String);
     impl Bus {
@@ -425,7 +428,7 @@ mod tests {
             Bus(c, addr.trim().to_string())
         }
         pub fn conn(&self) -> Connection {
-            Builder::address(self.1.as_str()).unwrap().build().unwrap()
+            block_on(Builder::address(self.1.as_str()).build()).unwrap()
         }
     }
     impl Drop for Bus {
@@ -470,33 +473,34 @@ mod tests {
             id.clone()
         }
         #[zbus(name = "pushProviderConfiguration")]
-        fn config(&self, _provider: String) -> HashMap<String, OwnedValue> {
+        fn config(&self, _provider: String) -> HashMap<String, OwnedVariant> {
             let mut m = HashMap::new();
             if *self.include_url.lock().unwrap() {
                 m.insert(
                     "Url".to_string(),
-                    OwnedValue::try_from(Value::from(self.url.lock().unwrap().clone())).unwrap(),
+                    OwnedVariant::try_from(Variant::from(self.url.lock().unwrap().clone()))
+                        .unwrap(),
                 );
             }
             if let Some(auth) = self.auth.lock().unwrap().as_ref() {
                 m.insert(
                     "AuthMethod".into(),
-                    OwnedValue::try_from(Value::from(auth.clone())).unwrap(),
+                    OwnedVariant::try_from(Variant::from(auth.clone())).unwrap(),
                 );
             }
             if let Some(secret) = self.secret.lock().unwrap().as_ref() {
                 m.insert(
                     "Secret".into(),
-                    OwnedValue::try_from(Value::from(secret.clone())).unwrap(),
+                    OwnedVariant::try_from(Variant::from(secret.clone())).unwrap(),
                 );
             }
             if self.hooks.lock().unwrap().non_text {
-                m.insert("Unrecognised".into(), OwnedValue::from(42u32));
+                m.insert("Unrecognised".into(), OwnedVariant::from(42u32));
             }
             m
         }
         #[zbus(name = "setPushProvider")]
-        fn set(&self, provider: String, cfg: HashMap<String, OwnedValue>) {
+        fn set(&self, provider: String, cfg: HashMap<String, OwnedVariant>) {
             {
                 let mut hooks = self.hooks.lock().unwrap();
                 if std::mem::take(&mut hooks.defer_switch) {
@@ -562,25 +566,24 @@ mod tests {
         let auth = Arc::new(Mutex::new(None));
         let secret = Arc::new(Mutex::new(None));
         let hooks = Arc::new(Mutex::new(Hooks::default()));
-        let svc = Builder::address(bus.1.as_str())
-            .unwrap()
-            .serve_at(
-                PATH,
-                Fake {
-                    id: i.clone(),
-                    url: u.clone(),
-                    auth: auth.clone(),
-                    secret: secret.clone(),
-                    include_url: include.clone(),
-                    sets: s.clone(),
-                    hooks: hooks.clone(),
-                },
-            )
-            .unwrap()
-            .name(BUS_NAME)
-            .unwrap()
-            .build()
-            .unwrap();
+        let svc = block_on(
+            Builder::address(bus.1.as_str())
+                .serve_at(
+                    PATH,
+                    Fake {
+                        id: i.clone(),
+                        url: u.clone(),
+                        auth: auth.clone(),
+                        secret: secret.clone(),
+                        include_url: include.clone(),
+                        sets: s.clone(),
+                        hooks: hooks.clone(),
+                    },
+                )
+                .name(BUS_NAME)
+                .build(),
+        )
+        .unwrap();
         let kup = Kup::with_connection(bus.conn());
         Rig {
             _bus: bus,

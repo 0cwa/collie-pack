@@ -12,6 +12,13 @@ use std::{
 const LIFETIME: Duration = Duration::from_secs(120);
 const EXPIRED: &str = "The code expired. Start again in Collie Pack.";
 
+fn sha256_hex(data: impl AsRef<[u8]>) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 // Match Pack's existing ring TLS backend on every desktop platform.
 #[allow(deprecated)]
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
@@ -85,7 +92,7 @@ fn start(host: Ipv4Addr, lifetime: Duration) -> Result<(Offer, Session), String>
     listener.set_nonblocking(true).map_err(|_| failure)?;
     let port = listener.local_addr().map_err(|_| failure)?.port();
     let cert = rcgen::generate_simple_self_signed(vec![host.to_string()]).map_err(|_| failure)?;
-    let pin = format!("{:x}", Sha256::digest(cert.cert.der()));
+    let pin = sha256_hex(cert.cert.der());
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .map_err(|_| failure)?
@@ -97,7 +104,7 @@ fn start(host: Ipv4Addr, lifetime: Duration) -> Result<(Offer, Session), String>
         .map_err(|_| failure)?;
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|_| failure)?;
-    let token = format!("{:x}", Sha256::digest(secret));
+    let token = sha256_hex(secret);
     let id = getrandom::u64().map_err(|_| failure)?.to_string();
     let uri = format!("collie-mirror://v1?host={host}&port={port}&pin={pin}&token={token}");
     let qr = code(&uri)?;
@@ -181,7 +188,7 @@ fn linking_code(text: &str) -> Option<Code> {
         return None;
     }
     let mut qr = code(text).ok()?;
-    qr.check = Some(format!("{:x}", Sha256::digest(text.as_bytes()))[..8].to_owned());
+    qr.check = Some(sha256_hex(text.as_bytes())[..8].to_owned());
     Some(qr)
 }
 
@@ -303,7 +310,7 @@ mod tests {
         let (uri, cert) = offer.fixture;
         let url = url::Url::parse(&uri).unwrap();
         let fields: HashMap<_, _> = url.query_pairs().collect();
-        assert_eq!(fields["pin"], format!("{:x}", Sha256::digest(&cert)));
+        assert_eq!(fields["pin"], sha256_hex(&cert));
         assert_eq!(fields["token"].len(), 64);
         let mut roots = RootCertStore::empty();
         roots.add(cert).unwrap();
@@ -339,10 +346,7 @@ mod tests {
         let (qr, deadline) = display;
         assert!(deadline > Instant::now());
         assert_eq!(qr.path, code(LINK).unwrap().path);
-        assert_eq!(
-            qr.check.unwrap(),
-            format!("{:x}", Sha256::digest(LINK))[..8]
-        );
+        assert_eq!(qr.check.unwrap(), sha256_hex(LINK)[..8]);
         assert!(matches!(
             session.received.recv_timeout(Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Disconnected)

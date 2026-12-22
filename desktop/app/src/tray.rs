@@ -4,10 +4,7 @@ use std::{
     process::{Command, Stdio},
     thread,
 };
-use zbus::{
-    blocking::{connection::Builder, Proxy},
-    fdo,
-};
+use zbus::{block_on, connection::Builder, export::ordered_stream::OrderedStreamExt, fdo, Proxy};
 
 const ITEM_PATH: &str = "/StatusNotifierItem";
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -64,21 +61,28 @@ impl PackTray {
 
 pub fn start() {
     thread::spawn(|| {
-        if let Err(error) = serve() {
+        if let Err(error) = block_on(serve()) {
             eprintln!("Collie Pack system tray unavailable: {error}");
         }
     });
 }
 
-fn serve() -> zbus::Result<()> {
-    let connection = Builder::session()?.serve_at(ITEM_PATH, PackTray)?.build()?;
-    let watcher = Proxy::new(&connection, WATCHER, "/StatusNotifierWatcher", WATCHER)?;
-    let owners = watcher.receive_owner_changed()?;
+async fn serve() -> zbus::Result<()> {
+    let connection = Builder::session()
+        .serve_at(ITEM_PATH, PackTray)
+        .build()
+        .await?;
+    let watcher = Proxy::new(&connection, WATCHER, "/StatusNotifierWatcher", WATCHER).await?;
+    let mut owners = watcher.receive_owner_changed().await?;
     // Subscribe first so a watcher that starts during the initial registration cannot be missed.
-    let _ = watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,));
-    for owner in owners {
+    let _ = watcher
+        .call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,))
+        .await;
+    while let Some(owner) = owners.next().await {
         if owner.is_some() {
-            let _ = watcher.call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,));
+            let _ = watcher
+                .call::<_, _, ()>("RegisterStatusNotifierItem", &(ITEM_PATH,))
+                .await;
         }
     }
     Ok(())

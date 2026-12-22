@@ -1,0 +1,12 @@
+# Opt-in override: lets Collie on Android back up to this computer over your
+# private network. Barkup then uses the host's network, because the phone has to
+# reach it and the pairing code has to list the host's addresses. Linux only.
+# Without this file nothing changes. See "Phone backups" in README.md.
+services:
+  barkup:
+    network_mode: host
+    ports: !reset []
+    environment:
+      BARKUP_BIND: 127.0.0.1:${BARKUP_PORT:-18082}
+      # Collie on Android accepts this port only.
+      BARKUP_PHONE_PORT: "18083"

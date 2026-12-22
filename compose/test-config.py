@@ -99,6 +99,27 @@ def check_compose_profiles():
             assert barkup["build"]["args"]["BARKUP_REPO"] == "https://github.com/0cwa/collie-barkup.git"
 
 
+def check_barkup_phone_override():
+    arguments = ("-f", "compose.barkup-phone.yml", "--profile", "barkup")
+    barkup = config(*arguments)["services"]["barkup"]
+    assert barkup["network_mode"] == "host"
+    assert not barkup.get("ports")
+    assert not barkup.get("networks")
+    assert barkup["environment"]["BARKUP_BIND"] == "127.0.0.1:18082"
+    assert barkup["environment"]["BARKUP_PHONE_PORT"] == "18083"
+    assert barkup["environment"]["BARKUP_TOKEN"] == ""
+    drop_in = parse_quadlet(
+        Path(__file__).resolve().parent
+        / "quadlet" / "collie-pack-barkup.container.d" / "phone.conf.example"
+    )
+    assert section_values(drop_in, "Container", "Network") == ["host"]
+    assert section_values(drop_in, "Container", "PublishPort") == [""]
+    assert section_values(drop_in, "Container", "Environment") == [
+        "BARKUP_BIND=127.0.0.1:18082",
+        "BARKUP_PHONE_PORT=18083",
+    ]
+
+
 def check_env_overrides():
     directory = Path(__file__).resolve().parent
     base_env = (directory / ".env.example").read_text(encoding="utf-8")
@@ -231,6 +252,7 @@ def check_quadlet_units():
 
 def main():
     check_compose_profiles()
+    check_barkup_phone_override()
     check_env_overrides()
     check_quadlet_units()
     check_headless()

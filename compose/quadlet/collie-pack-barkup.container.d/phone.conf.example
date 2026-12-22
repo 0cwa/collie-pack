@@ -1,0 +1,10 @@
+# Opt-in drop-in for phone backups over your private network (Podman 5 or newer).
+# Copy it to
+# ~/.config/containers/systemd/collie-pack-barkup.container.d/phone.conf
+# to turn it on. Remove that copy to turn it off.
+[Container]
+Network=host
+PublishPort=
+Environment=BARKUP_BIND=127.0.0.1:18082
+# Collie on Android accepts this port only.
+Environment=BARKUP_PHONE_PORT=18083

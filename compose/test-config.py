@@ -208,11 +208,15 @@ def check_quadlet_units():
     assert section_values(barkup, "Container", "HealthCmd") == ['["/collie-barkup", "healthcheck"]']
     assert not section_values(barkup, "Container", "Network")
 
+    compose_images = {
+        name: config("--profile", name)["services"][name]["image"]
+        for name in ("cloudflare", "tailscale")
+    }
     expected_exposures = {
-        "cloudflare": "docker.io/cloudflare/cloudflared:2026.10.7",
+        "cloudflare": f"docker.io/{compose_images['cloudflare']}",
         "caddy": "localhost/collie-pack-caddy:2.10",
         "tuns": "localhost/collie-pack-tuns:1",
-        "tailscale": "docker.io/tailscale/tailscale:v1.92.3",
+        "tailscale": f"docker.io/{compose_images['tailscale']}",
     }
     exposure_services = {f"collie-pack-{name}.service" for name in expected_exposures}
     ordering_edges = set()

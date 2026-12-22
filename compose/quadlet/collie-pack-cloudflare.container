@@ -8,7 +8,7 @@ Before=collie-pack-tailscale.service collie-pack-tuns.service
 
 [Container]
 ContainerName=collie-pack-exposure
-Image=docker.io/cloudflare/cloudflared:2026.10.7
+Image=docker.io/cloudflare/cloudflared:2026.12.2
 Network=collie-pack.network
 EnvironmentFile=%h/.config/collie-pack/cloudflare.env
 Exec=tunnel --no-autoupdate run

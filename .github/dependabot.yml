@@ -21,7 +21,8 @@ updates:
           - "*"
 
   # Compose images (cloudflare/cloudflared, tailscale/tailscale).
-  # Dependabot does not scan Containerfile.* filenames directly.
+  # It cannot update the other files that name these versions. On its pull requests, run
+  # `python3 compose/sync-tunnel-versions.py` and commit the result. The compose checks fail until then.
   - package-ecosystem: docker-compose
     directory: /compose
     schedule:

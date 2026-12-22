@@ -3,9 +3,9 @@ name: compose
 on:
   push:
     branches: [main]
-    paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
+    paths: ['compose/**', 'android/build-sidecars.sh', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   pull_request:
-    paths: ['compose/**', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
+    paths: ['compose/**', 'android/build-sidecars.sh', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   workflow_dispatch:
     inputs:
       push_images:
@@ -26,6 +26,8 @@ jobs:
           persist-credentials: false
       - name: Check Compose shell entrypoints
         run: for script in compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh compose/isolated-registry-smoke.sh hosted/build-sidecars.sh; do sh -n "$script"; done
+      - name: Check that every Cloudflare and Tailscale version matches compose.yml
+        run: python3 compose/sync-tunnel-versions.py --check
       - name: Validate Compose profiles, overrides, and Quadlet units
         run: python3 compose/test-config.py docker compose
 

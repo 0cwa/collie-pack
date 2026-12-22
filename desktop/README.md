@@ -79,9 +79,10 @@ collie-pack-headless route show
 collie-pack-headless route check
 ```
 
-`pair start` prints the QR payload and waits for pairing to finish, expire or be
-cancelled. Ctrl-C cancels the active session. By default, Collie IM sends the
-sealed request through Signal: Pack runs CollieSocket's `pairing listen-signal`,
+`pair start` prints the text to paste into Collie IM, draws its QR code to fit
+the terminal (set `COLUMNS` where the width cannot be read) and waits for
+pairing to finish, expire or be cancelled. Ctrl-C cancels the active session.
+By default, Collie IM sends the sealed request through Signal: Pack runs CollieSocket's `pairing listen-signal`,
 opens no inbound port and prints a new QR whenever Signal moves the listener to
 a new address. If Signal is unavailable, the QR supports offline submission
 with `pair submit`. For LAN or offline testing, `--listen <addr:port>` opts in to

@@ -1,6 +1,6 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use pack_core::{
-    client,
+    client, compact_offer,
     enrollment::{self, ImportOutcome},
     pairing,
     paths::{Bins, Dirs, Settings},
@@ -9,8 +9,8 @@ use pack_core::{
     recovery::{self, DeliveryMode, RecoveryCommandParams, Zeroizing},
     remote::{Check, EndpointPolicy, Route},
     remote_erase, supervisor,
+    terminal_qr::{self, Terminal},
 };
-use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -128,8 +128,8 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             ensure_supervisor(dirs)?;
             let reply = client::request(dirs, &Request::PhoneLink, Duration::from_secs(8))?;
             let link: PhoneLink = reply_detail(reply)?;
-            println!("{}", link.link);
-            println!("{}", qr_text(&link.link)?);
+            println!("{}\n", link.link);
+            print!("{}", qr_picture(&[&link.link], "the link above"));
             Ok(())
         }
         "enroll" => {
@@ -419,13 +419,12 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
             if as_json {
                 pair_line(std::io::stdout(), true, format_args!("{offer}"));
             } else {
-                let qr = qr_text(offer)?;
-                pair_line(std::io::stdout(), true, format_args!("{qr}"));
                 pair_line(
                     std::io::stdout(),
                     true,
                     format_args!(
-                        "Offer JSON: {offer}\nSession: {session_id}\nExpires: {expires_at}"
+                        "Session: {session_id}\nExpires: {expires_at}\n{}",
+                        pairing_code(offer)
                     ),
                 );
             }
@@ -476,9 +475,11 @@ fn pair_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
                                 "Signal moved this QR to a new address. Scan the new code:"
                             }
                         ));
-                        let code = qr_text(&qr)?;
-                        pair_line(std::io::stdout(), true, format_args!("{code}"));
-                        pair_line(std::io::stdout(), true, format_args!("Offer JSON: {qr}"));
+                        pair_line(
+                            std::io::stdout(),
+                            true,
+                            format_args!("{}", pairing_code(&qr)),
+                        );
                     }
                 }
                 if let Some(code) = signal_seen.rejected(signal) {
@@ -964,7 +965,8 @@ fn phones_command(
         "code" => {
             let shown = remote_erase::add_phone(dirs)?;
             let code = shown["code"].as_str().unwrap_or_default();
-            println!("{code}\n{}", qr_text(code)?);
+            println!("{code}\n");
+            print!("{}", qr_picture(&[code], "the text above"));
             return Ok(());
         }
         "paste" if from_stdin => {
@@ -1510,26 +1512,25 @@ fn reply_detail<T: serde::de::DeserializeOwned>(reply: Reply) -> Result<T, Strin
         .map_err(|e| e.to_string())
 }
 
-/// The QR code as terminal rows, without a final newline.
-fn qr_text(text: &str) -> Result<String, String> {
-    let qr = QrCode::encode_text(text, QrCodeEcc::Medium)
-        .map_err(|e| format!("QR encoding failed: {e:?}"))?;
-    let quiet = 2;
-    let rows: Vec<String> = (-quiet..qr.size() + quiet)
-        .map(|y| {
-            (-quiet..qr.size() + quiet)
-                .map(|x| {
-                    // get_module is false outside the code, which draws the quiet zone.
-                    if qr.get_module(x, y) {
-                        "██"
-                    } else {
-                        "  "
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    Ok(rows.join("\n"))
+/// The QR code for the first of `texts` that fits this terminal, or why there is none.
+fn qr_picture(texts: &[&str], instead: &str) -> String {
+    terminal_qr::printable_qr(texts, &Terminal::stdout(), instead)
+}
+
+/// A pairing offer as the window shows it: the text its Copy button gives, then
+/// the QR code, without a final newline.
+fn pairing_code(offer: &str) -> String {
+    let compact = compact_offer::encode(offer);
+    // The short form also makes a smaller code, for narrow terminals.
+    let mut texts = vec![offer];
+    texts.extend(compact.as_deref());
+    let copy = compact.as_deref().unwrap_or(offer);
+    let picture = qr_picture(&texts, "the text above");
+    format!(
+        "Private and single-use: anyone with this code can try to pair until it expires.\n\
+         Copy into Collie IM:\n{copy}\n\n{}",
+        picture.trim_end()
+    )
 }
 
 fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
@@ -2305,6 +2306,20 @@ mod tests {
         let text = status_lines(&test_status()).join("\n");
         assert!(text.contains("Relay: no active enrollment"));
         assert!(text.contains("Endpoint origin: no active enrollment"));
+    }
+
+    #[test]
+    fn pairing_code_offers_the_window_copy_text_and_falls_back_to_the_offer() {
+        let transport_2 = r#"{"collie_pairing_transport":2,"signal_provisioning_uuid":"q-_9Zz0aB1cD2eF3gH4iJw==","offer":{"expires_at":1767225600,"host_label":"Home bridge","intent":"pair_bridge","pairing_version":1,"provider_origin":"https://push.example.org","server_public_key":"AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8","session_id":"00000000-0000-4000-8000-000000000001","vapid_public_key":"BAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"}}"#;
+        let shown = pairing_code(transport_2);
+        assert!(shown.starts_with("Private and single-use"));
+        assert!(shown.contains("\nCopy into Collie IM:\ncollie-pair-2:AgIAAAAA"));
+        assert!(!shown.contains("signal_provisioning_uuid"));
+
+        let transport_1 = r#"{"collie_pairing_transport":1,"bridge_device_id":2,"offer":{}}"#;
+        assert!(
+            pairing_code(transport_1).contains(&format!("\nCopy into Collie IM:\n{transport_1}\n"))
+        );
     }
 
     #[test]

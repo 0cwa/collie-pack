@@ -8,12 +8,15 @@
 //! * [`phone_link`] keeps the relay's VAPID key and builds the link Collie IM scans.
 //! * [`remote`] is the optional public route to a second, token-guarded provider: tuns.sh, Cloudflare Tunnel,
 //!   Tailscale Funnel or a URL the user serves.
+//! * [`terminal_qr`] draws the headless command's QR codes and [`compact_offer`] builds its pairing text.
 //! * [`enrollment`] stages a CLI enrollment file as a private copy and hands it to CollieSocket.
 //! * [`remote_erase`] pairs phones for remote lock and erase and sends the signed commands.
 //! * [`recovery`] manages the local owner Ed25519 key and signs `remote-control/v1` commands locally.
 
 mod barkup;
 pub mod client;
+#[cfg(all(unix, feature = "headless"))]
+pub mod compact_offer;
 pub mod enrollment;
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 pub mod kup;
@@ -31,6 +34,8 @@ pub mod remote;
 pub mod remote_erase;
 pub mod sidecar;
 pub mod supervisor;
+#[cfg(all(unix, feature = "headless"))]
+pub mod terminal_qr;
 #[cfg(windows)]
 mod windows_job;
 

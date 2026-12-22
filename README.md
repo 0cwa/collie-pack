@@ -59,14 +59,18 @@ move its data after installing the new one and before opening it:
 
 ```sh
 flatpak kill dev.collie.Pack
-mv -T ~/.var/app/dev.collie.Pack ~/.var/app/im.collie.Pack
-cd ~/.var/app/im.collie.Pack/data/collie-pack
-sed -i 's|/dev\.collie\.Pack/|/im.collie.Pack/|' colliesocket/config.toml
-rm -f background-requested ~/.config/autostart/dev.collie.Pack.desktop
+mv -T ~/.var/app/dev.collie.Pack ~/.var/app/im.collie.Pack &&
+cd ~/.var/app/im.collie.Pack/data/collie-pack &&
+sed -i 's|/dev\.collie\.Pack/|/im.collie.Pack/|' colliesocket/config.toml &&
+rm -f background-requested ~/.config/autostart/dev.collie.Pack.desktop &&
 flatpak uninstall --user dev.collie.Pack
 ```
 
 Pack then asks again to run in the background.
+
+If it says "Directory not empty", the new app was already opened and nothing
+has been moved. Run `flatpak kill im.collie.Pack`, rename
+`~/.var/app/im.collie.Pack`, then run the commands again.
 
 **AppImage.** Allow the file to run, then open it:
 

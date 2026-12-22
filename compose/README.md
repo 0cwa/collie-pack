@@ -56,6 +56,18 @@ inside the container, so ordinary published ports cannot reach it. HTTP admin
 is not exposed by default; never publish it beyond loopback. The headless
 Quadlet unit uses its own named volume and the locally built image.
 
+To pair a phone from the terminal, run:
+
+```sh
+podman compose -f compose.headless.yml exec pack-headless \
+  collie-pack-headless pair start --host-label "My Compose Pack"
+```
+
+It prints the text to paste into Collie IM and draws its QR code, then waits.
+Both are private and single-use. A narrow terminal gets an explanation and the
+text only. `exec -T` hides the terminal's width, so 80 columns are assumed; pass
+`-e COLUMNS=200` if it is wider.
+
 In the default headless Compose and Quadlet deployments, Whistle listens on
 container loopback (`127.0.0.1:18081`) and no host ports are published. Host-side
 Tailscale Funnel and host HTTPS reverse proxies cannot reach that origin and are
@@ -116,14 +128,26 @@ stopped volume as a unit. `compose down -v` deletes it.
 
 ## Single-use QR pairing (primary)
 
-Configure ntfy on the phone first. Create a fresh offer inside the running
+Configure ntfy on the phone first. To pair over Signal, run:
+
+```sh
+podman compose --env-file .env exec colliesocket \
+  /usr/local/bin/colliesocket-entrypoint pairing listen-signal \
+  --host-label "My Compose Pack" --qr
+```
+
+It draws the QR code, prints the same text to paste into Collie IM and waits for
+the phone. Scan only the newest code if Signal moves to a new address. Ctrl-C
+cancels.
+
+Without Signal delivery, create a fresh offer inside the running
 CollieSocket container. The entrypoint supplies the configured `PUSH_ORIGIN`
 and endpoint policy; the QR and JSON are produced by the pinned Socket binary.
 Keep the offer and session ID private. Offers expire after 300 seconds by
 default (1–600 seconds) and are single-use.
 
 ```sh
-podman compose --env-file .env exec -T colliesocket \
+podman compose --env-file .env exec colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing create \
   --host-label "My Compose Pack" --ttl-seconds 300 --qr
 ```
@@ -140,7 +164,7 @@ podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/8d7e9fc0d2ad491a6c69fa430d62d5c56635ac4d/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/9e9f48ce07da3cb05b1ebe398174b3244f2517a8/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. This Compose flow uses its CollieSocket container directly.
 

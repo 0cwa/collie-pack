@@ -5,7 +5,7 @@ After=network-online.target
 
 [Container]
 ContainerName=collie-pack
-Image=localhost/collie-pack-colliesocket:8d7e9fc0d2ad
+Image=localhost/collie-pack-colliesocket:9e9f48ce07da
 Pull=never
 EnvironmentFile=%h/.config/collie-pack/compose.env
 Volume=%h/.local/share/collie-pack/colliesocket:/var/lib/collie-pack/colliesocket:Z

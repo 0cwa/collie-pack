@@ -43,7 +43,7 @@ or retry after a configuration change. If release publication is automated,
 use a GitHub App or another credential that emits workflow events.
 
 Install once from the page's `.flatpakref`. Updates use the same remote and
-app branch in Discover or with `flatpak update --user dev.collie.Pack`.
+app branch in Discover or with `flatpak update --user im.collie.Pack`.
 Verify the first deployment by installing from the public URL, then verify
 the next release by updating that installation.
 
@@ -66,7 +66,7 @@ links must be publicly accessible and approved for distribution.
 | Field | Required value |
 | --- | --- |
 | `approved` | JSON boolean `true` after approval of the build, signing key and public corresponding source |
-| `ref` | `app/dev.collie.Pack/x86_64/master` |
+| `ref` | `app/im.collie.Pack/x86_64/master` |
 | `release_id` | Exact release ID or tag |
 | `source_commit` | Full 40-character lowercase Pack Git commit |
 | `flatpak_commit` | Full 64-character lowercase OSTree commit |
@@ -82,7 +82,7 @@ checks the installed commit. Release approval includes checking that the
 public sources are complete. Run the stage step on a fresh export again if
 staging fails.
 
-The output has `index.html`, `assets/`, an adjacent `dev.collie.Pack.flatpakref`,
+The output has `index.html`, `assets/`, an adjacent `im.collie.Pack.flatpakref`,
 the public key, `.nojekyll` and `repo/`. A static host can serve the whole tree or
 serve the same repository export at the approved repository URL. In both cases
 keep the adjacent ref, assets, and the relative repository signature link

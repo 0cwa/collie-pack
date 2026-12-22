@@ -11,7 +11,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "dev.collie.pack"
+        applicationId = "im.collie.pack"
         minSdk = 29
         targetSdk = 35
         versionCode = 4

@@ -1,8 +1,8 @@
 //! Where things live. Everything is derived from two directories so tests can use temporary ones.
 use std::path::{Path, PathBuf};
 
-/// Flatpak app id. `0cwa` cannot start a D-Bus name element, so this is not under the GitHub account.
-pub const APP_ID: &str = "dev.collie.Pack";
+/// Flatpak app id, under the project's own domain, collie.im.
+pub const APP_ID: &str = "im.collie.Pack";
 /// Collie Whistle listens here. KUnifiedPush runs on the same machine, so plain HTTP on loopback is enough.
 pub const WHISTLE_PORT: u16 = 18080;
 /// The public Collie Whistle, the only one a tunnel exposes: subscribing to it needs a token.
@@ -321,21 +321,21 @@ mod tests {
         let vars: HashMap<&str, OsString> = HashMap::from([
             (
                 "COLLIE_PACK_DATA_DIR",
-                "/data/user/0/dev.collie.pack/files".into(),
+                "/data/user/0/im.collie.pack/files".into(),
             ),
             (
                 "COLLIE_PACK_RUNTIME_DIR",
-                "/data/user/0/dev.collie.pack/cache/run".into(),
+                "/data/user/0/im.collie.pack/cache/run".into(),
             ),
         ]);
         let dirs = Dirs::from_env_headless_with(|k| vars.get(k).cloned()).unwrap();
         assert_eq!(
             dirs.data,
-            PathBuf::from("/data/user/0/dev.collie.pack/files")
+            PathBuf::from("/data/user/0/im.collie.pack/files")
         );
         assert_eq!(
             dirs.runtime,
-            PathBuf::from("/data/user/0/dev.collie.pack/cache/run")
+            PathBuf::from("/data/user/0/im.collie.pack/cache/run")
         );
     }
 

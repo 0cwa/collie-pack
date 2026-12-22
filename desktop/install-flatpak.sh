@@ -2,11 +2,11 @@
 set -eu
 
 if [ "$#" -ne 1 ] || [ ! -f "${1:-}" ]; then
-    printf 'Usage: %s /path/to/dev.collie.Pack.flatpak\n' "$0" >&2
+    printf 'Usage: %s /path/to/im.collie.Pack.flatpak\n' "$0" >&2
     exit 2
 fi
 
-ref=app/dev.collie.Pack/x86_64/master
+ref=app/im.collie.Pack/x86_64/master
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 # Check the same bytes that will be passed to the real installation.

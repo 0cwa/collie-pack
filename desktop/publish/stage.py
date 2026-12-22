@@ -16,7 +16,7 @@ import tempfile
 from urllib.parse import unquote, urlsplit
 
 SITE = Path(__file__).with_name("site")
-APP_ID = "dev.collie.Pack"
+APP_ID = "im.collie.Pack"
 BRANCH = "master"
 REF = f"app/{APP_ID}/x86_64/{BRANCH}"
 REF_FILE = f"{APP_ID}.flatpakref"

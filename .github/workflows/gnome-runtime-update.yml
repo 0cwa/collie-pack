@@ -35,9 +35,9 @@ jobs:
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 
-          current=$(sed -nE "s/^runtime-version:[[:space:]]*'([0-9]+)'[[:space:]]*$/\1/p" desktop/flatpak/dev.collie.Pack.yml)
+          current=$(sed -nE "s/^runtime-version:[[:space:]]*'([0-9]+)'[[:space:]]*$/\1/p" desktop/flatpak/im.collie.Pack.yml)
           if [ -z "$current" ]; then
-            echo "Could not parse runtime-version from desktop/flatpak/dev.collie.Pack.yml" >&2
+            echo "Could not parse runtime-version from desktop/flatpak/im.collie.Pack.yml" >&2
             exit 1
           fi
 
@@ -113,7 +113,7 @@ jobs:
                   f"Flatpak uses GNOME {latest} runtime",
               ),
               (
-                  Path("desktop/flatpak/dev.collie.Pack.yml"),
+                  Path("desktop/flatpak/im.collie.Pack.yml"),
                   f"runtime-version: '{current}'",
                   f"runtime-version: '{latest}'",
               ),
@@ -184,7 +184,7 @@ jobs:
           existing=$(git ls-remote --heads origin "refs/heads/$branch")
           if [ -z "$existing" ]; then
             git checkout -b "$branch"
-            git add desktop/flatpak/dev.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh docs/SPEC.md
+            git add desktop/flatpak/im.collie.Pack.yml desktop/publish/stage.py desktop/publish/site/index.html desktop/README.md desktop/test/build.sh docs/SPEC.md
             git commit -m "Update Flatpak runtime to GNOME $LATEST"
             git push origin "$branch"
             proposal=$(git rev-parse HEAD)

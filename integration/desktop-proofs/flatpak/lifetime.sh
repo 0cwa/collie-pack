@@ -1,5 +1,5 @@
 . /proofs/flatpak/env.sh
-APP=dev.collie.DesktopProof
+APP=im.collie.DesktopProof
 pgrep -x dbus-daemon >/dev/null || dbus-daemon --session --fork --address=$DBUS_SESSION_BUS_ADDRESS
 echo "--- A: sandbox main process starts a setsid child and exits, launcher still alive"
 flatpak run --command=bash $APP -c 'setsid -f sleep 301 >/dev/null 2>&1; echo main-exits' </dev/null

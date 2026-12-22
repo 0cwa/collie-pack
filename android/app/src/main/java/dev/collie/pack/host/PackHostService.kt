@@ -382,12 +382,12 @@ class PackHostService : Service() {
         const val CHANNEL_ID = "collie_pack_hosting"
         const val NOTIFICATION_ID = 1001
 
-        const val ACTION_START = "dev.collie.pack.action.START_HOSTING"
-        const val ACTION_STOP = "dev.collie.pack.action.STOP_HOSTING"
-        const val ACTION_REFRESH_PREFS = "dev.collie.pack.action.REFRESH_PREFS"
+        const val ACTION_START = "im.collie.pack.action.START_HOSTING"
+        const val ACTION_STOP = "im.collie.pack.action.STOP_HOSTING"
+        const val ACTION_REFRESH_PREFS = "im.collie.pack.action.REFRESH_PREFS"
 
         private const val NOTIFICATION_POLL_INTERVAL_MS = 5_000L
-        private const val WAKE_LOCK_TAG = "dev.collie.pack:host"
+        private const val WAKE_LOCK_TAG = "im.collie.pack:host"
 
         fun startIntent(context: Context): Intent =
             Intent(context, PackHostService::class.java).setAction(ACTION_START)

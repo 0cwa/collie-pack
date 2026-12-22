@@ -13,7 +13,7 @@ suffix=
 case "$system/$arch" in
   Linux/x86_64)
     asset=cloudflared-linux-amd64
-    digest=$(sed -n 's/^ *sha256: //p' "$desktop/flatpak/dev.collie.Pack.yml") ;;
+    digest=$(sed -n 's/^ *sha256: //p' "$desktop/flatpak/im.collie.Pack.yml") ;;
   Darwin/arm64)
     asset=cloudflared-darwin-arm64.tgz
     digest=3586ccf397e98e5f437e60e7c307ca6ac463e110580503af8bb8e6f9ebf831bd ;;
@@ -52,7 +52,7 @@ for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET 
   fi
   install -m755 "$CARGO_TARGET_DIR/release/$binary$suffix" "$out/$repo$suffix"
 done
-url=$(sed -n 's/^ *url: //p' "$desktop/flatpak/dev.collie.Pack.yml")
+url=$(sed -n 's/^ *url: //p' "$desktop/flatpak/im.collie.Pack.yml")
 fetch curl --fail --location "${url%/*}/$asset" --output "$sources/$asset"
 (
   cd "$sources"

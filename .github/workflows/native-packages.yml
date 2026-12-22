@@ -1,6 +1,10 @@
 name: Native desktop packages
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Draft release to attach the installers to, such as v0.5.0. Leave empty to only build.
+        default: ''
   pull_request:
     paths:
       - desktop/**
@@ -12,8 +16,23 @@ on:
       - .github/workflows/native-packages.yml
 permissions:
   contents: read
+env:
+  RELEASE_TAG: ${{ inputs.release_tag }}
 jobs:
+  # Fail before the long builds when the draft is missing, public or for another commit.
+  release-check:
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write # GitHub hides draft releases from read-only tokens
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash desktop/package/release.sh check "$RELEASE_TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
   package:
+    needs: release-check
+    if: ${{ !cancelled() && needs.release-check.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -70,6 +89,13 @@ jobs:
             test -x "squashfs-root/usr/bin/$bin"
           done
           xvfb-run -a dbus-run-session -- python3 "$GITHUB_WORKSPACE/desktop/package/smoke.py" "$image"
+          echo "Newest glibc symbol needed: $(objdump -T squashfs-root/usr/bin/* 2>/dev/null | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n1)"
+          file "$image"
+      - name: Check the AppImage started the way people start it
+        if: runner.os == 'Linux'
+        run: |
+          image=$(realpath desktop/target/release/bundle/appimage/*.AppImage)
+          xvfb-run -a dbus-run-session -- python3 desktop/package/smoke.py "$image"
       - name: Check installed macOS bundle
         if: runner.os == 'macOS'
         run: |
@@ -77,14 +103,39 @@ jobs:
           hdiutil attach desktop/target/release/bundle/dmg/*.dmg -readonly -nobrowse -mountpoint "$mount"
           trap 'hdiutil detach "$mount"' EXIT
           contents="$mount/Collie Pack.app/Contents"
+          codesign --verify --deep --strict --verbose=2 "$mount/Collie Pack.app"
+          codesign --display --verbose=2 "$mount/Collie Pack.app"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$contents/Info.plist")
           python3 desktop/package/smoke.py "$contents/MacOS/$executable"
       - name: Install and exercise Windows host
         if: runner.os == 'Windows'
         shell: pwsh
-        run: ./desktop/package/smoke-windows.ps1
+        run: |
+          "Installer signature: $((Get-AuthenticodeSignature desktop/target/release/bundle/nsis/*.exe).Status)"
+          ./desktop/package/smoke-windows.ps1
+      - name: Name the download after its platform
+        run: |
+          version=$(jq -r .version desktop/app/tauri.conf.json)
+          mkdir dist
+          mv desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }} \
+            "dist/Collie-Pack-$version-${{ matrix.artifact }}.${{ matrix.extension }}"
       - uses: actions/upload-artifact@v4
         with:
           name: Collie-Pack-${{ matrix.artifact }}
-          path: desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }}
+          path: dist/*
           if-no-files-found: error
+  attach:
+    needs: package
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: bash desktop/package/release.sh attach "$RELEASE_TAG" dist
+        env:
+          GH_TOKEN: ${{ github.token }}

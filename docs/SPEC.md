@@ -207,7 +207,7 @@ HTTP stays on `127.0.0.1:18082` in both modes. Pack shows the path to its privat
 archive data and pairing state under separate directories in its own data
 area. Disabling the sidecar stops the listener and retains those files. The
 local code and phone QR are separate, single-use offers valid for ten minutes.
-Native package builds target Linux x86-64 AppImage, macOS Apple silicon and Intel DMGs and Windows x86-64 NSIS. KDE push integration is Linux-specific.
+Native package builds target Linux x86-64 AppImage, macOS Apple silicon and Intel DMGs and Windows x86-64 NSIS. Releases carry them beside the Flatpak with shared checksums. The Mac and Windows packages have no developer signature. KDE push integration is Linux-specific.
 
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).
 

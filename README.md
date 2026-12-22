@@ -21,6 +21,62 @@ Start with the [suite plan](docs/SPEC.md) for product decisions, implementation
 status and remaining acceptance work. Collie Fetch is the separate planned
 Android distributor; older records used that name for Pack.
 
+## Install the desktop app
+
+Open the newest `v…` release on the
+[releases page](https://github.com/0cwa/collie-pack/releases) and download the
+file for your computer. Releases up to v0.4.0 only have the Flatpak.
+`android-v…` releases are the Android spare-phone host.
+
+| Computer | File |
+| --- | --- |
+| Linux, installed with updates to the GNOME runtime | `dev.collie.Pack.flatpak` |
+| Linux, one file with nothing to install | `Collie-Pack-…-Linux-x86_64.AppImage` |
+| Mac with Apple silicon (M1 or later) | `Collie-Pack-…-macOS-arm64.dmg` |
+| Mac with an Intel processor | `Collie-Pack-…-macOS-x86_64.dmg` |
+| Windows, 64-bit Intel or AMD | `Collie-Pack-…-Windows-x86_64.exe` |
+
+**The Mac and Windows files are not signed by a registered developer**, so both
+systems warn before opening them. Only continue if the file came from the
+releases page above and its checksum matches.
+
+To check a download, compare its SHA-256 with the line for that file in
+`SHA256SUMS`:
+
+- Linux: `sha256sum --check --ignore-missing SHA256SUMS`
+- Mac: `shasum -a 256 Collie-Pack-*.dmg`
+- Windows PowerShell: `Get-FileHash .\Collie-Pack-*.exe`
+
+**Flatpak.** With [Flathub set up](https://flathub.org/setup), run
+`flatpak install --user --bundle dev.collie.Pack.flatpak`.
+
+**AppImage.** Allow the file to run, then open it:
+
+```sh
+chmod +x Collie-Pack-*-Linux-x86_64.AppImage
+./Collie-Pack-*-Linux-x86_64.AppImage
+```
+
+It needs glibc 2.39 or later, such as Ubuntu 24.04, Debian 13 or Fedora 40. If
+it cannot mount itself, add `--appimage-extract-and-run` to the command. On an
+older system use the Flatpak.
+
+**Mac.** Open the disk image and drag **Collie Pack** to **Applications**. Open
+it once. macOS says it cannot check the app for malicious software. Close that
+message, open **System Settings → Privacy & Security**, scroll to **Security**
+and choose **Open Anyway**. The button stays for about an hour after you try to
+open the app.
+
+**Windows.** Run the installer. If **Windows protected your PC** appears,
+choose **More info → Run anyway**. Windows 11 with Smart App Control on may
+block the installer with no way to continue.
+
+Automated checks install or open each package on Ubuntu 24.04, macOS 15 (Apple
+silicon and Intel) and Windows Server 2022, then start the bundled services.
+Other versions, the warnings above and pairing a real phone from these packages
+have not been tested. Pack does not update itself: download the new file to
+update.
+
 ## Build and operate
 
 | Route | Guide |
@@ -37,9 +93,9 @@ Android distributor; older records used that name for Pack.
   (`compose/test-config.py`).
 - **Experimental or pending verification:** Collie Barkup phone backups are
   experimental; prebuilt `ghcr.io/0cwa/collie-pack-*` OCI images are not
-  published yet (Compose currently requires building locally); native macOS and
-  Windows packages, full ARM64 Compose runs, Android spare-phone hosting
-  and live phone/tunnel acceptance remain pending.
+  published yet (Compose currently requires building locally); phone pairing from
+  the macOS and Windows packages, full ARM64 Compose runs, Android spare-phone
+  hosting and live phone/tunnel acceptance remain pending.
 
 The suite plan takes precedence over historical records in `handoff/` and
 [`provenance/architecture`](provenance/architecture/README.md).

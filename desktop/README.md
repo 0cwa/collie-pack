@@ -289,3 +289,33 @@ a permanent location before opening it. On macOS, drag the app into Applications
 before opening it. On Windows, run the installer as the user who will host Pack.
 KUnifiedPush, the KDE tray item and the background portal apply to Linux.
 On macOS and Windows, reopen Collie Pack to manage background services.
+
+## Release the installers
+
+CI builds the AppImage, both Mac disk images and the Windows installer. The
+Flatpak is still built locally.
+
+1. Set the new version in `app/tauri.conf.json` and merge it.
+2. Create a **draft** release for the merge commit with the Flatpak and its
+   checksum. Use the full commit hash as the target:
+
+   ```sh
+   sha256sum dev.collie.Pack.flatpak > SHA256SUMS
+   gh release create v0.5.0 --draft --target COMMIT dev.collie.Pack.flatpak SHA256SUMS
+   ```
+
+3. While that commit is the newest on `main`, build and attach the installers:
+
+   ```sh
+   gh workflow run native-packages.yml --ref main -f release_tag=v0.5.0
+   ```
+
+4. When the run passes, the draft holds all five downloads and one
+   `SHA256SUMS`. Review it, then publish.
+
+[`package/release.sh`](package/release.sh) refuses a published release, a draft
+for another commit and a tag that does not match the app version.
+
+The Mac app is signed ad hoc, which does not identify a developer. Set
+`APPLE_SIGNING_IDENTITY` and Tauri's certificate and notarization variables in
+the build step to use a Developer ID. The Windows installer is unsigned.

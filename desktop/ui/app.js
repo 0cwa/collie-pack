@@ -2474,6 +2474,39 @@ function drawPairingQr(size, path, svg = $('pair-qr')) {
   shape.setAttribute('fill', '#000');
   svg.replaceChildren(shape);
 }
+// Codes with a lot of data are too fine to scan at the size that fits beside the text.
+const largeQr = $('qr-dialog');
+let largeQrSource = null;
+function syncLargeQr() {
+  if (!largeQrSource) return;
+  // The code was hidden, expired or finished underneath.
+  if (!largeQrSource.getClientRects().length || !largeQrSource.hasChildNodes()) return largeQr.close();
+  const copy = $('qr-large');
+  if (copy.innerHTML === largeQrSource.innerHTML) return;
+  copy.setAttribute('viewBox', largeQrSource.getAttribute('viewBox'));
+  copy.setAttribute('aria-label', largeQrSource.getAttribute('aria-label'));
+  copy.innerHTML = largeQrSource.innerHTML;
+}
+function openLargeQr(svg) {
+  largeQrSource = svg;
+  largeQr.showModal();
+  syncLargeQr();
+}
+largeQr.addEventListener('close', () => {
+  largeQrSource = null;
+  $('qr-large').replaceChildren();
+});
+largeQr.addEventListener('click', () => largeQr.close());
+setInterval(syncLargeQr, 500);
+for (const svg of document.querySelectorAll('.phone-link svg')) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary qr-enlarge';
+  button.textContent = 'Enlarge QR code';
+  button.addEventListener('click', () => openLargeQr(svg));
+  svg.addEventListener('click', () => openLargeQr(svg));
+  svg.after(button);
+}
 $('use-molly').addEventListener('click', () => { $('molly-panel').open = true; });
 
 const mirror = $('mirror-dialog');

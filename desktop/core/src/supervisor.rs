@@ -2598,7 +2598,8 @@ fn run_impl(
     Ok(())
 }
 
-fn read_service_logs(
+/// The newest lines of one of Pack's own log files, named as in [`crate::paths::logs_info`].
+pub fn read_service_logs(
     dirs: &Dirs,
     service: &str,
     max_lines: Option<usize>,

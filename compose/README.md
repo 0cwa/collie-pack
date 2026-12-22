@@ -68,6 +68,34 @@ Both are private and single-use. A narrow terminal gets an explanation and the
 text only. `exec -T` hides the terminal's width, so 80 columns are assumed; pass
 `-e COLUMNS=200` if it is wider.
 
+The window's other settings have commands too:
+
+```sh
+# Show the tunnel's public SSH key, or the push server's private login
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless route ssh-key
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless route login
+
+# Pause or resume CollieSocket
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless relay pause
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless relay resume
+
+# Set up Molly: scan this code in Molly, then enter its "connection add" line
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless link-qr
+podman compose -f compose.headless.yml exec pack-headless \
+  collie-pack-headless molly connect --origin https://push.example.org
+
+# Check, turn off or resume Molly notifications
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless molly
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless molly off
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless molly on
+
+# Read the end of a log
+podman compose -f compose.headless.yml exec pack-headless collie-pack-headless logs colliesocket
+```
+
+The `local-server on` and `off` command switches the local KDE push server, which
+only programs inside this container can reach.
+
 In the default headless Compose and Quadlet deployments, Whistle listens on
 container loopback (`127.0.0.1:18081`) and no host ports are published. Host-side
 Tailscale Funnel and host HTTPS reverse proxies cannot reach that origin and are

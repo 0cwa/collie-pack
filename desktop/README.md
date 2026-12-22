@@ -64,6 +64,7 @@ Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI 
 ```sh
 collie-pack-headless status --json
 collie-pack-headless logs-path
+collie-pack-headless logs colliesocket --lines 100
 collie-pack-headless link-qr
 collie-pack-headless devices
 collie-pack-headless pair start --host-label "Home Pack" --ttl 300
@@ -77,7 +78,26 @@ collie-pack-headless pair cancel <session_id>
 collie-pack-headless enroll /private/path/enrollment.json
 collie-pack-headless route show
 collie-pack-headless route check
+collie-pack-headless route ssh-key
+collie-pack-headless route login
+collie-pack-headless relay pause
+collie-pack-headless relay resume
+collie-pack-headless local-server on
+collie-pack-headless molly
+collie-pack-headless molly connect --origin https://push.example.org
+collie-pack-headless molly off
+collie-pack-headless molly on
 ```
+
+`route ssh-key` prints Pack's public SSH key for tuns.sh. `route login` prints
+the public push server's username and password, which are private. `relay pause`
+stops CollieSocket and leaves push servers running. `local-server on|off` is the
+window's local KDE push server switch. For Molly, scan `link-qr` in Molly's
+UnifiedPush settings, then run `molly connect` and enter its `connection add`
+line at the hidden prompt, or pipe it in with `--stdin`; see
+[Molly as the primary phone](#molly-as-the-primary-phone). `logs` prints the end
+of one log: `supervisor`, `colliesocket`, `whistle_local`, `whistle_public`,
+`connector` or `backup`. Logs can name accounts and servers.
 
 `pair start` prints the text to paste into Collie IM, draws its QR code to fit
 the terminal (set `COLUMNS` where the width cannot be read) and waits for

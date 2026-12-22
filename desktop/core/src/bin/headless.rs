@@ -29,6 +29,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "headless/controls.rs"]
+mod controls;
+
 static PAIRING_INTERRUPTED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 extern "C" fn pairing_interrupt(_: libc::c_int) {
@@ -40,6 +43,7 @@ Usage:\n\
   collie-pack-headless daemon [--exit-on-stdin-eof]\n\
   collie-pack-headless status [--json]\n\
   collie-pack-headless logs-path [--json]\n\
+  collie-pack-headless logs <name> [--lines <count>]\n\
   collie-pack-headless link-qr\n\
   collie-pack-headless devices [--json]\n\
   collie-pack-headless devices revoke [--account-id <uuid>] --receiver-id <uuid>\n\
@@ -48,7 +52,12 @@ Usage:\n\
   collie-pack-headless pair status <session_id>\n\
   collie-pack-headless pair submit [--file <path> | --stdin]\n\
   collie-pack-headless pair cancel <session_id>\n\
+  collie-pack-headless relay pause|resume\n\
+  collie-pack-headless local-server on|off\n\
+  collie-pack-headless molly [status | on [--origin https://<host>] | off]\n\
+  collie-pack-headless molly connect [--origin https://<host>] [--replace] [--stdin]\n\
   collie-pack-headless route show|clear|check\n\
+  collie-pack-headless route login|ssh-key\n\
   collie-pack-headless route set tuns --user <name> [--name <tunnel>] [--allow-external]\n\
   collie-pack-headless route set cloudflare --hostname <host> [--token-stdin] [--allow-external]\n\
   collie-pack-headless route set funnel --hostname <host> [--allow-external]\n\
@@ -112,6 +121,10 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
             Ok(())
         }
         "logs-path" => logs_path(dirs, args.iter().any(|a| a == "--json")),
+        "logs" => controls::logs(dirs, &args[1..]),
+        "molly" => controls::molly(dirs, &args[1..]),
+        "relay" => controls::relay(dirs, &args[1..]),
+        "local-server" => controls::local_server(dirs, &args[1..]),
         "devices" if args.get(1).is_some_and(|arg| arg == "revoke") => {
             revoke_device(dirs, &args[2..])
         }
@@ -747,9 +760,13 @@ fn status_lines(status: &Status) -> Vec<String> {
         lines.extend(status.devices.iter().map(device_line));
     }
     lines.push(format!(
-        "CollieSocket: {}",
-        sidecar_label(&status.colliesocket)
+        "CollieSocket: {}{}",
+        sidecar_label(&status.colliesocket),
+        if status.relay_enabled { "" } else { ", paused" }
     ));
+    if status.molly_origin.is_some() || status.molly_incomplete {
+        lines.push(controls::molly_line(status));
+    }
     lines.push(format!(
         "Collie Whistle: {}",
         sidecar_label(&status.whistle)
@@ -840,13 +857,12 @@ fn read_passphrase_from_reader(reader: &mut dyn Read) -> Result<Zeroizing<String
     Ok(value)
 }
 
-fn prompt_passphrase_tty(prompt: &str) -> Result<Zeroizing<String>, String> {
+/// Prompt on standard error and read one line without echoing it.
+/// `None` when standard input is not a terminal.
+fn read_hidden_line(prompt: &str) -> Result<Option<Zeroizing<String>>, String> {
     use std::io::BufRead;
     if unsafe { libc::isatty(libc::STDIN_FILENO) } != 1 {
-        return Err(
-            "Recovery passphrase requires an interactive terminal prompt or --passphrase-stdin."
-                .into(),
-        );
+        return Ok(None);
     }
     struct EchoGuard {
         fd: libc::c_int,
@@ -883,10 +899,17 @@ fn prompt_passphrase_tty(prompt: &str) -> Result<Zeroizing<String>, String> {
     let read_res = std::io::stdin().lock().read_line(&mut line);
     drop(guard);
     let _ = writeln!(std::io::stderr());
-    read_res.map_err(|e| format!("cannot read recovery passphrase: {e}"))?;
+    read_res.map_err(|e| format!("cannot read the hidden input: {e}"))?;
     while line.ends_with('\n') || line.ends_with('\r') {
         line.pop();
     }
+    Ok(Some(line))
+}
+
+fn prompt_passphrase_tty(prompt: &str) -> Result<Zeroizing<String>, String> {
+    let line = read_hidden_line(prompt)?.ok_or(
+        "Recovery passphrase requires an interactive terminal prompt or --passphrase-stdin.",
+    )?;
     if line.is_empty() {
         return Err("recovery passphrase must not be empty".into());
     }
@@ -1558,7 +1581,9 @@ fn route_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
         }
         Some("check") => route_check(dirs),
         Some("set") => route_set(dirs, &args[1..]),
-        _ => Err("usage: collie-pack-headless route show|set|clear|check".into()),
+        Some("login") if args.len() == 1 => controls::login(dirs),
+        Some("ssh-key") if args.len() == 1 => controls::ssh_key(dirs),
+        _ => Err("usage: collie-pack-headless route show|set|clear|check|login|ssh-key".into()),
     }
 }
 
@@ -2362,6 +2387,95 @@ mod tests {
                 ..
             } if url == "https://push.example.org"
         ));
+    }
+
+    /// Run one command against a stand-in supervisor and return what it was asked.
+    fn requests_from(args: &[&str], replies: Vec<Reply>) -> (Result<(), String>, Vec<Request>) {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let server = thread::spawn(move || {
+            let mut requests = Vec::new();
+            for reply in replies {
+                let (mut stream, request) = receive(&listener);
+                requests.push(request);
+                send(&mut stream, reply);
+            }
+            requests
+        });
+        let result = run_with_dirs(args.iter().map(|a| a.to_string()).collect(), &dirs);
+        (result, server.join().unwrap())
+    }
+
+    #[test]
+    fn switches_send_the_requests_the_window_sends() {
+        for (args, on) in [(["relay", "pause"], false), (["relay", "resume"], true)] {
+            let (result, requests) = requests_from(&args, vec![ok_status(), ok_status()]);
+            result.unwrap();
+            assert!(matches!(requests[1], Request::SetRelay { enabled } if enabled == on));
+        }
+        for (args, on) in [
+            (["local-server", "on"], true),
+            (["local-server", "off"], false),
+        ] {
+            let (result, requests) = requests_from(&args, vec![ok_status(), ok_status()]);
+            result.unwrap();
+            assert!(matches!(requests[1], Request::SetLocalProvider { enabled } if enabled == on));
+        }
+        let (result, requests) = requests_from(&["molly", "off"], vec![ok_status(), ok_status()]);
+        result.unwrap();
+        assert!(matches!(
+            requests[1],
+            Request::SetMolly {
+                origin: None,
+                parameters: None,
+                replace: false
+            }
+        ));
+        let (result, requests) = requests_from(
+            &["molly", "on", "--origin", "https://push.example.org"],
+            vec![ok_status(), ok_status(), ok_status(), ok_status()],
+        );
+        result.unwrap();
+        assert!(matches!(
+            &requests[3],
+            Request::SetMolly { origin: Some(origin), parameters: None, replace: false }
+                if origin == "https://push.example.org"
+        ));
+    }
+
+    #[test]
+    fn molly_commands_do_not_echo_a_line_given_as_an_argument() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let args = ["molly", "connect", "connection add made-up-password"];
+        let error = run_with_dirs(args.iter().map(|a| a.to_string()).collect(), &dirs).unwrap_err();
+        assert!(error.starts_with("usage:"));
+        assert!(!error.contains("made-up-password"));
+    }
+
+    #[test]
+    fn molly_words_and_status_match_the_window() {
+        let mut status = test_status();
+        assert_eq!(controls::molly_line(&status), "Molly notifications off");
+        assert!(!status_lines(&status).join("\n").contains("Molly"));
+
+        status.molly_origin = Some("https://push.example.org".into());
+        assert_eq!(
+            controls::molly_line(&status),
+            "Molly settings saved. Resume CollieSocket to receive notifications."
+        );
+        assert!(status_lines(&status)
+            .join("\n")
+            .contains("CollieSocket: stopped (restarts: 0), paused\nMolly settings saved."));
+
+        status.relay_enabled = true;
+        status.colliesocket.responding = true;
+        assert_eq!(
+            controls::molly_line(&status),
+            "Molly notifications on · https://push.example.org"
+        );
+        assert!(!status_lines(&status).join("\n").contains("paused"));
     }
 
     #[test]

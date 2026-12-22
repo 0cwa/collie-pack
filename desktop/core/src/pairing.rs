@@ -1,6 +1,9 @@
 //! Pack's local control for CollieSocket's single-use pairing contract.
 use crate::{enrollment::Device, paths::Dirs, remote::EndpointPolicy};
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD as BASE64, URL_SAFE_NO_PAD},
+    Engine,
+};
 use qrcodegen::{QrCode, QrCodeEcc};
 use serde_json::{json, Value};
 use std::{
@@ -294,6 +297,14 @@ pub struct SignalOffer {
     pub offer: Value,
     pub qr_payload: String,
     pub bridge_device_id: Option<u64>,
+    pub account_tag: Option<String>,
+}
+
+fn is_valid_account_tag(tag: &str) -> bool {
+    tag.len() == 22
+        && URL_SAFE_NO_PAD
+            .decode(tag)
+            .is_ok_and(|bytes| bytes.len() == 16 && URL_SAFE_NO_PAD.encode(&bytes) == tag)
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -407,8 +418,16 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
             }
             let offer: Value = serde_json::from_str(&offer_json).map_err(|_| INVALID)?;
             let qr: Value = serde_json::from_str(&qr_payload).map_err(|_| INVALID)?;
-            let bridge_device_id = match intent {
+            let transport = match qr["collie_pairing_transport"].as_u64() {
+                Some(2) => 2,
+                Some(3) => 3,
+                _ => return Err(INVALID.into()),
+            };
+            let (bridge_device_id, account_tag) = match intent {
                 "pair_bridge" => {
+                    if value.get("account_tag").is_some() || qr.get("account_tag").is_some() {
+                        return Err(INVALID.into());
+                    }
                     let address = text("signal_provisioning_uuid").ok_or(INVALID)?;
                     if address.is_empty()
                         || address.len() > 64
@@ -419,7 +438,7 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
                     {
                         return Err(INVALID.into());
                     }
-                    None
+                    (None, None)
                 }
                 "add_receiver" => {
                     let id = value["bridge_device_id"]
@@ -431,13 +450,32 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
                     {
                         return Err(INVALID.into());
                     }
-                    Some(id)
+                    let account_tag = match transport {
+                        2 => {
+                            if value.get("account_tag").is_some() || qr.get("account_tag").is_some()
+                            {
+                                return Err(INVALID.into());
+                            }
+                            None
+                        }
+                        3 => {
+                            let tag = qr["account_tag"]
+                                .as_str()
+                                .filter(|tag| is_valid_account_tag(tag))
+                                .ok_or(INVALID)?;
+                            if text("account_tag") != Some(tag) {
+                                return Err(INVALID.into());
+                            }
+                            Some(tag.to_owned())
+                        }
+                        _ => return Err(INVALID.into()),
+                    };
+                    (Some(id), account_tag)
                 }
                 _ => return Err(INVALID.into()),
             };
             // The QR must carry this exact offer text as its last member.
-            if qr["collie_pairing_transport"] != 2
-                || offer["session_id"].as_str() != Some(session_id.as_str())
+            if offer["session_id"].as_str() != Some(session_id.as_str())
                 || offer["expires_at"].as_i64() != Some(expires_at)
                 || offer["intent"].as_str() != Some(intent)
                 || !qr_payload.ends_with(&format!(",\"offer\":{offer_json}}}"))
@@ -451,6 +489,7 @@ pub fn parse_signal_event(line: &str) -> Result<Option<SignalEvent>, String> {
                 offer,
                 qr_payload,
                 bridge_device_id,
+                account_tag,
             })))
         }
         "rejected" => Ok(Some(SignalEvent::Rejected {
@@ -821,6 +860,192 @@ printf 'PRIVATE-DIAGNOSTIC' >&2"#,
         let (line, _, _) = signal_offer("pair_bridge", address, address);
         let respaced = line.replace(r#"\"offer\":{"#, r#"\"offer\": {"#);
         assert!(parse_signal_event(&respaced).is_err());
+    }
+
+    fn signal_offer_with_transport(
+        transport: u64,
+        intent: &str,
+        extra: &str,
+        qr_member: &str,
+    ) -> (String, String, String) {
+        let offer = format!(
+            r#"{{"pairing_version":1,"session_id":"s-1","intent":"{intent}","expires_at":1767225600}}"#
+        );
+        let qr =
+            format!(r#"{{"collie_pairing_transport":{transport},{qr_member},"offer":{offer}}}"#);
+        let line =
+            json!({"event":"offer","intent":intent,"session_id":"s-1","expires_at":1767225600,
+            "offer_json":offer,"qr_payload":qr,"unknown_member":true})
+            .to_string();
+        let line = if extra.is_empty() {
+            line
+        } else {
+            format!("{},{extra}}}", line.trim_end_matches('}'))
+        };
+        (line, qr, offer)
+    }
+
+    #[test]
+    fn signal_offers_validate_transport_3_account_tag() {
+        let valid_tag = "AAECAwQFBgcICQoLDA0ODw";
+        let address = r#""signal_provisioning_uuid":"q-_9Zz0aB1cD2eF3gH4iJw==""#;
+
+        // Transport 3 add_receiver with valid canonical 16-byte account_tag succeeds.
+        let (line, qr, offer) = signal_offer_with_transport(
+            3,
+            "add_receiver",
+            &format!(r#""bridge_device_id":2,"account_tag":"{valid_tag}""#),
+            &format!(
+                r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{valid_tag}""#
+            ),
+        );
+        let Some(SignalEvent::Offer(parsed)) = parse_signal_event(&line).unwrap() else {
+            panic!("not an offer");
+        };
+        assert_eq!(parsed.qr_payload, qr);
+        assert_eq!(parsed.offer_json, offer);
+        assert_eq!(parsed.bridge_device_id, Some(2));
+        assert_eq!(parsed.account_tag.as_deref(), Some(valid_tag));
+        assert_eq!(signal_qr(&parsed).unwrap()["payload_json"], qr);
+
+        // Transport 3 pair_bridge without account_tag succeeds.
+        let (line, qr, _) = signal_offer_with_transport(3, "pair_bridge", address, address);
+        let Some(SignalEvent::Offer(parsed)) = parse_signal_event(&line).unwrap() else {
+            panic!("not an offer");
+        };
+        assert_eq!(parsed.qr_payload, qr);
+        assert_eq!(parsed.bridge_device_id, None);
+        assert_eq!(parsed.account_tag, None);
+
+        // Transport 3 add_receiver rejects missing, mismatched, padded, wrong-length, or non-canonical account_tag.
+        let non_canonical_tag = "AAECAwQFBgcICQoLDA0ODx";
+        let padded_22_tag = "AAECAwQFBgcICQoLDA0O==";
+        let padded_24_tag = "AAECAwQFBgcICQoLDA0ODw==";
+        let short_tag = "AAECAwQFBgcICQoLDA0OD";
+        let long_tag = "AAECAwQFBgcICQoLDA0ODwA";
+        let bad_char_tag = "AAECAwQFBgcICQoLDA0O+w";
+        let other_tag = "Dw4NDAsKCQgHBgUEAwIBAA";
+        for (transport, intent, extra, qr_member) in [
+            // Missing account_tag on transport 3 add_receiver.
+            (
+                3,
+                "add_receiver",
+                r#""bridge_device_id":2"#,
+                r#""bridge_device_id":2,"signal_bridge_submit":true"#,
+            ),
+            // Missing account_tag in event on transport 3 add_receiver.
+            (
+                3,
+                "add_receiver",
+                r#""bridge_device_id":2"#,
+                r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"AAECAwQFBgcICQoLDA0ODw""#,
+            ),
+            // Mismatched account_tag between event and QR.
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{other_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{valid_tag}""#
+                ),
+            ),
+            // Wrong length / padding / non-canonical trailing bits / non-base64url.
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{short_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{short_tag}""#
+                ),
+            ),
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{long_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{long_tag}""#
+                ),
+            ),
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{padded_22_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{padded_22_tag}""#
+                ),
+            ),
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{padded_24_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{padded_24_tag}""#
+                ),
+            ),
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{non_canonical_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{non_canonical_tag}""#
+                ),
+            ),
+            (
+                3,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{bad_char_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{bad_char_tag}""#
+                ),
+            ),
+            // account_tag rejected on pair_bridge (transport 2 and 3) and on transport 2 add_receiver.
+            (
+                3,
+                "pair_bridge",
+                &format!(r#"{address},"account_tag":"{valid_tag}""#),
+                &format!(r#"{address},"account_tag":"{valid_tag}""#),
+            ),
+            (
+                2,
+                "pair_bridge",
+                &format!(r#"{address},"account_tag":"{valid_tag}""#),
+                &format!(r#"{address},"account_tag":"{valid_tag}""#),
+            ),
+            (
+                2,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{valid_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{valid_tag}""#
+                ),
+            ),
+            (
+                2,
+                "add_receiver",
+                r#""bridge_device_id":2"#,
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{valid_tag}""#
+                ),
+            ),
+            (
+                2,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{valid_tag}""#),
+                r#""bridge_device_id":2,"signal_bridge_submit":true"#,
+            ),
+            // Unsupported transport version.
+            (
+                4,
+                "add_receiver",
+                &format!(r#""bridge_device_id":2,"account_tag":"{valid_tag}""#),
+                &format!(
+                    r#""bridge_device_id":2,"signal_bridge_submit":true,"account_tag":"{valid_tag}""#
+                ),
+            ),
+        ] {
+            let (line, _, _) = signal_offer_with_transport(transport, intent, extra, qr_member);
+            assert!(parse_signal_event(&line).is_err(), "accepted {line}");
+        }
     }
 
     #[test]

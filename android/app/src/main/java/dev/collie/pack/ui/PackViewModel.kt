@@ -28,32 +28,13 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
 
-enum class RouteOption(val label: String, val subtitle: String, val tlsNotice: String) {
-    PUBLIC_NTFY(
-        label = "Public ntfy",
-        subtitle = "Zero inbound exposure on this phone",
-        tlsNotice = "No public push server runs on this phone. Devices use their configured public ntfy server; signal pushes remain end-to-end encrypted.",
-    ),
-    TUNS(
-        label = "tuns.sh",
-        subtitle = "SSH reverse tunnel via pack-tunnel",
-        tlsNotice = "TLS terminates at tuns.sh (pico.sh). Collie push payloads remain end-to-end encrypted between CollieSocket and Collie IM.",
-    ),
-    SISH(
-        label = "Self-hosted sish",
-        subtitle = "Your own SSH relay via pack-tunnel",
-        tlsNotice = "TLS terminates at your self-hosted sish relay. Host key pinning is enforced and push payloads remain end-to-end encrypted.",
-    ),
-    CLOUDFLARE(
-        label = "Cloudflare Tunnel",
-        subtitle = "Outbound tunnel via cloudflared",
-        tlsNotice = "TLS terminates at Cloudflare edge. Collie push payloads remain end-to-end encrypted between CollieSocket and Collie IM.",
-    ),
-    OWN_URL(
-        label = "Own URL",
-        subtitle = "Existing HTTPS reverse proxy or LAN URL",
-        tlsNotice = "TLS terminates at your own HTTPS proxy or relay. Point it at this phone's protected Whistle port (18081).",
-    ),
+enum class RouteOption(val label: String, val note: String?, val httpsNote: String) {
+    /** No public server on this phone. */
+    PUBLIC_NTFY("Public server is off", null, ""),
+    TUNS(PackText.Route.tuns, PackText.Route.tunsNote, PackText.Route.tunsHttps),
+    CLOUDFLARE(PackText.Route.cloudflare, PackText.Route.cloudflareNote, PackText.Route.cloudflareHttps),
+    SISH("Your own SSH relay", "Uses sish on a server you run", "HTTPS ends at your relay."),
+    OWN_URL(PackText.Route.url, null, PackText.Route.urlHttps),
 }
 
 enum class LogServiceOption(
@@ -63,9 +44,9 @@ enum class LogServiceOption(
 ) {
     PACK("pack", "supervisor", "Pack"),
     MOLLYSOCKET("mollysocket", "colliesocket", "CollieSocket"),
-    WHISTLE("whistle", "whistle_public", "Whistle"),
+    WHISTLE("whistle", "whistle_public", "Collie Whistle"),
     TUNNEL("tunnel", "connector", "Tunnel"),
-    CLOUDFLARED("cloudflared", "connector", "Cloudflared"),
+    CLOUDFLARED("cloudflared", "connector", "Cloudflare"),
 }
 
 interface HostController {
@@ -136,6 +117,8 @@ data class PackUiState(
         } == true
 }
 
+private const val NOT_RESPONDING = "Pack’s background service is not responding."
+
 class PackViewModel(
     private val api: PackSupervisorApi,
     private val hostController: HostController,
@@ -184,7 +167,7 @@ class PackViewModel(
             it.copy(
                 hostingRequested = true,
                 errorMessage = null,
-                infoMessage = "Starting Collie Pack host service…",
+                infoMessage = null,
             )
         }
         viewModelScope.launch {
@@ -203,7 +186,7 @@ class PackViewModel(
                 pairingSessionStatus = null,
                 pairingNotice = null,
                 errorMessage = null,
-                infoMessage = "Stopping Collie Pack host service…",
+                infoMessage = null,
             )
         }
     }
@@ -218,7 +201,7 @@ class PackViewModel(
         _uiState.update {
             it.copy(
                 trustUserCAs = updated.trustUserCAs,
-                infoMessage = "CA bundle preference updated. Restart hosting to reload sidecars.",
+                infoMessage = "Stop and start Pack to apply this.",
             )
         }
     }
@@ -398,7 +381,7 @@ class PackViewModel(
     fun fetchProviderCredentials() {
         viewModelScope.launch {
             val reply = api.send(PackRequest.ProviderCredentials).getOrElse { err ->
-                _uiState.update { it.copy(errorMessage = err.message ?: "Could not reach Pack daemon.") }
+                _uiState.update { it.copy(errorMessage = NOT_RESPONDING) }
                 return@launch
             }
             if (reply.ok && reply.detail != null) {
@@ -408,7 +391,7 @@ class PackViewModel(
                 _uiState.update {
                     it.copy(
                         providerCredentials = null,
-                        errorMessage = reply.error ?: "No provider credentials available.",
+                        errorMessage = reply.error ?: "The username and password are not available yet.",
                     )
                 }
             }
@@ -430,18 +413,18 @@ class PackViewModel(
                                     status = r.status ?: it.status,
                                     providerCredentials = null,
                                     routeCheckResult = null,
-                                    infoMessage = "Switched to Public ntfy (inbound tunnel stopped).",
+                                    infoMessage = "Public server turned off.",
                                 )
                             }
                         } else {
                             _uiState.update {
-                                it.copy(savingRoute = false, errorMessage = r.error ?: "Failed to clear route.")
+                                it.copy(savingRoute = false, errorMessage = r.error ?: "Could not turn off the public server.")
                             }
                         }
                     },
                     onFailure = { e ->
                         _uiState.update {
-                            it.copy(savingRoute = false, errorMessage = e.message ?: "Pack daemon unreachable.")
+                            it.copy(savingRoute = false, errorMessage = NOT_RESPONDING)
                         }
                     },
                 )
@@ -468,7 +451,7 @@ class PackViewModel(
         }
 
         val validated = RouteValidator.validate(candidateRoute).getOrElse { err ->
-            _uiState.update { it.copy(errorMessage = err.message ?: "Invalid route configuration.") }
+            _uiState.update { it.copy(errorMessage = err.message ?: "Check the public server settings.") }
             return
         }
 
@@ -504,7 +487,7 @@ class PackViewModel(
                                 status = reply.status ?: it.status,
                                 cloudflareToken = "",
                                 routeCheckResult = null,
-                                infoMessage = "Route saved: ${validated.publicUrl()}",
+                                infoMessage = "Public server saved: ${validated.publicUrl()}",
                             )
                         }
                         fetchProviderCredentials()
@@ -512,7 +495,7 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 savingRoute = false,
-                                errorMessage = reply.error ?: "Failed to save route.",
+                                errorMessage = reply.error ?: "Could not save the public server.",
                             )
                         }
                     }
@@ -521,11 +504,23 @@ class PackViewModel(
                     _uiState.update {
                         it.copy(
                             savingRoute = false,
-                            errorMessage = e.message ?: "Could not reach Pack daemon.",
+                            errorMessage = NOT_RESPONDING,
                         )
                     }
                 },
             )
+        }
+    }
+
+    fun turnOffPublicServer() {
+        selectRouteOption(RouteOption.PUBLIC_NTFY)
+        saveRoute()
+    }
+
+    /** Puts the form back to what Pack currently uses. */
+    fun discardRouteChanges() {
+        _uiState.update { state ->
+            state.status?.let { populateRouteFormFromStatus(state.copy(cloudflareToken = ""), it) } ?: state
         }
     }
 
@@ -541,18 +536,18 @@ class PackViewModel(
                             it.copy(
                                 status = reply.status ?: it.status,
                                 infoMessage = if (policy == EndpointPolicy.SELF_HOSTED_ONLY) {
-                                    "Endpoint policy: Only Pack"
+                                    "Only Pack’s push server is allowed."
                                 } else {
-                                    "Endpoint policy: Allow external providers"
+                                    "External push servers are allowed."
                                 },
                             )
                         }
                     } else {
-                        _uiState.update { it.copy(errorMessage = reply.error ?: "Could not update policy.") }
+                        _uiState.update { it.copy(errorMessage = reply.error ?: "Could not change the allowed push servers.") }
                     }
                 },
                 onFailure = { e ->
-                    _uiState.update { it.copy(errorMessage = e.message ?: "Pack daemon unreachable.") }
+                    _uiState.update { it.copy(errorMessage = NOT_RESPONDING) }
                 },
             )
         }
@@ -577,7 +572,7 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 checkingRoute = false,
-                                errorMessage = reply.error ?: "Route check failed.",
+                                errorMessage = reply.error ?: "Could not check the public URL.",
                             )
                         }
                     }
@@ -586,7 +581,7 @@ class PackViewModel(
                     _uiState.update {
                         it.copy(
                             checkingRoute = false,
-                            errorMessage = e.message ?: "Could not reach Pack daemon.",
+                            errorMessage = NOT_RESPONDING,
                         )
                     }
                 },
@@ -603,15 +598,15 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 status = reply.status ?: it.status,
-                                infoMessage = if (enabled) "Relay resumed." else "Relay paused.",
+                                infoMessage = if (enabled) "Notifications resumed." else "Notifications paused.",
                             )
                         }
                     } else {
-                        _uiState.update { it.copy(errorMessage = reply.error ?: "Failed to update relay state.") }
+                        _uiState.update { it.copy(errorMessage = reply.error ?: "Could not change notifications.") }
                     }
                 },
                 onFailure = { e ->
-                    _uiState.update { it.copy(errorMessage = e.message ?: "Pack daemon unreachable.") }
+                    _uiState.update { it.copy(errorMessage = NOT_RESPONDING) }
                 },
             )
         }
@@ -643,7 +638,7 @@ class PackViewModel(
                             PairingOfferSession.fromDetail(reply.detail, intent)
                         } catch (e: Exception) {
                             _uiState.update {
-                                it.copy(pairingBusy = false, errorMessage = e.message ?: "Invalid pairing offer.")
+                                it.copy(pairingBusy = false, errorMessage = e.message ?: "Could not create a pairing QR.")
                             }
                             return@launch
                         }
@@ -656,7 +651,7 @@ class PackViewModel(
                                 pairingSessionStatus = null,
                                 pairingNotice = null,
                                 sealedRequestInput = "",
-                                infoMessage = "Pairing session started.",
+                                infoMessage = null,
                             )
                         }
                     } else {
@@ -665,7 +660,7 @@ class PackViewModel(
                                 pairingBusy = false,
                                 errorMessage = PairingMessages.errorText(reply.error)
                                     ?: reply.error
-                                    ?: "Could not start pairing session.",
+                                    ?: "Could not create a pairing QR.",
                             )
                         }
                     }
@@ -674,7 +669,7 @@ class PackViewModel(
                     _uiState.update {
                         it.copy(
                             pairingBusy = false,
-                            errorMessage = e.message ?: "Could not reach Pack daemon.",
+                            errorMessage = NOT_RESPONDING,
                         )
                     }
                 },
@@ -749,7 +744,7 @@ class PackViewModel(
                             pairingBusy = false,
                             activePairing = null,
                             pairingNotice = null,
-                            errorMessage = e.message ?: "Could not cancel pairing session.",
+                            errorMessage = e.message ?: "Could not cancel this QR.",
                         )
                     }
                 },
@@ -764,7 +759,7 @@ class PackViewModel(
     fun submitSealedPairingRequest() {
         val encoded = PairingPayloadHelper.normalizeSealedRequestToBase64(_uiState.value.sealedRequestInput)
             .getOrElse { err ->
-                _uiState.update { it.copy(errorMessage = err.message ?: "Invalid sealed pairing request.") }
+                _uiState.update { it.copy(errorMessage = err.message ?: "This is not a pairing request from Collie IM.") }
                 return
             }
         viewModelScope.launch {
@@ -784,7 +779,7 @@ class PackViewModel(
                                 pairingNotice = null,
                                 sealedRequestInput = "",
                                 status = reply.status ?: it.status,
-                                infoMessage = "Sealed pairing request accepted.",
+                                infoMessage = "Pairing request accepted.",
                             )
                         }
                     } else {
@@ -793,7 +788,7 @@ class PackViewModel(
                                 pairingBusy = false,
                                 errorMessage = PairingMessages.errorText(reply.error)
                                     ?: reply.error
-                                    ?: "Pairing submission rejected.",
+                                    ?: "CollieSocket did not accept the pairing request.",
                             )
                         }
                     }
@@ -823,7 +818,7 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 revokingReceiverId = null,
-                                infoMessage = "Receiver revoked.",
+                                infoMessage = "Push access revoked.",
                             )
                         }
                         refreshStatus()
@@ -831,7 +826,7 @@ class PackViewModel(
                         _uiState.update {
                             it.copy(
                                 revokingReceiverId = null,
-                                errorMessage = reply.error ?: "Could not revoke receiver.",
+                                errorMessage = reply.error ?: "Could not revoke push access.",
                             )
                         }
                     }
@@ -840,7 +835,7 @@ class PackViewModel(
                     _uiState.update {
                         it.copy(
                             revokingReceiverId = null,
-                            errorMessage = e.message ?: "Pack daemon unreachable.",
+                            errorMessage = NOT_RESPONDING,
                         )
                     }
                 },
@@ -875,7 +870,7 @@ class PackViewModel(
                     _uiState.update {
                         it.copy(
                             loadingLogs = false,
-                            errorMessage = e.message ?: "Pack daemon is not running.",
+                            errorMessage = NOT_RESPONDING,
                         )
                     }
                 },
@@ -887,7 +882,7 @@ class PackViewModel(
         val state = _uiState.value
         val tail = state.logTail
         val header = buildString {
-            append("Collie Pack Android Logs (")
+            append("Collie Pack logs (")
             append(state.selectedLogService.label)
             if (tail != null) {
                 append(" / ").append(tail.fileName)

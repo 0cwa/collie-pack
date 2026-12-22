@@ -1,60 +1,89 @@
+@file:OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+
 package dev.collie.pack.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import dev.collie.pack.R
 
-private val LightColors = lightColorScheme(
-    primary = Color(0xFF174A74),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFD2E4F8),
-    onPrimaryContainer = Color(0xFF061E35),
-    secondary = Color(0xFF2D6A4F),
-    onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFD6F0E3),
-    onSecondaryContainer = Color(0xFF0A291C),
-    tertiary = Color(0xFF7A5900),
-    onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFE09B),
-    onTertiaryContainer = Color(0xFF271900),
-    background = Color(0xFFF6F8FA),
-    onBackground = Color(0xFF161B22),
-    surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF161B22),
-    surfaceVariant = Color(0xFFE7ECF2),
-    onSurfaceVariant = Color(0xFF424B57),
-    error = Color(0xFFB3261E),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFF9DEDC),
-    onErrorContainer = Color(0xFF410E0B),
+private fun family(resource: Int) = FontFamily(
+    listOf(400, 500, 600, 700).map { weight ->
+        Font(resource, FontWeight(weight), variationSettings = FontVariation.Settings(FontVariation.weight(weight)))
+    },
 )
 
-private val DarkColors = darkColorScheme(
-    primary = Color(0xFF8CC5F8),
-    onPrimary = Color(0xFF072D4F),
-    primaryContainer = Color(0xFF103F68),
-    onPrimaryContainer = Color(0xFFD2E4F8),
-    secondary = Color(0xFF8ED5B3),
-    onSecondary = Color(0xFF0C3825),
-    secondaryContainer = Color(0xFF1E513B),
-    onSecondaryContainer = Color(0xFFD6F0E3),
-    tertiary = Color(0xFFF3C35F),
-    onTertiary = Color(0xFF412D00),
-    tertiaryContainer = Color(0xFF5D4200),
-    onTertiaryContainer = Color(0xFFFFE09B),
-    background = Color(0xFF0F1419),
-    onBackground = Color(0xFFE6EDF3),
-    surface = Color(0xFF161C22),
-    onSurface = Color(0xFFE6EDF3),
-    surfaceVariant = Color(0xFF232C36),
-    onSurfaceVariant = Color(0xFFB4C0CC),
-    error = Color(0xFFF2B8B5),
-    onError = Color(0xFF601410),
-    errorContainer = Color(0xFF8C1D18),
-    onErrorContainer = Color(0xFFF9DEDC),
+private val Sora = family(R.font.sora)
+private val Manrope = family(R.font.manrope)
+
+private fun TextStyle.heading() = copy(fontFamily = Sora, fontWeight = FontWeight.Medium)
+private fun TextStyle.body(weight: FontWeight? = fontWeight) = copy(fontFamily = Manrope, fontWeight = weight)
+
+private val PackTypography = Typography().run {
+    Typography(
+        displaySmall = displaySmall.heading(),
+        headlineMedium = headlineMedium.heading(),
+        headlineSmall = headlineSmall.heading(),
+        titleLarge = titleLarge.heading(),
+        titleMedium = titleMedium.heading(),
+        titleSmall = titleSmall.body(FontWeight.SemiBold),
+        bodyLarge = bodyLarge.body(),
+        bodyMedium = bodyMedium.body(),
+        bodySmall = bodySmall.body(),
+        labelLarge = labelLarge.body(FontWeight.SemiBold),
+        labelMedium = labelMedium.body(FontWeight.SemiBold),
+        labelSmall = labelSmall.body(),
+    )
+}
+
+private val PackShapes = Shapes(medium = RoundedCornerShape(16.dp), large = RoundedCornerShape(20.dp))
+
+private fun PackPalette.scheme(dark: Boolean) = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = action,
+    onPrimary = if (dark) bark else Color.White,
+    primaryContainer = gold,
+    onPrimaryContainer = bark,
+    secondary = ok,
+    onSecondary = if (dark) bark else mist,
+    secondaryContainer = if (dark) forest else lichen,
+    onSecondaryContainer = if (dark) mist else bark,
+    tertiary = ok,
+    onTertiary = if (dark) bark else mist,
+    tertiaryContainer = soft,
+    onTertiaryContainer = ink,
+    background = paper,
+    onBackground = ink,
+    surface = paper,
+    onSurface = ink,
+    surfaceVariant = soft,
+    onSurfaceVariant = muted,
+    surfaceTint = Color.Transparent,
+    surfaceContainerLowest = card,
+    surfaceContainerLow = card,
+    surfaceContainer = soft,
+    surfaceContainerHigh = card,
+    surfaceContainerHighest = soft,
+    outline = if (dark) rule else muted,
+    outlineVariant = rule,
+    error = bad,
+    onError = if (dark) bark else Color.White,
+    errorContainer = soft,
+    onErrorContainer = bad,
+    inverseSurface = ink,
+    inverseOnSurface = paper,
+    inversePrimary = gold,
 )
 
 @Composable
@@ -63,7 +92,9 @@ fun ColliePackTheme(
     content: @Composable () -> Unit,
 ) {
     MaterialTheme(
-        colorScheme = if (darkTheme) DarkColors else LightColors,
+        colorScheme = if (darkTheme) DarkPalette.scheme(true) else LightPalette.scheme(false),
+        typography = PackTypography,
+        shapes = PackShapes,
         content = content,
     )
 }

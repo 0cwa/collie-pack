@@ -13,6 +13,13 @@ let webAuthAttemptId = 0;
 let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stopped' | 'running'
 const webSignIn = document.getElementById('web-sign-in');
 const $ = (id) => document.getElementById(id);
+for (const group of Object.values(packText)) {
+  for (const key of Object.keys(group)) group[key] = group[key].replaceAll('{host}', 'computer');
+}
+for (const node of document.querySelectorAll('[data-text]')) {
+  const [group, key] = node.dataset.text.split('.');
+  node.textContent = packText[group][key];
+}
 let passwordVisible = false;
 let passwordRequest = 0;
 const say = (el, value, cls = '') => {
@@ -1168,7 +1175,7 @@ function showView(focus) {
   }
   $('account-home').hidden = pairingPage;
   $('pair-page').hidden = !pairingPage;
-  $('enroll-title').textContent = selectedAccount ? 'Add linked device' : addAccount ? 'Add account' : 'Accounts & devices';
+  $('enroll-title').textContent = selectedAccount ? packText.devices.add_linked : addAccount ? packText.devices.add_account : packText.nav.devices;
   view = pairingPage ? 'enroll' : match ? 'setup' : views.includes(requested) ? requested : 'hosting';
   if (match) setupStep = match[1];
   mountSetupWorkspaces(view === 'setup' ? setupStep : null);
@@ -1200,17 +1207,18 @@ for (const link of document.querySelectorAll('nav a')) {
 }
 
 function sidecarText(s, { paused = false } = {}) {
-  if (paused) return ['Paused', ''];
-  if (!s || s.state === 'stopped') return ['Stopped', ''];
-  if (s.state === 'not-enrolled') return ['Waiting for a paired device', ''];
-  if (s.state === 'running') return s.responding ? ['Running', 'ok'] : ['Starting…', ''];
-  if (s.last_exit && s.last_exit !== 'stopped') return [`Restarting after an error (${s.last_exit})`, 'bad'];
-  return ['Starting…', ''];
+  const text = packText.service;
+  if (paused) return [text.paused, ''];
+  if (!s || s.state === 'stopped') return [text.stopped, ''];
+  if (s.state === 'not-enrolled') return [text.not_enrolled, ''];
+  if (s.state === 'running') return s.responding ? [text.running, 'ok'] : [text.starting, ''];
+  if (s.last_exit && s.last_exit !== 'stopped') return [`${text.restarting} (${s.last_exit})`, 'bad'];
+  return [text.starting, ''];
 }
 
-const encryptedPush = 'Encrypted CollieSocket';
-const legacyPush = 'Legacy MollySocket (unencrypted)';
-const unknownPush = 'Protection unverified';
+const encryptedPush = packText.devices.encrypted;
+const legacyPush = packText.devices.legacy;
+const unknownPush = packText.devices.unknown_mode;
 
 function modeText(device) {
   if (device.mode === 'legacy_unkeyed' || device.mode === 'molly_primary') return legacyPush;
@@ -1244,17 +1252,15 @@ function deviceLabel(device) {
 }
 
 function deviceBaseTitle(device) {
-  if (device.mode === 'molly_primary') return 'Molly primary';
-  return deviceLabel(device) || (device.is_primary === true ? 'Primary phone'
-    : device.is_primary === false ? 'Linked device' : 'Device');
+  if (device.mode === 'molly_primary') return packText.devices.molly_primary;
+  return deviceLabel(device) || (device.is_primary === true ? packText.devices.primary
+    : device.is_primary === false ? packText.devices.linked : packText.devices.unnamed);
 }
 
 function deviceStateText(device) {
-  return {
-    revoked: 'Revoked',
-    stale: 'Stale',
-    provider_rejected: 'Rejected by push server'
-  }[device.state] || (device.active === true ? 'Active' : device.active === false ? 'Inactive' : 'Status unverified');
+  const text = packText.device_state;
+  if (['revoked', 'stale', 'provider_rejected'].includes(device.state)) return text[device.state];
+  return device.active === true ? text.active : device.active === false ? text.inactive : text.unknown;
 }
 
 function unavailableSummary() {
@@ -1367,7 +1373,7 @@ function showDevices(st) {
       const add = document.createElement('a');
       add.href = '#' + route;
       add.className = 'add-linked';
-      add.textContent = 'Add linked device';
+      add.textContent = packText.devices.add_linked;
       add.setAttribute('aria-label', 'Add linked device to ' + name.textContent);
       header.append(add);
     }
@@ -1412,7 +1418,7 @@ function showDevices(st) {
     const heading = document.createElement('div');
     heading.className = 'row';
     const title = document.createElement('strong');
-    const role = device.is_primary === true ? 'Primary phone' : device.is_primary === false ? 'Linked device' : '';
+    const role = device.is_primary === true ? packText.devices.primary : device.is_primary === false ? packText.devices.linked : '';
     const baseTitle = deviceBaseTitle(device);
     title.textContent = titleCounts.get(baseTitle) > 1 && device.receiver_id
       ? `${baseTitle} · …${device.receiver_id.slice(-8)}` : baseTitle;
@@ -1430,12 +1436,12 @@ function showDevices(st) {
     if (device.state === 'provider_rejected') {
       const hint = document.createElement('p');
       hint.className = 'note';
-      hint.textContent = 'The push server rejected notifications for this device. Check ntfy and your push server settings.';
+      hint.textContent = packText.devices.rejected_note;
       item.append(hint);
     } else if (device.state === 'stale') {
       const hint = document.createElement('p');
       hint.className = 'note';
-      hint.textContent = 'This device has not updated recently. Check ntfy and Collie IM on the device.';
+      hint.textContent = packText.devices.stale_note;
       item.append(hint);
     }
     if (device.mode === 'encrypted_v4' && device.active === true && device.account_id && device.receiver_id) {
@@ -1445,10 +1451,10 @@ function showDevices(st) {
       const revoke = document.createElement('button');
       revoke.className = 'secondary device-revoke';
       revoke.type = 'button';
-      revoke.textContent = 'Revoke push access';
+      revoke.textContent = packText.devices.revoke;
       revoke.setAttribute('aria-label', `Revoke push access for ${accessibleName}`);
       revoke.addEventListener('click', async () => {
-        const prompt = `Revoke push access for ${accessibleName}?\n\nCollieSocket will stop sending notifications to this device.`;
+        const prompt = `Revoke push access for ${accessibleName}?\n\n${packText.devices.revoke_note}`;
         if (!window.confirm(prompt)) return;
         revoke.disabled = true;
         feedback('devices-result', '');
@@ -1560,12 +1566,12 @@ function showHosting(st) {
   }
 
   const provider = {
-    this_computer: ['Using this computer', 'route-state ok'],
-    external: ['Using an external push server', 'route-state'],
-    different_origin: ['Using a different push server', 'route-state bad'],
-    public_unavailable: ['Public server starting or unavailable', 'route-state bad'],
-    no_active_device: ['Waiting for a paired device', 'route-state'],
-    unverified: ['Push server unverified', 'route-state']
+    this_computer: [packText.provider.this_computer, 'route-state ok'],
+    external: [packText.provider.external, 'route-state'],
+    different_origin: [packText.provider.different_origin, 'route-state bad'],
+    public_unavailable: [packText.provider.public_unavailable, 'route-state bad'],
+    no_active_device: [packText.provider.no_active_device, 'route-state'],
+    unverified: [packText.provider.unverified, 'route-state']
   };
   const routeState = st ? (provider[st.phone_provider] || provider.unverified)
     : hostingState === 'loading' ? ['Checking…', 'route-state']
@@ -2423,7 +2429,7 @@ for (const svg of document.querySelectorAll('.phone-link svg')) {
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'secondary qr-enlarge';
-  button.textContent = 'Enlarge QR code';
+  button.textContent = packText.pairing.enlarge;
   button.addEventListener('click', () => openLargeQr(svg));
   svg.addEventListener('click', () => openLargeQr(svg));
   svg.after(button);
@@ -2782,67 +2788,26 @@ function retirePairing() {
   $('pair-route-help').hidden = true;
   pairingBoundRouteFingerprint = null;
 }
+const pairingErrorAlias = { queue_full: 'capacity_exceeded', signal_protocol_error: 'signal_unavailable' };
+for (const code of ['epoch_conflict', 'idempotency_conflict', 'invalid_enrollment', 'invalid_offer', 'invalid_envelope',
+  'invalid_json', 'invalid_key', 'unsupported_version', 'unsupported_intent', 'capability_required', 'encryption_required']) {
+  pairingErrorAlias[code] = 'invalid_request';
+}
 function pairingErrorText(error, fallback) {
   const code = typeof error === 'string' ? error : error?.message;
   if (pairingAccount && ['invalid_enrollment', 'account_mismatch', 'wrong_account'].includes(code)) return linkedAccountAdvice;
-  switch (code) {
-    case 'The selected Signal account is no longer eligible. Choose an active encrypted account and try again.':
-      return code;
-    case 'session_expired':
-      return 'This QR expired. Create a new QR and scan it in Collie IM.';
-    case 'invalid_session':
-      return 'This QR is no longer active—it may have been cancelled or replaced. Create a new QR and scan it in Collie IM.';
-    case 'session_consumed':
-      return 'This QR was already used. Check Accounts & devices before pairing again.';
-    case 'input_too_large':
-      return 'That text is too large to be a pairing request. Copy only the text from Share pairing request in Collie IM.';
-    case 'invalid_endpoint':
-      return 'CollieSocket rejected the phone’s push server address. Check that your distributor uses an allowed HTTPS push server, then scan a new QR.';
-    case 'capacity_exceeded':
-    case 'queue_full':
-      return 'CollieSocket could not accept another pairing request right now. Wait a moment and try again with a new QR.';
-    case 'state_unavailable':
-      return 'CollieSocket was not ready to finish pairing. Check that background services are running, then try again with a new QR.';
-    case 'signal_unavailable':
-    case 'signal_protocol_error':
-      return 'Pack could not reach Signal to receive the pairing request. Create a new QR, or use Share pairing request in Collie IM and paste it here.';
-    case 'bridge_unavailable':
-      return 'CollieSocket isn’t running, so a linked device can’t send its request through Signal. Start CollieSocket, or use Share pairing request in Collie IM and paste it here.';
-    case 'cancelled':
-      return 'This QR was cancelled. Create a new QR when you’re ready to pair.';
-    case 'not_found':
-      return 'Pair your account with CollieSocket before adding a linked device.';
-    case 'epoch_conflict':
-    case 'idempotency_conflict':
-    case 'invalid_enrollment':
-    case 'invalid_offer':
-    case 'invalid_request':
-    case 'invalid_envelope':
-    case 'invalid_json':
-    case 'invalid_key':
-    case 'unsupported_version':
-    case 'unsupported_intent':
-    case 'capability_required':
-    case 'encryption_required':
-      return 'CollieSocket rejected this pairing request. Create a new QR, scan it in Collie IM, and try again.';
-    default:
-      return fallback;
-  }
+  if (code === 'The selected Signal account is no longer eligible. Choose an active encrypted account and try again.') return code;
+  const shared = pairingErrorAlias[code] || code;
+  return Object.hasOwn(packText.pairing_error, shared) ? packText.pairing_error[shared] : fallback;
 }
 function signalUnavailableText(code) {
-  return code === 'bridge_unavailable'
-    ? 'CollieSocket isn’t running, so the linked device can’t send its request through Signal. Use Share pairing request in Collie IM and paste the request below.'
-    : 'Pack could not reach Signal, so Collie IM can’t send the request automatically. Use Share pairing request in Collie IM and paste the request below.';
+  return code === 'bridge_unavailable' ? packText.pairing.bridge_unavailable : packText.pairing.signal_unavailable;
 }
 const linkedAccountAdvice = 'Check that this device is linked to the selected Signal account. For a different account, choose Add account and scan with its primary phone.';
 function pairingRejectedText(code) {
   if (pairingAccount && ['invalid_enrollment', 'account_mismatch', 'wrong_account'].includes(code)) return linkedAccountAdvice;
-  const fix = code === 'invalid_endpoint'
-    ? 'CollieSocket rejected the phone’s push server address. Check that your distributor uses an allowed HTTPS push server, then scan the QR again.'
-    : code === 'input_too_large' ? 'The request was too large to be a pairing request. Scan the QR again in Collie IM.'
-    : code === 'invalid_session' ? 'It was for a different or older QR. Scan the QR shown here in Collie IM.'
-    : 'Scan the QR again in Collie IM, or use Share pairing request and paste it below.';
-  return `CollieSocket rejected a pairing request that arrived through Signal. This QR is still active. ${fix}`;
+  const fix = Object.hasOwn(packText.pairing_rejected, code) ? packText.pairing_rejected[code] : packText.pairing_rejected.other;
+  return `${packText.pairing.rejected} ${fix}`;
 }
 // Follow the Signal listener: draw each new QR address and report rejections and failures once.
 function applyPairingSignal(signal, state) {
@@ -2860,7 +2825,7 @@ function applyPairingSignal(signal, state) {
     pairingSignal.error = signal.error;
     if (state === 'active' && signal.error !== 'cancelled') {
       $('pair-route-help').textContent = signalUnavailableText(signal.error);
-      feedback('pair-msg', 'Signal delivery stopped. This QR still works with Share pairing request until it expires.', 'bad');
+      feedback('pair-msg', packText.pairing.signal_stopped, 'bad');
     }
   }
 }

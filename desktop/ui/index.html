@@ -27,7 +27,7 @@
 </div>
 <div class="workspace">
 <nav aria-label="Collie Pack views">
-  <a href="#hosting" aria-current="page">Overview</a>
+  <a href="#hosting" aria-current="page" data-text="nav.overview">Overview</a>
   <a href="#enroll">CollieSocket <small>Accounts &amp; devices</small></a>
   <a href="#remote">Collie Whistle <small>Public access</small></a>
   <a href="#kup" data-capability="desktop" data-kde>Desktop Push &amp; System</a>
@@ -51,7 +51,7 @@
       <p class="row"><button class="secondary" id="relay-toggle" type="button" hidden></button></p>
       <details>
         <summary>How push privacy works</summary>
-        <p>CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes.</p>
+        <p data-text="home.privacy">CollieSocket encrypts the notification signal for Collie IM. The push provider and ntfy can see IP addresses, timing, and topics. Legacy MollySocket sends unencrypted alerts without message text. Reconnect manually if your push address changes.</p>
       </details>
     </article>
     <ol class="route" aria-label="How notifications reach your phone">
@@ -115,20 +115,20 @@
 
   <section id="remote" aria-labelledby="remote-title" hidden>
     <h2 id="remote-title" tabindex="-1">Collie Whistle &amp; public access</h2>
-    <p class="lede">Collie Whistle is a Rust alternative to ntfy.sh. Host your own push server here or use an external server allowed by CollieSocket.</p>
+    <p class="lede" data-text="access.lede">Collie Whistle is a Rust alternative to ntfy.sh. Host your own push server here or use an external server allowed by CollieSocket.</p>
     <div id="remote-workspace">
     <div id="remote-current" hidden>
       <dl class="facts">
-        <div><dt>Server URL for ntfy</dt><dd><code id="remote-url"></code></dd></div>
+        <div><dt data-text="access.server_url">Server URL for ntfy</dt><dd><code id="remote-url"></code></dd></div>
         <div><dt>Public push server</dt><dd id="remote-provider"></dd></div>
-        <div data-public-provider hidden><dt>Where HTTPS ends</dt><dd id="remote-tls"></dd></div>
+        <div data-public-provider hidden><dt data-text="access.https_ends">Where HTTPS ends</dt><dd id="remote-tls"></dd></div>
         <div><dt>Public route</dt><dd id="remote-tunnel"></dd></div>
         <div><dt>Allowed push servers</dt><dd id="remote-policy"></dd></div>
-        <div data-public-provider hidden><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
-        <div data-public-provider hidden><dt>Subscriber password</dt><dd><code id="phone-password">••••••</code> <button id="phone-password-show" type="button" class="secondary" aria-label="Show subscriber password">Show</button></dd></div>
+        <div data-public-provider hidden><dt data-text="access.username">Subscriber username</dt><dd><code>collie</code></dd></div>
+        <div data-public-provider hidden><dt data-text="access.password">Subscriber password</dt><dd><code id="phone-password">••••••</code> <button id="phone-password-show" type="button" class="secondary" aria-label="Show subscriber password">Show</button></dd></div>
       </dl>
       <p class="note" data-public-provider hidden>In ntfy on your phone, add this username and password under <strong>Manage users</strong> for the server URL above.</p>
-      <p class="row"><button id="remote-check" type="button">Check public URL</button> <button id="remote-change" type="button" class="secondary">Edit settings</button> <button id="remote-clear" type="button" class="secondary">Turn off public server</button></p>
+      <p class="row"><button id="remote-check" type="button" data-text="access.check">Check public URL</button> <button id="remote-change" type="button" class="secondary" data-text="access.edit">Edit settings</button> <button id="remote-clear" type="button" class="secondary" data-text="access.turn_off">Turn off public server</button></p>
       <p class="note">Checks the configured URL’s health response and anonymous subscription response. This does not prove Whistle identity, authenticated access, or phone delivery. Use <strong>Test my push</strong> in Collie IM to check delivery on your phone.</p>
       <p id="remote-check-msg" role="status" hidden></p>
       <p id="remote-start-error" class="callout warning" role="status" hidden></p>
@@ -138,12 +138,12 @@
     <form id="remote-form" hidden>
       <div class="route-choices" role="group" aria-label="Choose a public access route">
         <div class="choices" role="group" aria-labelledby="managed-routes">
-          <h3 id="managed-routes">Pack runs the tunnel</h3>
-          <label><input type="radio" name="route" value="tuns"> <span>tuns.sh <small>pico+ provides a hostname</small></span></label>
-          <label><input type="radio" name="route" value="cloudflare"> <span>Cloudflare Tunnel <small>Uses a stable hostname in Cloudflare DNS</small></span></label>
+          <h3 id="managed-routes" data-text="access.managed">Pack runs the tunnel</h3>
+          <label><input type="radio" name="route" value="tuns"> <span>tuns.sh <small data-text="route.tuns_note">pico+ provides a hostname</small></span></label>
+          <label><input type="radio" name="route" value="cloudflare"> <span>Cloudflare Tunnel <small data-text="route.cloudflare_note">Uses a stable hostname in Cloudflare DNS</small></span></label>
         </div>
         <div class="choices" role="group" aria-labelledby="external-routes">
-          <h3 id="external-routes">You run the tunnel or proxy</h3>
+          <h3 id="external-routes" data-text="access.external">You run the tunnel or proxy</h3>
           <label><input type="radio" name="route" value="funnel"> Tailscale Funnel</label>
           <label><input type="radio" name="route" value="url"> Your own HTTPS proxy</label>
         </div>
@@ -158,7 +158,7 @@
         </ol>
         <p class="fields"><label>pico.sh username <input id="tuns-user" autocomplete="off" spellcheck="false"></label>
           <label>Tunnel name <input id="tuns-name" value="collie" autocomplete="off" spellcheck="false"></label></p>
-        <p class="note">HTTPS ends at tuns.sh.</p>
+        <p class="note" data-text="route.tuns_https">HTTPS ends at tuns.sh.</p>
       </div>
 
       <div data-route="cloudflare" hidden>
@@ -169,7 +169,7 @@
         <p class="fields"><label>Tunnel Token <input id="cf-token" type="password" autocomplete="off" aria-describedby="cf-token-note"></label>
           <label>Public Hostname <input id="cf-host" placeholder="push.example.org" autocomplete="off" spellcheck="false"></label></p>
         <p id="cf-token-note" class="note">Required when enabling Cloudflare Tunnel. Pack stores the token privately and deletes it if you turn off the public server.</p>
-        <p class="note">HTTPS ends at Cloudflare. Use the same hostname across restarts so paired phones can keep using it.</p>
+        <p class="note" data-text="route.cloudflare_https">HTTPS ends at Cloudflare. Use the same hostname across restarts so paired phones can keep using it.</p>
       </div>
 
       <div data-route="funnel" hidden>
@@ -181,7 +181,7 @@
       <div data-route="url" hidden>
         <p>Point your HTTPS proxy (for example Caddy, Nginx, or self-hosted sish) at <code>http://127.0.0.1:18081</code> on this computer, then enter its HTTPS origin below.</p>
         <p class="fields"><label>HTTPS origin <input id="url-value" placeholder="https://push.example.org" autocomplete="off" spellcheck="false"></label></p>
-        <p class="note">You operate the proxy and its certificates. Where HTTPS ends depends on your setup.</p>
+        <p class="note" data-text="route.url_https">You operate the proxy and its certificates. Where HTTPS ends depends on your setup.</p>
       </div>
 
       <div class="policy" id="route-policy" hidden>
@@ -221,8 +221,8 @@
         <p>In ntfy (or Collie Fetch), add the exact server URL below under <strong>Manage users</strong>, then choose it as your UnifiedPush distributor in Collie IM.</p>
         <dl class="facts">
           <div><dt>Server URL</dt><dd><code id="setup-ntfy-url"></code> <button id="setup-copy-url" type="button" class="secondary">Copy URL</button></dd></div>
-          <div><dt>Subscriber username</dt><dd><code>collie</code></dd></div>
-          <div><dt>Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="secondary">Show</button></dd></div>
+          <div><dt data-text="access.username">Subscriber username</dt><dd><code>collie</code></dd></div>
+          <div><dt data-text="access.password">Subscriber password</dt><dd><code id="setup-ntfy-password">••••••</code> <button id="setup-password-show" type="button" class="secondary">Show</button></dd></div>
         </dl>
         <p class="note">A public URL check observes Pack’s configured path and subscriber protection. It does not test distributor credentials or phone delivery.</p>
       </div>
@@ -236,7 +236,7 @@
       <h3 id="setup-pair-title" tabindex="-1">3. Add account</h3>
       <p>On your primary phone, open Collie IM and go to <strong>Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket</strong>, scan the QR, then tap <strong>Pair</strong>.</p>
       <p id="setup-pair-external-url" class="note" hidden>Use this external push server in your distributor: <code id="setup-pair-external-url-value"></code></p>
-      <p>Pairing adds CollieSocket as a linked device on your Signal account. Only approve the request on your phone if you trust this computer. CollieSocket encrypts notifications before sending them to your push server.</p>
+      <p><span data-text="pairing.trust"></span> CollieSocket encrypts notifications before sending them to your push server.</p>
       <div id="setup-pairing-slot"></div>
     </section>
     <section id="setup-panel-test" class="setup-panel" aria-labelledby="setup-test-title" hidden>
@@ -260,10 +260,10 @@
   </section>
 
   <section id="enroll" aria-labelledby="enroll-title" hidden>
-    <h2 id="enroll-title" tabindex="-1">Accounts &amp; devices</h2>
+    <h2 id="enroll-title" tabindex="-1" data-text="nav.devices">Accounts &amp; devices</h2>
     <div id="account-home">
-      <p class="lede">CollieSocket runs on this computer. When there’s activity on your Signal account, it asks the push server to notify your devices.</p>
-      <p class="row"><a class="button-link" href="#enroll/add" id="add-account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
+      <p class="lede" data-text="devices.lede">CollieSocket runs on this computer. When there’s activity on your Signal account, it asks the push server to notify your devices.</p>
+      <p class="row"><a class="button-link" href="#enroll/add" id="add-account" data-text="devices.add_account">Add account</a> <a href="#setup/pushes">Guided phone setup</a></p>
       <p data-capability="desktop"><button class="secondary mirror-open" type="button">Link Collie on the same phone</button></p>
     <details id="molly-panel" class="pairing" data-capability="desktop">
       <summary>Using Molly as your primary phone</summary>
@@ -321,7 +321,7 @@
       </details>
     </details>
 
-      <h3>Authorized devices</h3>
+      <h3 data-text="devices.authorized">Authorized devices</h3>
       <p id="legacy-push-note" class="note" hidden>Collie encrypts notifications and can update your push address automatically. Legacy MollySocket sends unencrypted alerts without message text. If your address changes, reconnect notifications manually.</p>
       <p id="devices-empty" role="status">Checking authorized devices…</p>
       <template id="collie-invite">
@@ -365,14 +365,14 @@
         <div id="pair-feedback">
           <p id="pair-msg" role="status" hidden></p>
           <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br>Single-use QR · Expires in <span id="pair-countdown" class="timer"></span></figcaption></figure>
-          <p class="row"><button id="pair-copy" type="button" class="secondary" hidden>Copy pairing offer</button></p>
+          <p class="row"><button id="pair-copy" type="button" class="secondary" hidden data-text="pairing.copy">Copy pairing offer</button></p>
           <p id="pair-copy-status" role="status" hidden></p>
           <p id="pair-route-help" class="note" hidden></p>
           <details id="pair-fallback" hidden>
-            <summary>Paste pairing request</summary>
+            <summary data-text="pairing.paste">Paste pairing request</summary>
             <p class="note">Choose <strong>Share pairing request</strong> in Collie IM and paste the text here before this QR code expires.</p>
             <label>Pairing request<textarea id="pair-request" rows="4" autocomplete="off" spellcheck="false"></textarea></label>
-            <p class="row"><button id="pair-submit" type="button" class="secondary" disabled>Submit pairing request</button></p>
+            <p class="row"><button id="pair-submit" type="button" class="secondary" disabled data-text="pairing.submit">Submit pairing request</button></p>
           </details>
           <p id="pair-result" role="status" hidden></p>
         </div>
@@ -471,6 +471,7 @@
   </div>
   <p class="row confirm-actions"><button id="recovery-erase-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-erase-ok" type="button" class="danger" disabled>Send erase command</button></p>
 </dialog>
+<script src="shared.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -18,6 +18,7 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.collie.pack.MainActivity
 import dev.collie.pack.R
+import dev.collie.pack.ui.sidecarText
 import dev.collie.pack.proto.LocalSocketSupervisorClient
 import dev.collie.pack.proto.PackRequest
 import dev.collie.pack.proto.PackStatus
@@ -327,27 +328,20 @@ class PackHostService : Service() {
     private fun notificationContent(): Pair<String, String> {
         val status = lastStatus
         val title = when (daemonState) {
-            PackDaemonProcess.DaemonState.RUNNING -> "Collie Pack hosting active"
-            PackDaemonProcess.DaemonState.STARTING -> "Collie Pack starting…"
-            PackDaemonProcess.DaemonState.BACKOFF -> "Collie Pack restarting…"
-            PackDaemonProcess.DaemonState.FAILED -> "Collie Pack host error"
-            PackDaemonProcess.DaemonState.STOPPED -> "Collie Pack stopped"
+            PackDaemonProcess.DaemonState.RUNNING -> "Pack is running"
+            PackDaemonProcess.DaemonState.STARTING -> "Pack is starting…"
+            PackDaemonProcess.DaemonState.BACKOFF -> "Pack is restarting…"
+            PackDaemonProcess.DaemonState.FAILED -> "Pack could not start"
+            PackDaemonProcess.DaemonState.STOPPED -> "Pack is off"
         }
-
-        val text = if (status != null) {
-            val relayPart = "Relay: ${status.colliesocket.state}"
-            val routePart = status.remote?.let { remote ->
-                val tunnelState = remote.tunnel?.state?.let { " ($it)" } ?: ""
-                "Route: ${remote.publicUrl}$tunnelState"
-            } ?: "Route: Public ntfy"
-            "$relayPart • $routePart"
-        } else {
-            when (daemonState) {
-                PackDaemonProcess.DaemonState.RUNNING -> "Supervisor running • waiting for status"
-                PackDaemonProcess.DaemonState.BACKOFF -> "Supervisor exited; backing off before restart"
-                PackDaemonProcess.DaemonState.FAILED -> "Unable to start pack-headless sidecar"
-                else -> "Preparing encrypted push relay host"
-            }
+        val text = when {
+            daemonState == PackDaemonProcess.DaemonState.FAILED -> "Open Pack to see its logs."
+            daemonState == PackDaemonProcess.DaemonState.BACKOFF -> "Pack stopped unexpectedly and will try again."
+            daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null -> "This can take a few seconds."
+            else -> listOfNotNull(
+                "CollieSocket: ${sidecarText(status.colliesocket)}",
+                status.remote?.let { "Collie Whistle: ${sidecarText(it.provider)}" },
+            ).joinToString("\n")
         }
         return title to text
     }

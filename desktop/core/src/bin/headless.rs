@@ -2140,6 +2140,10 @@ fn static_file(path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
             "text/css; charset=utf-8",
             include_bytes!("../../../ui/style.css"),
         ),
+        "/shared.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/shared.js"),
+        ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/app.js"),

@@ -110,15 +110,14 @@ class PackViewModelTest {
         assertEquals("sess-1234", session!!.sessionId)
 
         // Verify ZXing QR generation works for the pairing payload on JVM
-        val matrix = QrCodeGenerator.encodeMatrix(session.payloadJson, sizePx = 128)
-        assertEquals(128, matrix.width)
-        assertEquals(128, matrix.height)
+        val matrix = QrCodeGenerator.encodeMatrix(session.payloadJson)
+        assertEquals(matrix.width, matrix.height)
 
         vm.updateSealedRequestInput("""{"session_id":"sess-1234","ciphertext":"YQ"}""")
         vm.submitSealedPairingRequest()
         advanceUntilIdle()
         assertNull(vm.uiState.value.activePairing)
-        assertEquals("Sealed pairing request accepted.", vm.uiState.value.infoMessage)
+        assertEquals("Pairing request accepted.", vm.uiState.value.infoMessage)
 
         vm.selectLogService(LogServiceOption.WHISTLE)
         advanceUntilIdle()
@@ -141,7 +140,7 @@ class PackViewModelTest {
         vm.revokeReceiver("acct-1", "recv-1")
         advanceUntilIdle()
         assertTrue(fakeApi.sentRequests.any { it is PackRequest.EnrollmentRevoke })
-        assertEquals("Receiver revoked.", vm.uiState.value.infoMessage)
+        assertEquals("Push access revoked.", vm.uiState.value.infoMessage)
     }
 
     @Test

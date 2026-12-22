@@ -32,13 +32,15 @@ esac
 export CARGO_TARGET_DIR="$work/native-target"
 sources=$(mktemp -d "$work/native-sources.XXXXXXXX")
 trap 'rm -rf "$sources"' EXIT
+# CI machines sometimes lose name lookup for a moment.
+fetch() { for wait in 5 20 60; do "$@" && return; sleep "$wait"; done; "$@"; }
 for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET mollysocket' 'collie-barkup BARKUP collie-barkup'; do
   read -r repo key binary <<< "$entry"
   rev=$(sed -n "s/^${key}_COMMIT=//p" "$desktop/test/build-sidecars.sh")
   [[ "$rev" =~ ^[0-9a-f]{40}$ ]]
   src="$sources/$repo"
   git init -q "$src"
-  git -C "$src" fetch --quiet --depth=1 "https://github.com/0cwa/$repo.git" "$rev"
+  fetch git -C "$src" fetch --quiet --depth=1 "https://github.com/0cwa/$repo.git" "$rev"
   git -C "$src" checkout --quiet --detach "$rev"
   features=()
   if [[ "$system" != Linux && "$repo" == colliesocket ]]; then
@@ -51,7 +53,7 @@ for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET 
   install -m755 "$CARGO_TARGET_DIR/release/$binary$suffix" "$out/$repo$suffix"
 done
 url=$(sed -n 's/^ *url: //p' "$desktop/flatpak/dev.collie.Pack.yml")
-curl --fail --location "${url%/*}/$asset" --output "$sources/$asset"
+fetch curl --fail --location "${url%/*}/$asset" --output "$sources/$asset"
 (
   cd "$sources"
   if [[ "$system" == Darwin ]]; then

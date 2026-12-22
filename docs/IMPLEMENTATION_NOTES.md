@@ -51,7 +51,7 @@ The Kotlin distributor Collie Fetch has six modules (`:core`,
 `:protocol-ntfy`, `:diagnostics`, `:path-switcher`, `:app`, `:test-connector`)
 with HTTPS/Keystore hardening and TLS SPKI-pinned path switching tested on the JVM.
 
-In Pack for Android (`android/`, `dev.collie.pack`), a `:host` `specialUse` foreground service supervises
+In Pack for Android (`android/`, `im.collie.pack`), a `:host` `specialUse` foreground service supervises
 `libcollie_pack_headless.so`, which supervises independent 16 KB-aligned PIE
 sidecars (`libcolliesocket.so`, token-gated `libcollie_whistle.so`,
 pure-Rust `libpack_tunnel.so`, and `libcloudflared.so`) via inherited

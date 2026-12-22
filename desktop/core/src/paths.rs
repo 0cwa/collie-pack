@@ -321,21 +321,21 @@ mod tests {
         let vars: HashMap<&str, OsString> = HashMap::from([
             (
                 "COLLIE_PACK_DATA_DIR",
-                "/data/user/0/dev.collie.pack/files".into(),
+                "/data/user/0/im.collie.pack/files".into(),
             ),
             (
                 "COLLIE_PACK_RUNTIME_DIR",
-                "/data/user/0/dev.collie.pack/cache/run".into(),
+                "/data/user/0/im.collie.pack/cache/run".into(),
             ),
         ]);
         let dirs = Dirs::from_env_headless_with(|k| vars.get(k).cloned()).unwrap();
         assert_eq!(
             dirs.data,
-            PathBuf::from("/data/user/0/dev.collie.pack/files")
+            PathBuf::from("/data/user/0/im.collie.pack/files")
         );
         assert_eq!(
             dirs.runtime,
-            PathBuf::from("/data/user/0/dev.collie.pack/cache/run")
+            PathBuf::from("/data/user/0/im.collie.pack/cache/run")
         );
     }
 

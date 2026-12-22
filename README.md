@@ -28,6 +28,10 @@ Open the newest `v…` release on the
 file for your computer. Releases up to v0.4.0 only have the Flatpak.
 `android-v…` releases are the Android spare-phone host.
 
+Android releases up to v0.4.0 were `dev.collie.pack`. Later ones are
+`im.collie.pack`, which Android installs as a separate app. Stop hosting in the
+old app and uninstall it, then set up the new one and pair your phones again.
+
 | Computer | File |
 | --- | --- |
 | Linux, as a sandboxed Flatpak app | `im.collie.Pack.flatpak` |

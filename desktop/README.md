@@ -67,7 +67,7 @@ Build the standalone Linux CLI without Tauri, GTK, KUnifiedPush D-Bus code, or F
 cargo build --locked --release -p pack-core --no-default-features --features headless --bin collie-pack-headless
 ```
 
-Place the pinned `colliesocket` and `collie-whistle` executables beside the CLI or set `COLLIE_PACK_BIN_DIR`. The CLI uses the same per-user data and supervisor as the desktop app:
+`collie-pack-headless` is not bundled in the Flatpak. Place the pinned `colliesocket`, `collie-whistle`, and (for backups or Cloudflare Tunnel) `collie-barkup` and `cloudflared` executables beside the CLI or set `COLLIE_PACK_BIN_DIR`. The CLI uses the same per-user data and supervisor as the desktop app:
 
 ```sh
 collie-pack-headless status --json
@@ -202,7 +202,7 @@ On upgrade, preserve Pack's data directory and the phone's distributor registrat
 
 | Piece | What it does |
 | --- | --- |
-| `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/im.collie.Pack/`), answering the window over a Unix socket in the same place. |
+| `collie-pack daemon` (the supervisor) | No window, no GTK. Starts and restarts each enabled sidecar independently. Port 18080 follows KDE or the saved local preference, port 18081 needs a public route, port 18082 runs Barkup when backups are enabled, and the relay starts when there is an enrollment unless paused. One per user (lock file in `$XDG_RUNTIME_DIR/app/im.collie.Pack/`), answering the window over a Unix socket in the same place. |
 | `collie-pack` (the window) | One window, plain HTML. A client of the supervisor: it never owns a sidecar, so closing it stops nothing. Shows status, creates QR offers and accepts sealed text during an active pairing session. |
 | Starting the supervisor | The window asks the Flatpak portal (`Spawn`) for a second instance of the app running `daemon`, so it is not a child of the window. Outside a Flatpak it re-runs itself as a detached session leader. |
 | Start at login | On first run the window calls the Background portal `RequestBackground` with `autostart`. The desktop shows its own prompt; the portal writes the autostart entry. A button asks again. |
@@ -221,17 +221,77 @@ CollieSocket's config is written to `~/.var/app/im.collie.Pack/data/collie-pack/
 Pack keeps the file and passes policy overrides to CollieSocket for self-hosted-only mode.
 Logs are in `.../collie-pack/logs/`.
 
-### Flatpak permissions
+## How the Flatpak is configured
 
-`--share=network` (the sidecars listen on loopback, which the host's KUnifiedPush must reach, and CollieSocket talks to Signal),
-`--talk-name=org.unifiedpush.Distributor.kde`, and for the window `--share=ipc --socket=wayland --socket=fallback-x11 --device=dri`.
-No `--filesystem`.
+### Base and packaging
+
+- App ID `im.collie.Pack` (replaces `dev.collie.Pack`), built on the `org.gnome.Platform` GNOME 51 runtime for WebKitGTK (see [Build and test](#build-and-test)).
+- Installs `/app/bin/collie-pack` (Tauri window and `daemon` supervisor), prebuilt pinned `collie-whistle`, `colliesocket`, and `collie-barkup` sidecars, and `cloudflared` 2026.12.2 (`x86_64`, pinned by SHA-256).
+- The `collie-pack` module uses build-time `--share=network` to download Rust crates (Flathub would require vendored sources). The desktop icon is installed from `ui/assets/collie-icon.png`.
+- Does not bundle `pack-tunnel` (SSH routes use the runtime's `ssh`) or `collie-pack-headless` (see [Headless CLI and web UI](#headless-cli-and-web-ui)).
+
+### Default permissions
+
+These are all `finish-args` in [`flatpak/im.collie.Pack.yml`](flatpak/im.collie.Pack.yml):
+
+| Permission | Why |
+| --- | --- |
+| `--share=network` | Loopback listeners for KUnifiedPush and tunnels, optional private IPv4 listeners for phone backups and same-phone linking, and outbound connections to Signal and tunnels |
+| `--talk-name=org.unifiedpush.Distributor.kde` | Reads and switches KDE's KUnifiedPush settings over D-Bus |
+| `--talk-name=org.kde.StatusNotifierWatcher` | Registers the system tray item while the supervisor runs |
+| `--share=ipc` | Shared memory for the WebKitGTK window |
+| `--socket=wayland` | Native Wayland display |
+| `--socket=fallback-x11` | X11 display when no Wayland session is available |
+| `--device=dri` | GPU rendering for the WebKitGTK window |
+
+### Left out by default
+
+| Omitted | How to turn it on or note |
+| --- | --- |
+| `--filesystem` (home or host directories) | Not needed; state stays inside `~/.var/app/im.collie.Pack/` |
+| Host keyring, SSH agent, and GPG agent sockets | Not requested; Pack generates its own SSH and VAPID keys in its private data folder |
+| Autostart and background running | Requested once through the Background portal; toggle in **System** |
+| Public push route and tunnel | Off until configured (see [Collie Whistle & public access](#collie-whistle--public-access)) |
+| Phone backups and remote backup access | Off until enabled (see [Back up a phone](#back-up-a-phone)) |
+| `collie-pack-headless` CLI and web UI | Not in the Flatpak; build separately (see [Headless CLI and web UI](#headless-cli-and-web-ui)) |
+
+### Ports
+
+| Port | Bind | Service |
+| --- | --- | --- |
+| `18080` | `127.0.0.1` | Local Collie Whistle for KDE notifications |
+| `18081` | `127.0.0.1` | Public Collie Whistle (token-guarded; runs only with a saved route) |
+| `18082` | `127.0.0.1` | Collie Barkup HTTP (runs only when backups are enabled) |
+| `18083` | Private IPv4 | Collie Barkup HTTPS (only in phone backup mode) |
+| `18084` | `127.0.0.1` | Collie Barkup remote-backup tunnel listener (only with remote backup access) |
+| `18021` | `127.0.0.1` | CollieSocket readiness probe (`webserver = false`, so `18020` in `config.toml` is unused) |
+| Ephemeral | Private IPv4 | Temporary TLS listener while **Link Collie on the same phone** is open (2-minute limit) |
+
+The optional loopback-only recovery port is unset by default. The standalone CLI's web UI defaults to `127.0.0.1:18090`.
+
+### Data storage
+
+Pack keeps persistent state in `~/.var/app/im.collie.Pack/data/collie-pack/` and runtime files in `$XDG_RUNTIME_DIR/app/im.collie.Pack/` (`supervisor.lock`, `supervisor.sock`). WebKitGTK/Tauri use Flatpak's default `config/` and `cache/` directories.
+
+| Path under `data/collie-pack/` | Contents |
+| --- | --- |
+| `colliesocket/` | `config.toml`, `mollysocket.db`, and private `vapid.key` |
+| `barkup/` | `data/` (encrypted backup archives) and `state/` (private Barkup state) |
+| `remote/` | `route.json`, `provider.token`, `tuns_ed25519`, `known_hosts`, `cloudflared.token` |
+| `logs/` | `supervisor.log`, `colliesocket.log`, `whistle.log`, `whistle-public.log`, `tunnel.log`, `barkup.log` |
+| `incoming/` | Temporary 0600 copies during CLI enrollment import (cleaned up after import and on supervisor start) |
+| `recovery/` | Optional remote lock/erase state (`owner-ed25519.key`, `grants/`, `endpoint.json`) |
+| Top-level files | State flags and records: `enrolled`, `relay-paused`, `local-provider`, `barkup-enabled`, `background-requested`, `background-result.json`, `previous-kde-provider.json`, `molly-primary.json` |
+
+### Updates
+
+There is no built-in updater in the app. Update a locally built bundle with [`install-flatpak.sh`](install-flatpak.sh) (see [Build and test](#build-and-test)). Installs from the signed GitHub Pages Flatpak repository ([`publish/README.md`](publish/README.md)) update through Discover or `flatpak update --user im.collie.Pack`; the public repository page is still preview-only pending release approval.
 
 ## Layout
 
 - `core/` (`pack-core`): everything without a window: sidecar supervision, the socket protocol, KUnifiedPush client, portal calls, enrollment import. Unit and integration tests.
 - `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, translations in `i18n/`, no framework, no telemetry.
-- `flatpak/`: manifest (GNOME 51 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
+- `flatpak/`: manifest (GNOME 51 runtime, because that is what carries WebKitGTK), desktop file, and metainfo. The icon is at `ui/assets/collie-icon.png`.
 - `test/`: the container recipe, build scripts and isolated integration checks below.
 
 ## Build and test

@@ -522,6 +522,7 @@ struct RemoteRun {
     tunnel: Option<Sidecar>,
 }
 
+const STOPPING: &str = "Background services are stopping. Wait a moment and try again.";
 const NO_BARKUP: &str = "Collie Barkup is available only in the Pack desktop app.";
 pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -1659,9 +1660,12 @@ impl Supervisor {
         check_paused()?;
         let (offer, line) = barkup.pair(true)?;
         // Settings may have changed while Barkup made the offer. SetRelay and SetBarkup need this lock before they
-        // answer, so a pause or stop that was already reported is seen here.
+        // answer, and Stop sets its flag first, so a pause or stop that was already reported is seen here.
         let env = {
             let services = self.services.lock().unwrap();
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(STOPPING.into());
+            }
             check_paused()?;
             if !barkup.phone_ready() {
                 return Err("Phone backups were turned off or are restarting, so nothing was sent. Try again.".into());
@@ -2090,9 +2094,7 @@ impl Supervisor {
                 };
                 let _change = self.changes.lock().unwrap();
                 if self.stop.load(Ordering::SeqCst) {
-                    return Reply::err(
-                        "Background services are stopping. Wait a moment and try again.",
-                    );
+                    return Reply::err(STOPPING);
                 }
                 let services = self.services.lock().unwrap();
                 let origin = if keep_tunnel {

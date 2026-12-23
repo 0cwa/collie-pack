@@ -53,7 +53,7 @@ for (const group of Object.values(JSON.parse(shared.slice(shared.indexOf('{\n'),
 }
 
 const android = 'android/app/src/main/java';
-for (const file of await readdir(path.join(root, android), { recursive: true })) {
+for (const file of (await readdir(path.join(root, android), { recursive: true })).sort()) {
   if (!file.endsWith('.kt')) continue;
   const source = await read(path.join(android, file));
   for (const [, text] of source.matchAll(/(?<![\w.])tr\(\s*"((?:[^"\\]|\\.)*)"/g)) {

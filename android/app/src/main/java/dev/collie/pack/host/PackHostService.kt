@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -18,7 +19,9 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import dev.collie.pack.MainActivity
 import dev.collie.pack.R
+import dev.collie.pack.ui.Translations
 import dev.collie.pack.ui.sidecarText
+import dev.collie.pack.ui.tr
 import dev.collie.pack.proto.LocalSocketSupervisorClient
 import dev.collie.pack.proto.PackRequest
 import dev.collie.pack.proto.PackStatus
@@ -66,6 +69,7 @@ class PackHostService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        Translations.load(this)
         paths = HostPaths.fromContext(this)
         prefsStore = HostPrefsStore(paths.prefsFile)
         supervisorClient = LocalSocketSupervisorClient(paths.socketFile.absolutePath)
@@ -129,6 +133,13 @@ class PackHostService : Service() {
                 return START_STICKY
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        Translations.load(this)
+        ensureNotificationChannel()
+        updateNotificationSafe()
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -283,10 +294,10 @@ class PackHostService : Service() {
         val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            getString(R.string.notification_channel_host_name),
+            tr("Pack status"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = getString(R.string.notification_channel_host_description)
+            description = tr("Shows whether Pack is running on this phone.")
             setShowBadge(false)
         }
         nm.createNotificationChannel(channel)
@@ -328,16 +339,16 @@ class PackHostService : Service() {
     private fun notificationContent(): Pair<String, String> {
         val status = lastStatus
         val title = when (daemonState) {
-            PackDaemonProcess.DaemonState.RUNNING -> "Pack is running"
-            PackDaemonProcess.DaemonState.STARTING -> "Pack is starting…"
-            PackDaemonProcess.DaemonState.BACKOFF -> "Pack is restarting…"
-            PackDaemonProcess.DaemonState.FAILED -> "Pack could not start"
-            PackDaemonProcess.DaemonState.STOPPED -> "Pack is off"
+            PackDaemonProcess.DaemonState.RUNNING -> tr("Pack is running")
+            PackDaemonProcess.DaemonState.STARTING -> tr("Pack is starting…")
+            PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack is restarting…")
+            PackDaemonProcess.DaemonState.FAILED -> tr("Pack could not start")
+            PackDaemonProcess.DaemonState.STOPPED -> tr("Pack is off")
         }
         val text = when {
-            daemonState == PackDaemonProcess.DaemonState.FAILED -> "Open Pack to see its logs."
-            daemonState == PackDaemonProcess.DaemonState.BACKOFF -> "Pack stopped unexpectedly and will try again."
-            daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null -> "This can take a few seconds."
+            daemonState == PackDaemonProcess.DaemonState.FAILED -> tr("Open Pack to see its logs.")
+            daemonState == PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack stopped unexpectedly and will try again.")
+            daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null -> tr("This can take a few seconds.")
             else -> listOfNotNull(
                 "CollieSocket: ${sidecarText(status.colliesocket)}",
                 status.remote?.let { "Collie Whistle: ${sidecarText(it.provider)}" },
@@ -373,7 +384,7 @@ class PackHostService : Service() {
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openIntent)
-            .addAction(0, "Stop", stopPendingIntent)
+            .addAction(0, tr("Stop"), stopPendingIntent)
             .build()
     }
 

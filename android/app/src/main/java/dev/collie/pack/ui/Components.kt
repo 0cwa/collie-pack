@@ -162,7 +162,7 @@ internal fun Disclosure(title: String, startOpen: Boolean = false, content: @Com
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClickLabel = if (open) "Hide" else "Show") { open = !open }
+                .clickable(onClickLabel = if (open) tr("Hide") else tr("Show")) { open = !open }
                 .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

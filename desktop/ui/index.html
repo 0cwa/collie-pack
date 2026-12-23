@@ -364,7 +364,7 @@
         <p id="pair-other" hidden>A QR for a different pairing is still open. Creating a code here will cancel that QR.</p>
         <div id="pair-feedback">
           <p id="pair-msg" role="status" hidden></p>
-          <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br>Single-use QR · Expires in <span id="pair-countdown" class="timer"></span></figcaption></figure>
+          <figure class="phone-link" id="pair-box" hidden><svg id="pair-qr" role="img" aria-label="Single-use Collie IM pairing QR code"></svg><figcaption><strong id="pair-host"></strong><span id="pair-provider"></span><br><span>Single-use QR · Expires in <span id="pair-countdown" class="timer"></span></span></figcaption></figure>
           <p class="row"><button id="pair-copy" type="button" class="secondary" hidden data-text="pairing.copy">Copy pairing offer</button></p>
           <p id="pair-copy-status" role="status" hidden></p>
           <p id="pair-route-help" class="note" hidden></p>
@@ -472,6 +472,6 @@
   <p class="row confirm-actions"><button id="recovery-erase-cancel" type="button" class="secondary">Cancel</button> <button id="recovery-erase-ok" type="button" class="danger" disabled>Send erase command</button></p>
 </dialog>
 <script src="shared.js"></script>
-<script src="app.js"></script>
+<script src="i18n.js"></script>
 </body>
 </html>

@@ -84,14 +84,14 @@ fun AccessScreen(state: PackUiState, actions: AccessActions) = ScreenColumn {
         editing -> AccessForm(state, actions, isNew = remote == null) { editing = false; actions.discard() }
         remote != null -> CurrentAccess(remote, state, actions) { editing = true }
         else -> SectionCard {
-            Text("Public server is off", style = MaterialTheme.typography.titleLarge)
-            Note("Your devices use the push server chosen in their own app, such as ntfy.sh. You do not need to set up anything here.")
+            Text(tr("Public server is off"), style = MaterialTheme.typography.titleLarge)
+            Note(tr("Your devices use the push server chosen in their own app, such as ntfy.sh. You do not need to set up anything here."))
             Button(
                 onClick = { actions.selectOption(RouteOption.TUNS); editing = true },
                 enabled = state.daemonConnected,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            ) { Text("Set up a public server") }
-            if (!state.daemonConnected) Note("Start Pack on the Overview tab first.")
+            ) { Text(tr("Set up a public server")) }
+            if (!state.daemonConnected) Note(tr("Start Pack on the Overview tab first."))
         }
     }
     Gap()
@@ -104,32 +104,32 @@ private fun CurrentAccess(remote: RemoteStatus, state: PackUiState, actions: Acc
         AlertDialog(
             onDismissRequest = { confirmOff = false },
             title = { Text("${PackText.Access.turnOff}?") },
-            text = { Text("Devices that use this server stop getting notifications until they are paired with another one.") },
+            text = { Text(tr("Devices that use this server stop getting notifications until they are paired with another one.")) },
             confirmButton = {
                 TextButton(onClick = { confirmOff = false; actions.turnOff() }) {
-                    Text("Turn off", color = MaterialTheme.colorScheme.error)
+                    Text(tr("Turn off"), color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { confirmOff = false }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { confirmOff = false }) { Text(tr("Cancel")) } },
         )
     }
 
     SectionCard(PaddingValues(0.dp)) {
         Column {
-            StatusRow("Public server", remote.startError ?: sidecarText(remote.provider), if (remote.startError != null) Health.BAD else sidecarHealth(remote.provider))
+            StatusRow(tr("Public server"), remote.startError ?: sidecarText(remote.provider), if (remote.startError != null) Health.BAD else sidecarHealth(remote.provider))
             RowDivider()
-            Fact(PackText.Access.serverUrl, remote.publicUrl, mono = true) { actions.copy("Server URL", remote.publicUrl, false) }
+            Fact(PackText.Access.serverUrl, remote.publicUrl, mono = true) { actions.copy(tr("Server URL"), remote.publicUrl, false) }
             RowDivider()
             val credentials = state.providerCredentials
             if (credentials == null) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Sign-in for subscribers", style = MaterialTheme.typography.bodyLarge)
-                    SecondaryButton("Show username and password", actions.loadCredentials, enabled = state.daemonConnected)
+                    Text(tr("Sign-in for subscribers"), style = MaterialTheme.typography.bodyLarge)
+                    SecondaryButton(tr("Show username and password"), actions.loadCredentials, enabled = state.daemonConnected)
                 }
             } else {
-                Fact(PackText.Access.username, credentials.user, mono = true) { actions.copy("Username", credentials.user, false) }
+                Fact(PackText.Access.username, credentials.user, mono = true) { actions.copy(tr("Username"), credentials.user, false) }
                 RowDivider()
-                Fact(PackText.Access.password, credentials.password, mono = true) { actions.copy("Password", credentials.password, true) }
+                Fact(PackText.Access.password, credentials.password, mono = true) { actions.copy(tr("Password"), credentials.password, true) }
                 Note(PackText.Access.credentialsNote, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
             }
             RowDivider()
@@ -142,7 +142,7 @@ private fun CurrentAccess(remote: RemoteStatus, state: PackUiState, actions: Acc
         SectionCard {
             Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
                 Text(
-                    text = if (ok) "The public URL works" else "The public URL needs attention",
+                    text = if (ok) tr("The public URL works") else tr("The public URL needs attention"),
                     style = MaterialTheme.typography.titleMedium,
                     color = if (ok) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error,
                 )
@@ -155,10 +155,10 @@ private fun CurrentAccess(remote: RemoteStatus, state: PackUiState, actions: Acc
         onClick = actions.check,
         enabled = state.daemonConnected && !state.checkingRoute,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-    ) { Text(if (state.checkingRoute) "Checking…" else PackText.Access.check) }
+    ) { Text(if (state.checkingRoute) tr("Checking…") else PackText.Access.check) }
     SecondaryButton(PackText.Access.edit, onEdit, Modifier.fillMaxWidth(), state.daemonConnected)
     SecondaryButton(PackText.Access.turnOff, { confirmOff = true }, Modifier.fillMaxWidth(), state.daemonConnected && !state.savingRoute)
-    Disclosure("What the check tells you") { Note(PackText.Access.checkNote) }
+    Disclosure(tr("What the check tells you")) { Note(PackText.Access.checkNote) }
 }
 
 @Composable
@@ -171,7 +171,7 @@ private fun Fact(label: String, value: String, mono: Boolean = false, onCopy: ((
             }
         }
         if (onCopy != null) {
-            IconButton(onClick = onCopy) { Icon(Icons.Filled.ContentCopy, contentDescription = "Copy $label") }
+            IconButton(onClick = onCopy) { Icon(Icons.Filled.ContentCopy, contentDescription = tr("Copy {label}", "label" to label)) }
         }
     }
 }
@@ -190,53 +190,53 @@ private fun AccessForm(state: PackUiState, actions: AccessActions, isNew: Boolea
     SectionCard {
         when (option) {
             RouteOption.TUNS -> {
-                Note("1. Run ssh pico.sh on a computer, create an account, and subscribe to pico+.\n2. Open Manage keys, press c, and add the key below.\n3. Enter your username and a tunnel name.")
+                Note(tr("1. Run ssh pico.sh on a computer, create an account, and subscribe to pico+.\n2. Open Manage keys, press c, and add the key below.\n3. Enter your username and a tunnel name."))
                 SshKey(state, actions)
-                Field("pico.sh username", state.tunsUser, actions.tunsUser)
+                Field(tr("pico.sh username"), state.tunsUser, actions.tunsUser)
                 val user = state.tunsUser.trim().lowercase().ifEmpty { "user" }
                 val name = state.tunsName.trim().lowercase().ifEmpty { "collie" }
-                Field("Tunnel name", state.tunsName, actions.tunsName, note = "Your server URL: https://$user-$name.tuns.sh")
+                Field(tr("Tunnel name"), state.tunsName, actions.tunsName, note = tr("Your server URL: https://{user}-{name}.tuns.sh", "user" to user, "name" to name))
             }
             RouteOption.CLOUDFLARE -> {
-                Note("1. In Cloudflare Zero Trust, create a tunnel and choose cloudflared.\n2. Under Published Application Routes, point a hostname to http://127.0.0.1:18081.")
+                Note(tr("1. In Cloudflare Zero Trust, create a tunnel and choose cloudflared.\n2. Under Published Application Routes, point a hostname to http://127.0.0.1:18081."))
                 Field(
-                    label = "Tunnel token",
+                    label = tr("Tunnel token"),
                     value = state.cloudflareToken,
                     onChange = actions.cloudflareToken,
                     keyboard = KeyboardType.Password,
-                    note = if (isNew) "Pack stores the token privately on this phone." else "Leave blank to keep the saved token.",
+                    note = if (isNew) tr("Pack stores the token privately on this phone.") else tr("Leave blank to keep the saved token."),
                 )
-                Field("Public hostname", state.cloudflareHostname, actions.cloudflareHostname, placeholder = "push.example.org")
+                Field(tr("Public hostname"), state.cloudflareHostname, actions.cloudflareHostname, placeholder = "push.example.org")
             }
             RouteOption.SISH -> {
-                Note("Use an SSH relay you run with sish. Add the key below to the relay first.")
+                Note(tr("Use an SSH relay you run with sish. Add the key below to the relay first."))
                 SshKey(state, actions)
-                Field("Relay hostname", state.sishHost, actions.sishHost, placeholder = "relay.example.org")
+                Field(tr("Relay hostname"), state.sishHost, actions.sishHost, placeholder = "relay.example.org")
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Field("SSH user", state.sishUser, actions.sishUser, Modifier.weight(1.4f))
-                    Field("Port", state.sishPort, actions.sishPort, Modifier.weight(1f), keyboard = KeyboardType.Number)
+                    Field(tr("SSH user"), state.sishUser, actions.sishUser, Modifier.weight(1.4f))
+                    Field(tr("Port"), state.sishPort, actions.sishPort, Modifier.weight(1f), keyboard = KeyboardType.Number)
                 }
-                Field("Domain", state.sishDomain, actions.sishDomain, placeholder = "example.org")
+                Field(tr("Domain"), state.sishDomain, actions.sishDomain, placeholder = "example.org")
                 val hostname = RouteValidator.composeSishHostname(state.sishSubdomain, state.sishDomain)
                 Field(
-                    "Subdomain",
+                    tr("Subdomain"),
                     state.sishSubdomain,
                     actions.sishSubdomain,
                     placeholder = "push",
-                    note = if (hostname.isEmpty()) null else "Your server URL: https://$hostname",
+                    note = if (hostname.isEmpty()) null else tr("Your server URL: https://{hostname}", "hostname" to hostname),
                 )
                 Field(
-                    "Relay’s SSH host key",
+                    tr("Relay’s SSH host key"),
                     state.sishHostKey,
                     actions.sishHostKey,
                     placeholder = "ssh-ed25519 AAAA…",
                     lines = 2,
-                    note = "Pack connects only to a relay with this key.",
+                    note = tr("Pack connects only to a relay with this key."),
                 )
             }
             RouteOption.OWN_URL, RouteOption.PUBLIC_NTFY -> {
-                Note("Point your HTTPS proxy, for example Caddy or Nginx, at http://127.0.0.1:18081 on this phone. Then enter its address.")
-                Field("HTTPS address", state.ownUrl, actions.ownUrl, placeholder = "https://push.example.org")
+                Note(tr("Point your HTTPS proxy, for example Caddy or Nginx, at http://127.0.0.1:18081 on this phone. Then enter its address."))
+                Field(tr("HTTPS address"), state.ownUrl, actions.ownUrl, placeholder = "https://push.example.org")
             }
         }
         Note(option.httpsNote)
@@ -254,8 +254,8 @@ private fun AccessForm(state: PackUiState, actions: AccessActions, isNew: Boolea
         onClick = actions.save,
         enabled = state.daemonConnected && !state.savingRoute,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-    ) { Text(if (state.savingRoute) "Saving…" else if (isNew) PackText.Access.enable else "Save") }
-    TextButton(onClick = onCancel, enabled = !state.savingRoute, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Cancel") }
+    ) { Text(if (state.savingRoute) tr("Saving…") else if (isNew) PackText.Access.enable else tr("Save")) }
+    TextButton(onClick = onCancel, enabled = !state.savingRoute, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("Cancel")) }
 }
 
 @Composable
@@ -287,10 +287,10 @@ private fun SshKey(state: PackUiState, actions: AccessActions) {
     }
     val key = state.sshPublicKey
     if (key == null) {
-        Note("Loading this phone’s SSH key…")
+        Note(tr("Loading this phone’s SSH key…"))
     } else {
-        Note("This phone’s SSH public key")
+        Note(tr("This phone’s SSH public key"))
         SelectionContainer { Text(key, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace) }
-        SecondaryButton("Copy key", { actions.copy("SSH public key", key, false) })
+        SecondaryButton(tr("Copy key"), { actions.copy(tr("SSH public key"), key, false) })
     }
 }

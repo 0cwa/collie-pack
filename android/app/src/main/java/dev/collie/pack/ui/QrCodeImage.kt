@@ -74,7 +74,7 @@ fun QrCodeImage(content: String, contentDescription: String, modifier: Modifier 
     val bitmap = remember(content) { runCatching { QrCodeGenerator.renderImageBitmap(content) }.getOrNull() }
     if (bitmap == null) {
         Text(
-            text = "This QR code could not be drawn. Copy the pairing offer instead.",
+            text = tr("This QR code could not be drawn. Copy the pairing offer instead."),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.error,
             modifier = modifier,
@@ -128,9 +128,9 @@ private fun LargeQrCode(bitmap: ImageBitmap, contentDescription: String, onClose
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                QrModules(bitmap, contentDescription, Modifier.fillMaxSize().clickable(onClickLabel = "Close", onClick = onClose))
+                QrModules(bitmap, contentDescription, Modifier.fillMaxSize().clickable(onClickLabel = tr("Close"), onClick = onClose))
             }
-            Button(onClick = onClose, modifier = Modifier.padding(16.dp)) { Text("Close") }
+            Button(onClick = onClose, modifier = Modifier.padding(16.dp)) { Text(tr("Close")) }
         }
     }
 }

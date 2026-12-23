@@ -152,9 +152,10 @@ The suite plan takes precedence over historical records in `handoff/` and
 
 - **Security issues:** Report privately via
   [GitHub Security Advisories](https://github.com/0cwa/collie-pack/security/advisories/new).
-- **Translations:** Pack's own UI is currently English-only (there is no Pack
-  Weblate project yet). To translate Collie IM for Android, contribute on
-  [Hosted Weblate](https://hosted.weblate.org/engage/collie-im/):
+- **Translations:** Translate Pack on
+  [Hosted Weblate](https://hosted.weblate.org/projects/collie-im/pack/), next to
+  Collie IM for Android. The desktop page and the Android app share the files in
+  [`desktop/ui/i18n/`](desktop/ui/i18n/):
 
   [![Translation status](https://hosted.weblate.org/widget/collie-im/svg-badge.svg)](https://hosted.weblate.org/engage/collie-im/?utm_source=widget)
 

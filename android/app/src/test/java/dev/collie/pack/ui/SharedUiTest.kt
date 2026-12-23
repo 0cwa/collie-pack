@@ -2,6 +2,7 @@ package dev.collie.pack.ui
 
 import dev.collie.pack.proto.SidecarStatus
 import java.time.ZoneOffset
+import java.util.Locale
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -19,6 +20,32 @@ class SharedUiTest {
     fun wordingIsFoundByTheCodePackSends() {
         assertEquals(PackText.DeviceState.revoked, PackText.DeviceState["revoked"])
         assertNull(PackText.DeviceState["not_a_state"])
+    }
+
+    @Test
+    fun textIsTranslatedAndKeepsValues() {
+        Translations.strings = mapOf("{label} copied" to "{label} kopiert", "Revoked" to "Widerrufen")
+        try {
+            assertEquals("{x} kopiert", tr("{label} copied", "label" to "{x}"))
+            assertEquals("Widerrufen", PackText.DeviceState["revoked"])
+            assertEquals("Not translated", tr("Not translated"))
+        } finally {
+            Translations.strings = emptyMap()
+        }
+    }
+
+    @Test
+    fun picksTheFirstLanguagePackHas() {
+        val available = setOf("en", "de", "he", "pt", "pt-BR", "zh-Hans")
+        fun pick(vararg tags: String) = Translations.pick(tags.map(Locale::forLanguageTag), available)
+        assertEquals("de", pick("de-AT"))
+        assertEquals("pt-BR", pick("pt-BR"))
+        assertEquals("pt", pick("pt-PT"))
+        assertEquals("he", pick("iw-IL"))
+        assertEquals("zh-Hans", pick("zh-CN"))
+        assertEquals("en", pick("zh-TW"))
+        assertEquals("de", pick("sw-KE", "de-DE"))
+        assertEquals("en", pick("en-GB", "de-DE"))
     }
 
     @Test

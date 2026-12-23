@@ -222,7 +222,7 @@ No `--filesystem`.
 ## Layout
 
 - `core/` (`pack-core`): everything without a window: sidecar supervision, the socket protocol, KUnifiedPush client, portal calls, enrollment import. Unit and integration tests.
-- `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, no framework, no telemetry.
+- `app/`: the Tauri crate (`collie-pack` binary) and `ui/`: `index.html`, `style.css`, `app.js`, translations in `i18n/`, no framework, no telemetry.
 - `flatpak/`: manifest (GNOME 51 runtime, because that is what carries WebKitGTK), desktop file, metainfo, icon.
 - `test/`: the container recipe, build scripts and isolated integration checks below.
 

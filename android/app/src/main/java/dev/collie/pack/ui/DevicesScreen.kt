@@ -51,7 +51,7 @@ fun DevicesScreen(
                     Text(PackText.Devices.revoke, color = MaterialTheme.colorScheme.error)
                 }
             },
-            dismissButton = { TextButton(onClick = { revoking = null }) { Text("Cancel") } },
+            dismissButton = { TextButton(onClick = { revoking = null }) { Text(tr("Cancel")) } },
         )
     }
 
@@ -64,7 +64,7 @@ fun DevicesScreen(
             onClick = { onStartPairing(PairingIntent.PAIR_BRIDGE) },
             enabled = state.daemonConnected && !state.pairingBusy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        ) { Text(if (state.pairingBusy) "Creating QR…" else PackText.Devices.addAccount) }
+        ) { Text(if (state.pairingBusy) tr("Creating QR…") else PackText.Devices.addAccount) }
         if (state.hasActiveBridge) {
             SecondaryButton(
                 text = PackText.Devices.addLinked,
@@ -73,14 +73,14 @@ fun DevicesScreen(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (!state.daemonConnected) Note("Start Pack on the Overview tab first.", Modifier.padding(horizontal = 4.dp))
+        if (!state.daemonConnected) Note(tr("Start Pack on the Overview tab first."), Modifier.padding(horizontal = 4.dp))
     }
 
     SectionTitle(PackText.Devices.authorized)
     val devices = state.status?.devices.orEmpty()
     if (devices.isEmpty()) {
         SectionCard {
-            Note(if (state.daemonConnected) "No devices yet." else "Start Pack to see your devices.")
+            Note(if (state.daemonConnected) tr("No devices yet.") else tr("Start Pack to see your devices."))
         }
     }
     devices.groupBy { it.accountId }.forEach { (_, rows) ->
@@ -111,10 +111,10 @@ private fun PairingCard(
         style = MaterialTheme.typography.titleLarge,
     )
     Text(
-        text = if (linked) "On the linked device, open Collie IM’s UnifiedPush settings and scan this QR." else PackText.Pairing.steps,
+        text = if (linked) tr("On the linked device, open Collie IM’s UnifiedPush settings and scan this QR.") else PackText.Pairing.steps,
         style = MaterialTheme.typography.bodyLarge,
     )
-    QrCodeImage(session.payloadJson, "Single-use Collie IM pairing QR code", Modifier.fillMaxWidth())
+    QrCodeImage(session.payloadJson, tr("Single-use Collie IM pairing QR code"), Modifier.fillMaxWidth())
     Countdown(session.expiresAtEpochSeconds)
     state.pairingNotice?.let {
         Text(
@@ -128,17 +128,17 @@ private fun PairingCard(
     Note(PairingMessages.routeHelp(session))
     RowDivider()
     Disclosure(PackText.Pairing.paste, startOpen = PairingMessages.needsPaste(session)) {
-        Note("Choose Share pairing request in Collie IM and paste the text here before this QR code expires.")
-        Field("Pairing request", state.sealedRequestInput, onRequestChange, keyboard = KeyboardType.Ascii, lines = 3)
+        Note(tr("Choose Share pairing request in Collie IM and paste the text here before this QR code expires."))
+        Field(tr("Pairing request"), state.sealedRequestInput, onRequestChange, keyboard = KeyboardType.Ascii, lines = 3)
         SecondaryButton(
             text = PackText.Pairing.submit,
             onClick = onSubmit,
             enabled = state.daemonConnected && !state.pairingBusy && state.sealedRequestInput.isNotBlank(),
         )
     }
-    SecondaryButton(PackText.Pairing.copy, { onCopyText("Pairing offer", session.offerJson, true) }, Modifier.fillMaxWidth())
+    SecondaryButton(PackText.Pairing.copy, { onCopyText(tr("Pairing offer"), session.offerJson, true) }, Modifier.fillMaxWidth())
     TextButton(onClick = onCancel, enabled = !state.pairingBusy, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Text("Cancel")
+        Text(tr("Cancel"))
     }
 }
 
@@ -152,7 +152,7 @@ private fun Countdown(expiresAt: Long) {
         }
     }
     val seconds = left.coerceAtLeast(0)
-    Note(if (seconds == 0L) "Expired" else "Single-use QR · Expires in ${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}")
+    Note(if (seconds == 0L) tr("Expired") else tr("Single-use QR · Expires in {time}", "time" to "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"))
 }
 
 @Composable
@@ -174,7 +174,7 @@ private fun DeviceRow(device: EnrolledDevice, busy: Boolean, onRevoke: () -> Uni
         }
         if (device.mode == "encrypted_v4" && device.active == true && device.accountId != null && device.receiverId != null) {
             SecondaryButton(
-                text = if (busy) "Revoking…" else PackText.Devices.revoke,
+                text = if (busy) tr("Revoking…") else PackText.Devices.revoke,
                 onClick = onRevoke,
                 enabled = !busy,
                 modifier = Modifier.padding(top = 8.dp).semantics { contentDescription = "${PackText.Devices.revoke}: $title" },

@@ -2,13 +2,36 @@
 <component type="desktop-application">
   <id>im.collie.Pack</id>
   <name>Collie Pack</name>
-  <summary>Self-hosted push notifications for Collie on Linux/KDE</summary>
+  <summary>Self-hosted push notifications and relay</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
+  <developer id="im.collie">
+    <name>Collie contributors</name>
+  </developer>
   <description>
-    <p>Runs the Collie Whistle push provider and CollieSocket in the background and points KUnifiedPush at them.</p>
+    <p>Collie Pack hosts push notifications for Collie IM on your own computer, so your phone does not depend on someone else's push server.</p>
+    <ul>
+      <li>Pair a phone by scanning a QR code</li>
+      <li>Relay new-message notifications to your phones and linked devices</li>
+      <li>Run your own push server, with optional public access</li>
+      <li>Keep encrypted phone backups on this computer (experimental)</li>
+    </ul>
+    <p>Hosting continues in the background when you close the window.</p>
   </description>
   <launchable type="desktop-id">im.collie.Pack.desktop</launchable>
+  <url type="homepage">https://collie.im</url>
+  <url type="bugtracker">https://github.com/0cwa/collie-pack/issues</url>
+  <url type="vcs-browser">https://github.com/0cwa/collie-pack</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>See what is running on this computer</caption>
+      <image>https://0cwa.github.io/flatpaks/screenshots/im.collie.Pack/overview.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Manage accounts and devices</caption>
+      <image>https://0cwa.github.io/flatpaks/screenshots/im.collie.Pack/accounts.png</image>
+    </screenshot>
+  </screenshots>
   <replaces>
     <id>dev.collie.Pack</id>
   </replaces>

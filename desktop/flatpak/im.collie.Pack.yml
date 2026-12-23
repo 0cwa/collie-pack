@@ -1,4 +1,4 @@
-# Collie Pack for Linux/KDE. Build: see desktop/README.md.
+# Collie Pack. Build: see desktop/README.md.
 app-id: im.collie.Pack
 runtime: org.gnome.Platform   # the runtime that carries WebKitGTK, which Tauri's window needs
 runtime-version: '51'

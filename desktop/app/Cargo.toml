@@ -1,6 +1,6 @@
 [package]
 name = "collie-pack"
-description = "Collie Pack for Linux/KDE: hosts Collie Whistle and CollieSocket and points KUnifiedPush at them"
+description = "Collie Pack for Linux: self-hosted push notifications and relay"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

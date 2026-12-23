@@ -1,5 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! Collie Pack for Linux/KDE.
+//! Collie Pack.
 //!
 //! * `collie-pack` (or `window`): the window. A client: it never owns a sidecar.
 //! * `collie-pack daemon`: the supervisor (no window, no GTK). Started by the window through the Flatpak portal,

@@ -1,4 +1,4 @@
-# Collie Pack desktop (Linux/KDE)
+# Collie Pack desktop
 
 A small Tauri window plus a background supervisor, shipped as a Flatpak (`im.collie.Pack`). Pack runs CollieSocket for the phone and can also run Collie Whistle as a push server and Collie Barkup for local encrypted backups. Normal desktop installs need no Docker, root, phone VPN or always-on Linux box. See [the spec](../docs/SPEC.md).
 

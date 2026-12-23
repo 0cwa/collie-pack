@@ -289,6 +289,9 @@ textarea { display: block; margin-top: .25rem; resize: vertical; font-family: ui
 .device-list .row { margin-top: 0; }
 .device-list li { overflow-wrap: anywhere; }
 .device-revoke { margin-top: .5rem; }
+.device-backup { margin: .5rem .5rem 0 0; }
+.backup-code { margin: .75rem 0; font: 650 clamp(2.25rem, 12vw, 3.25rem)/1.1 ui-monospace, monospace; letter-spacing: .12em; user-select: all; }
+#backup-dialog ul { margin: .75rem 0 0; padding-inline-start: 1.2rem; }
 .device-recovery { margin-top: .65rem; }
 .device-recovery-details { margin-top: .35rem; }
 .device-recovery-details summary { color: var(--ink); font-weight: 600; }

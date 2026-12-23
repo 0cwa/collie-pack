@@ -115,6 +115,7 @@ const status = () => servicesRunning ? ({
   enrolled: primaryPaired, relay_enabled: true, local_provider_enabled: false,
   devices: [...(linkedPaired ? [primary, linked] : primaryPaired ? [primary] : []), ...extraDevices],
   devices_verified: true, phone_provider: phoneProvider || (primaryPaired ? 'this_computer' : 'no_active_device'),
+  barkup: { available: true },
   remote: remote && { ...remote, route_revision: routeRevision, supervisor_instance: supervisorInstance }
 }) : null;
 
@@ -876,6 +877,7 @@ try {
   assert.match(await evaluate("document.querySelector('#devices-list article:last-child li:last-child').innerText"), /Linked tablet\s+Encrypted CollieSocket\s+Linked device · Active/);
   const relayMode = () => evaluate("document.querySelector('#relay-mode').textContent");
   assert.equal(await relayMode(), 'Encrypted CollieSocket', 'encrypted versions have the same protection summary');
+  assert.equal(await evaluate("document.querySelectorAll('.device-revoke').length === 1 && !document.querySelector('.device-backup')"), true, 'the web page offered a backup, which only the desktop can do');
   const legacy = { label: 'Legacy phone', mode: 'legacy_unkeyed', active: true, endpoint_origin: 'https://legacy.example.test' };
   extraDevices = [legacy];
   await waitFor(async () => await relayMode() === 'Mixed encrypted and legacy push', 'active legacy and encrypted devices were not shown as mixed');
@@ -1410,9 +1412,138 @@ try {
   await click('#confirm-cancel');
   assert.equal(await evaluate("$('molly-input').value"), '');
   assert.equal(await evaluate('document.documentElement.scrollWidth <= window.innerWidth'),true);
+  // "Also back up this phone": a question before network access, then only a number that disappears again.
+  const backupShot = async name => {
+    if (!process.env.PACK_UI_SCREENSHOTS) return;
+    await evaluate('document.fonts.ready');
+    const { data } = await cdp('Page.captureScreenshot', {});
+    await writeFile(path.join(scratch, name + '.png'), Buffer.from(data, 'base64'));
+  };
+  const backupText = () => evaluate("$('backup-dialog').open ? $('backup-dialog').innerText : ''");
+  await cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'light' }] });
+  await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/?desktop-proof=1&backup-proof=1#enroll` });
+  await waitFor(() => evaluate("document.readyState === 'complete' && view === 'enroll' && hosting?.devices_verified === true"), 'devices did not load for the backup proof');
+  await evaluate(`(() => {
+    const phone = (number, more) => ({ account_id: '${accountId}', device_id: 2, receiver_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd0' + number,
+      label: 'Phone ' + number, is_primary: number === 1, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://push.example.test', ...more });
+    const fixture = window.backup = { calls: [], devices: [{ id: 'old', label: 'Old laptop', active: true }], error: null, late: null };
+    const current = window.__proofStatus;
+    current.barkup = { ...current.barkup, enabled: false, phone: false, tunnel: false, service: null };
+    current.devices = [phone(1, { label: 'Pixel' }), phone(2, { mode: 'encrypted_v3' }), phone(3, { active: false, state: 'revoked' })];
+    const original = window.__TAURI__.core.invoke;
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'barkup_devices') return fixture.devices;
+      if (command === 'set_barkup') {
+        fixture.calls.push([command, { ...args }]);
+        Object.assign(current.barkup, args, { service: { responding: true, pid: 500 } });
+        return current;
+      }
+      if (command !== 'barkup_offer_phone') return original(command, args);
+      fixture.calls.push([command, { ...args }]);
+      if (fixture.wait) await new Promise(resolve => { fixture.late = resolve; });
+      if (fixture.error) throw fixture.error;
+      return { confirmation_code: '048213', expires_at: new Date(Date.now() + 600000).toISOString(), devices: [...fixture.devices] };
+    };
+    return refreshHosting({ force: true });
+  })()`);
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1120, height: 900, deviceScaleFactor: 1, mobile: false });
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('.device-backup')].map(button => [button.textContent, button.getAttribute('aria-label')])"),
+    [['Also back up this phone', 'Also back up this phone: Pixel']], 'only an active encrypted v4 phone can get a backup offer');
+  assert.equal(await evaluate("$('backup-accounts').hidden"), true);
+  await backupShot('backup-button');
+
+  // Network access needs an answer. Cancel changes nothing.
+  await click('.device-backup');
+  await waitFor(() => evaluate("$('confirm-dialog').open"), 'turning on network access was not asked');
+  assert.match(await evaluate("$('confirm-body').innerText"), /port 18083 on this computer’s private network/);
+  await backupShot('backup-question');
+  await click('#confirm-cancel');
+  await evaluate('new Promise(resolve => setTimeout(resolve, 50))');
+  assert.deepEqual(await evaluate('[window.backup.calls, $("backup-dialog").open, hosting.barkup.phone]'), [[], false, false], 'a refusal turned on access or sent a request');
+  await click('.device-backup');
+  await click('#confirm-ok');
+  await waitFor(() => evaluate("$('backup-code').textContent === '048213'"), 'the number did not appear');
+  const phoneRequest = ['barkup_offer_phone', { accountId, receiverId: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01' }];
+  assert.deepEqual(await evaluate('window.backup.calls'),
+    [['set_barkup', { enabled: true, phone: true, tunnel: false }], phoneRequest], 'access from away was not left off');
+  const shown = await backupText();
+  for (const text of ['Open the notification on your phone and enter this number.', 'Unlock Collie first', 'Pack can’t see whether the request arrived',
+    'Older versions of Collie do not support this']) assert.ok(shown.includes(text), `missing: ${text}`);
+  assert.match(await evaluate("$('backup-expiry').textContent"), /^(10:00|9:5\d)$/);
+  await backupShot('backup-number');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth && $('backup-dialog').scrollWidth <= $('backup-dialog').clientWidth
+    && $('backup-code').scrollWidth <= $('backup-code').clientWidth`), true, 'the number does not fit in a narrow window');
+  await backupShot('backup-number-360');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1120, height: 900, deviceScaleFactor: 1, mobile: false });
+
+  // Every way out clears the number.
+  const cleared = async why => assert.equal(await evaluate("$('backup-code').textContent === '' && !$('backup-code').hasAttribute('aria-label') && $('backup-number').hidden && !document.documentElement.innerHTML.includes('048213')"), true, `the number stayed after ${why}`);
+  const showNumber = async () => {
+    if (await evaluate("$('backup-dialog').open")) await click('#backup-retry'); else await click('.device-backup');
+    await waitFor(() => evaluate("$('backup-code').textContent === '048213'"), 'the number did not come back');
+  };
+  await click('#backup-close');
+  await cleared('cancel');
+  assert.match(await evaluate("$('devices-result').textContent"), /decline it/);
+  await evaluate('window.backup.calls = []; window.__proofStatus.barkup.tunnel = true; refreshHosting({ force: true })');
+  await showNumber();
+  assert.deepEqual(await evaluate('window.backup.calls'), [phoneRequest], 'existing network access was changed or asked again');
+  await evaluate("window.originalNow = Date.now; Date.now = () => window.originalNow() + 601000; tick(); Date.now = window.originalNow");
+  await cleared('expiry');
+  assert.match(await backupText(), /The number expired/);
+  await showNumber();
+  await evaluate("window.__proofStatus.barkup.service = { responding: true, pid: 501 }; refreshHosting({ force: true })");
+  await cleared('a restart');
+  assert.match(await backupText(), /restarted or stopped/);
+  await showNumber();
+  await evaluate("location.hash = 'remote'");
+  await waitFor(() => evaluate("view === 'remote' && !$('backup-dialog').open"), 'the dialog survived leaving the page');
+  await cleared('leaving the page');
+  await evaluate("location.hash = 'enroll'");
+  await waitFor(() => evaluate("view === 'enroll'"), 'devices did not come back');
+  await evaluate('window.backup.wait = true');
+  await click('.device-backup');
+  await waitFor(() => evaluate('!!window.backup.late'), 'no request was sent');
+  await click('#backup-close');
+  await evaluate('window.backup.wait = false; window.backup.late(); new Promise(resolve => setTimeout(resolve, 50))');
+  await cleared('a late answer');
+
+  // A new device is the only sign that Barkup gives.
+  await showNumber();
+  await evaluate('checkBackupDevices()');
+  assert.equal(await evaluate("$('backup-number').hidden"), false, 'a device from before the request counted as new');
+  await evaluate("window.backup.devices = [...window.backup.devices, { id: 'new', label: 'Pixel', active: true }]; checkBackupDevices()");
+  await waitFor(async () => /A new device, “Pixel”, connected/.test(await backupText()), 'the new device was not reported');
+  await cleared('a connection');
+  await click('#backup-close');
+
+  // Every error of the command has its own words, and none leaves a number.
+  const source = await readFile(path.join(root, 'desktop/core/src/backup_offer.rs'), 'utf8');
+  const codes = [...source.match(/const CODES[^;]*; \d+\] = \[([^\]]*)\]/)[1].matchAll(/"(\w+)"/g)].map(match => match[1]);
+  assert.equal(codes.length, 14);
+  for (const code of [...codes, 'no_answer', 'number_mismatch']) {
+    await evaluate(`window.backup.error = '${code}'`);
+    if (await evaluate("$('backup-dialog').open")) await click('#backup-retry'); else await click('.device-backup');
+    await waitFor(() => evaluate("$('backup-status').className.includes('bad')"), `no error for ${code}`);
+    const text = await evaluate("$('backup-status').textContent");
+    assert.ok(text.length > 30 && !text.includes('_'), `no words for ${code}: ${text}`);
+    assert.equal(await evaluate("$('backup-number').hidden && !$('backup-qr').hidden"), true);
+    if (code === 'provider_unreachable') await backupShot('backup-error');
+  }
+  await click('#backup-qr');
+  await waitFor(() => evaluate("view === 'hosting' && document.activeElement.id === 'barkup-phone' && !$('backup-dialog').open"), 'the way to the QR code is missing');
+
+  // One folder for all phones: with several accounts, say so before a request.
+  await evaluate("location.hash = 'enroll'; window.backup.error = null; window.__proofStatus.devices[1] = { ...window.__proofStatus.devices[0], account_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', receiver_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd09', label: 'Work phone' }; refreshHosting({ force: true })");
+  await waitFor(() => evaluate("view === 'enroll' && document.querySelectorAll('.device-backup').length === 2"), 'the second account is missing');
+  assert.match(await evaluate("$('backup-accounts').hidden ? '' : $('backup-accounts').innerText"), /one account per backup folder/);
+  await showNumber();
+  assert.match(await backupText(), /one account per backup folder/);
+  await click('#backup-close');
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   await Promise.race([cdp('Browser.close'), browserExited]);
-  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states.');
+  console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states, and backup offers to a connected phone.');
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

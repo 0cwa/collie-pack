@@ -342,6 +342,8 @@
           <button type="button" class="secondary mirror-open">Show linking QR on this computer</button>
         </aside>
       </template>
+      <p id="backup-accounts" class="note" hidden>Use one account per backup folder. Pack has one backup folder, so back up the phones of one account only.</p>
+      <p id="backup-paused" class="note" hidden>CollieSocket is paused. Resume it in Overview to back up a connected phone.</p>
       <div id="devices-list" hidden></div>
       <p id="devices-result" role="status" hidden></p>
     </div>
@@ -427,6 +429,28 @@
   <div class="row confirm-actions">
     <button id="mirror-close" type="button" class="secondary">Close</button>
     <button id="mirror-start" type="button" disabled>Start private connection</button>
+  </div>
+</dialog>
+<dialog id="backup-dialog" class="confirm-dialog" aria-labelledby="backup-title">
+  <h2 id="backup-title"></h2>
+  <p id="backup-status" role="status"></p>
+  <div id="backup-number" hidden>
+    <p>Open the notification on your phone and enter this number.</p>
+    <p id="backup-code" class="backup-code" role="img"></p>
+    <p class="note">Expires in <span id="backup-expiry" class="timer"></span></p>
+    <ul>
+      <li>Unlock Collie first. A locked phone ignores the request.</li>
+      <li>Pack can’t see whether the request arrived. If nothing appears, try again or scan the QR code instead.</li>
+      <li>Older versions of Collie do not support this.</li>
+      <li>When you are done, check that Collie on this phone says that it is connected.</li>
+      <li>If an earlier request is still open on your phone, close it before you try again.</li>
+    </ul>
+  </div>
+  <p id="backup-one-account" class="note">Use one account per backup folder. Continue only if this folder has no backups of another account.</p>
+  <div class="row confirm-actions">
+    <button id="backup-close" type="button" class="secondary">Close</button>
+    <button id="backup-qr" type="button" class="secondary">Scan the QR code instead</button>
+    <button id="backup-retry" type="button">Try again</button>
   </div>
 </dialog>
 <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-body">

@@ -187,6 +187,46 @@ several private addresses. In a narrower terminal the command says so; widen the
 window or zoom out and run it again, or paste the JSON into Collie IM. The offer
 works once and expires after 10 minutes.
 
+#### Send the offer to a connected phone
+
+If Collie on the phone is already connected to this CollieSocket, you can send
+it the offer instead of scanning. The phone needs an active encrypted v4
+connection, a version of Collie that supports this, and Collie must be unlocked.
+Find the account ID, then pipe one offer from the Barkup container into the
+CollieSocket container:
+
+```sh
+podman compose --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint enrollment status
+
+podman compose --env-file .env -f compose.yml -f compose.barkup-phone.yml \
+  --profile barkup exec -T barkup /collie-barkup pair create --phone |
+podman compose --env-file .env exec -T colliesocket \
+  /usr/local/bin/colliesocket-entrypoint backup offer --account-id ACCOUNT_ID --stdin
+```
+
+Use the pipe as shown: the offer contains a one-time token, so keep it out of
+files, arguments and logs. If the account has several encrypted phones, add
+`--receiver-id RECEIVER_ID`. The command prints a six-digit `confirmation_code`.
+Open the notification on the phone and type that number. `provider_accepted`
+means that the push server took the request, not that the phone received it. If
+nothing arrives, run the command again or scan the QR code above.
+
+If CollieSocket runs on a computer that you trust less than the backup server,
+scan the QR code instead.
+
+Use one account per backup folder: every paired device uses the same folder.
+
+With Quadlet, the same pipe is:
+
+```sh
+podman exec collie-pack-barkup /collie-barkup pair create --phone |
+podman exec -i collie-pack /usr/local/bin/colliesocket-entrypoint \
+  backup offer --account-id ACCOUNT_ID --stdin
+```
+
+#### Quadlet
+
 With Quadlet (Podman 5 or newer), add the drop-in and restart Barkup:
 
 ```sh
@@ -235,7 +275,7 @@ podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/9e9f48ce07da3cb05b1ebe398174b3244f2517a8/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. This Compose flow uses its CollieSocket container directly.
 

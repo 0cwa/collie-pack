@@ -90,9 +90,18 @@ pub enum Request {
         phone: bool,
         #[serde(default)]
         tunnel: bool,
+        /// Ignore `tunnel` and leave access from away as it is now, which the caller may not know.
+        #[serde(default)]
+        keep_tunnel: bool,
     },
     BarkupPairCreate,
     BarkupPhonePair,
+    /// Send a new phone offer to a phone that is already connected. `detail` holds the number to type there and when it
+    /// expires, never the offer. It does not turn on phone access.
+    BarkupOfferPhone {
+        account_id: String,
+        receiver_id: String,
+    },
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
     /// Return the Pack host's fixed log locations only when explicitly requested.

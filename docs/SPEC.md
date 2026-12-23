@@ -208,6 +208,13 @@ HTTP stays on `127.0.0.1:18082` in both modes. Pack shows the path to its privat
 archive data and pairing state under separate directories in its own data
 area. Disabling the sidecar stops the listener and retains those files. The
 local code and phone QR are separate, single-use offers valid for ten minutes.
+**Also back up this phone** in Accounts & devices sends a phone offer to one
+active encrypted v4 phone through CollieSocket's `backup offer` command
+(`backup-offer/v1`). The supervisor passes Barkup's exact line through a pipe and
+compares CollieSocket's number with its own. The window gets the number and its
+expiry time, never the offer. Turning on phone access always needs the owner's
+answer, and access from away never changes. Pack reports neither delivery nor
+success, because no service can tell it: the owner checks the phone.
 Native package builds target Linux x86-64 AppImage, macOS Apple silicon and Intel DMGs and Windows x86-64 NSIS. Releases carry them beside the Flatpak with shared checksums. The Mac and Windows packages have no developer signature. KDE push integration is Linux-specific.
 
 Approved signed desktop releases update the [Flatpak repository on GitHub Pages](../desktop/publish/README.md).

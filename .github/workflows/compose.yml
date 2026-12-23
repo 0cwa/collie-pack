@@ -43,7 +43,7 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: 9e9f48ce07da
+            tag: dc29be4ee6e8
           - name: whistle
             file: Containerfile.whistle
             tag: aa672a84b0d1
@@ -188,7 +188,7 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: 9e9f48ce07da
+            tag: dc29be4ee6e8
           - name: whistle
             file: Containerfile.whistle
             tag: aa672a84b0d1

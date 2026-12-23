@@ -1348,7 +1348,12 @@ function showDevices(st) {
     : (legacy ? 'badge warn' : incomplete ? 'badge neutral' : 'badge');
   feedback('relay-mode', relayModeLabel, relayBadgeClass);
   $('legacy-push-note').hidden = !legacy || (desktopTransport && devices.some(d => d.mode === 'molly_primary'));
-  const key = JSON.stringify([devices, st?.molly_origin, st?.devices_verified, st?.pairing_host_label]);
+  // Barkup exists only on the desktop. CollieSocket can hand its offer to active encrypted v4 phones.
+  const backupAvailable = desktopTransport && st?.barkup?.available === true;
+  const takesBackup = (d) => backupAvailable && d.mode === 'encrypted_v4' && d.active === true && d.account_id && d.receiver_id;
+  $('backup-accounts').hidden = new Set(devices.filter(takesBackup).map(d => d.account_id)).size < 2;
+  $('backup-paused').hidden = st?.relay_enabled !== false || !devices.some(takesBackup);
+  const key = JSON.stringify([devices, st?.molly_origin, st?.devices_verified, st?.pairing_host_label, backupAvailable]);
   if (key === lastDevices) return;
   lastDevices = key;
   const endpoints = $('relay-endpoints');
@@ -1459,6 +1464,15 @@ function showDevices(st) {
       const accessibleName = titleCounts.get(baseTitle) > 1
         ? t('{name} (ID ending in {id})', { name: baseTitle, id: device.receiver_id.slice(-8) })
         : baseTitle;
+      if (takesBackup(device)) {
+        const backup = document.createElement('button');
+        backup.className = 'secondary device-backup';
+        backup.type = 'button';
+        backup.textContent = t('Also back up this phone');
+        backup.setAttribute('aria-label', t('Also back up this phone: {name}', { name: accessibleName }));
+        backup.addEventListener('click', () => backUpPhone(device, accessibleName, backup));
+        item.append(backup);
+      }
       const revoke = document.createElement('button');
       revoke.className = 'secondary device-revoke';
       revoke.type = 'button';
@@ -1507,12 +1521,21 @@ function syncHostControls() {
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
   for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
+  for (const button of document.querySelectorAll('.device-backup')) {
+    const paused = hosting?.relay_enabled === false;
+    button.disabled = any || !!barkupPairing || paused;
+    if (paused) button.setAttribute('aria-describedby', 'backup-paused');
+    else button.removeAttribute('aria-describedby');
+  }
   for (const button of document.querySelectorAll('.device-recovery-lock, .device-recovery-erase, .device-recovery-check, .device-recovery-cancel')) {
     button.disabled = any || recoveryBusy || button.dataset.modeDisabled === '1';
   }
   if ($('recovery-keygen')) $('recovery-keygen').disabled = recoveryBusy;
   for (const id of ['remote-add', 'remote-paste']) if ($(id)) $(id).disabled = recoveryBusy;
-  if (desktopTransport) showBarkup(hosting);
+  if (desktopTransport) {
+    showBarkup(hosting);
+    checkBackupServices();
+  }
   updatePairingControls();
 }
 
@@ -1789,6 +1812,152 @@ $('barkup-copy').addEventListener('click', async () => {
   }
 });
 
+// "Also back up this phone": Pack gives Barkup's one-time offer to CollieSocket, which sends it to the phone.
+// This page gets only the number that the owner types there, and keeps it only while the dialog shows it.
+const backupErrors = {
+  no_answer: t('CollieSocket did not confirm that it sent the request. If one still arrives on your phone, decline it.'),
+  number_mismatch: t('CollieSocket reported a different number than Pack, so do not trust the request on your phone. Decline it and scan the QR code instead.'),
+  pipe_required: t('CollieSocket could not read the backup offer from Pack. Try again.'),
+  offer_too_large: t('The backup offer is too large to send to a phone. Scan the QR code instead.'),
+  invalid_offer: t('CollieSocket did not accept the backup offer. If backups away from home are on, your public address must be a domain name. Check it, or scan the QR code instead.'),
+  offer_expired: t('The backup offer expired before it was sent. Check this computer’s clock and try again.'),
+  account_not_allowed: t('CollieSocket’s settings do not allow this account.'),
+  no_such_receiver: t('CollieSocket no longer knows this phone. Connect it again in Accounts & devices.'),
+  receiver_id_required: t('CollieSocket could not tell which phone you mean. Refresh Accounts & devices and try again.'),
+  receiver_inactive: t('This phone’s connection is no longer active. Open Collie on the phone. If that does not help, connect the phone again.'),
+  receiver_not_encrypted_v4: t('This phone uses an older kind of notifications that cannot carry a backup offer. Connect it again, or scan the QR code instead.'),
+  receiver_changed: t('This phone’s connection just changed, so nothing was sent. Try again.'),
+  destination_not_allowed: t('CollieSocket may not send to this phone’s push server, or could not find its address. Check your internet connection and push server settings.'),
+  provider_refused: t('The push server refused the request. Check your push server and try again.'),
+  provider_unreachable: t('The push server did not answer. If a request still arrives on your phone, decline it. Check your internet connection and try again.'),
+  state_unavailable: t('CollieSocket could not read its saved data. Restart background services and try again.')
+};
+const backupDialog = $('backup-dialog');
+let backupTarget = null; // The phone the dialog is about. A new object for each attempt, so late answers are ignored.
+let backupShown = null; // What belongs to the number on screen.
+
+function forgetBackupNumber() {
+  backupShown = null;
+  $('backup-code').textContent = '';
+  $('backup-code').removeAttribute('aria-label');
+  $('backup-expiry').textContent = '';
+  $('backup-number').hidden = true;
+}
+/** Show one state of the dialog. Without `retry` there is nothing to try again. */
+function showBackup(text, cls = '', retry = false) {
+  forgetBackupNumber();
+  feedback('backup-status', text, cls);
+  $('backup-retry').hidden = $('backup-qr').hidden = !retry;
+  $('backup-retry').classList.remove('secondary');
+}
+function closeBackup() {
+  if (!backupTarget) return;
+  const sent = backupTarget.sent;
+  backupTarget = null;
+  showBackup('');
+  if (backupDialog.open) backupDialog.close();
+  if (sent) feedback('devices-result', t('If your phone still shows a backup request that you did not finish, decline it.'));
+}
+// This event comes late: the dialog may already show the next request.
+backupDialog.addEventListener('close', () => { if (!backupDialog.open) closeBackup(); });
+$('backup-close').addEventListener('click', closeBackup);
+$('backup-retry').addEventListener('click', () => offerBackup());
+$('backup-qr').addEventListener('click', () => {
+  closeBackup();
+  location.hash = 'hosting';
+  window.addEventListener('hashchange', () => {
+    $('barkup-title').scrollIntoView();
+    $('barkup-phone').focus();
+  }, { once: true });
+});
+window.addEventListener('hashchange', closeBackup);
+window.addEventListener('pagehide', closeBackup);
+
+async function backUpPhone(device, name, trigger) {
+  if (backupTarget || pendingActions.size > 0 || kupBusy || pairingRetirementBusy || barkupPairing) return;
+  feedback('devices-result', '');
+  const needsAccess = () => hosting?.barkup?.available === true && !(hosting.barkup.enabled && hosting.barkup.phone);
+  if (needsAccess()) {
+    const confirmed = await confirmAction({
+      title: t('Turn on phone backups?'), confirmLabel: t('Turn on phone backups'), trigger,
+      guard: () => view === 'enroll' && needsAccess(),
+      paragraphs: [
+        t('This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.'),
+        t('Your phone encrypts its backups before sending them. This does not turn on backups away from home.'),
+        ...(hosting.barkup.enabled ? [t('The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.')] : [])
+      ]
+    });
+    if (!confirmed) return;
+  }
+  $('backup-title').textContent = t('Back up “{name}”', { name });
+  backupTarget = { device };
+  showBackup('');
+  backupDialog.showModal();
+  if (needsAccess()) {
+    const target = backupTarget;
+    const enabled = await hostAction('barkup', trigger, 'backup-status', 'set_barkup', { enabled: true, phone: true, keepTunnel: true }, {
+      pending: t('Turning on phone backups…'), success: t('Waiting for the backup server…'), successClass: '',
+      failurePrefix: t('Could not turn on phone backups')
+    });
+    if (target !== backupTarget) return;
+    if (!enabled) return showBackup($('backup-status').textContent, 'bad');
+    for (let tries = 0; !hosting?.barkup?.service?.responding && tries < 30; tries++) {
+      await new Promise(resolve => setTimeout(resolve, 500));
+      await refreshHosting({ force: true });
+      if (target !== backupTarget) return;
+    }
+  }
+  await offerBackup();
+}
+
+async function offerBackup() {
+  if (!backupTarget) return;
+  const { device } = backupTarget;
+  const target = backupTarget = { device, sent: true };
+  showBackup(t('Sending a backup request to your phone…'));
+  const services = backupServices();
+  try {
+    const offer = await invoke('barkup_offer_phone', { accountId: device.account_id, receiverId: device.receiver_id });
+    if (target !== backupTarget) return;
+    const expiry = Date.parse(offer.expires_at);
+    if (!/^\d{6}$/.test(offer.confirmation_code) || !(expiry > Date.now())) throw new Error('no_answer');
+    showBackup('', '', true);
+    $('backup-retry').classList.add('secondary'); // Typing the number comes first.
+    backupShown = { expiry, services };
+    $('backup-code').textContent = offer.confirmation_code;
+    $('backup-code').setAttribute('aria-label', [...offer.confirmation_code].join(' '));
+    $('backup-number').hidden = false;
+    checkBackupServices();
+    updateBackupClock();
+  } catch (error) {
+    if (target !== backupTarget) return;
+    const detail = errorDetail(error);
+    // After any other error, the phone cannot have the request.
+    target.sent = ['no_answer', 'number_mismatch', 'provider_unreachable'].includes(detail);
+    showBackup(backupErrors[detail] || detail || backupErrors.no_answer, 'bad', true);
+  }
+}
+
+/** Changes when Pack's supervisor or Barkup restarts or stops. */
+function backupServices() {
+  const service = hosting?.barkup?.service;
+  return hostingState === 'running' && service?.pid ? `${hosting.supervisor_pid} ${service.pid}` : '';
+}
+function checkBackupServices() {
+  if (backupShown && backupShown.services !== backupServices()) {
+    showBackup(t('Background services restarted or stopped, so Pack cleared the number. Decline the request on your phone and try again.'), 'bad', true);
+  }
+}
+function updateBackupClock() {
+  if (!backupShown) return;
+  const remaining = Math.ceil((backupShown.expiry - Date.now()) / 1000);
+  if (remaining <= 0) {
+    backupTarget.sent = false;
+    showBackup(t('The number expired. If Collie on your phone already says that it is connected, you are done. Otherwise try again.'), '', true);
+    return;
+  }
+  $('backup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+}
 async function refreshHosting({ force = false, expectedEpoch } = {}) {
   if (!force && (pendingActions.size > 0 || hostingPollActive)) return 'skipped';
   if (!desktopTransport && !webToken) {
@@ -3105,6 +3274,7 @@ function tick() {
   refreshPairing();
   if (desktopTransport) {
     updateBarkupClock();
+    updateBackupClock();
   }
   if (kdeDesktop) {
     refreshKup();

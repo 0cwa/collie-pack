@@ -3,6 +3,7 @@
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 use crate::kup::{Current, Kup};
 use crate::{
+    backup_offer,
     barkup::Barkup,
     enrollment, molly, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
@@ -521,6 +522,8 @@ struct RemoteRun {
     tunnel: Option<Sidecar>,
 }
 
+const STOPPING: &str = "Background services are stopping. Wait a moment and try again.";
+const NO_BARKUP: &str = "Collie Barkup is available only in the Pack desktop app.";
 pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -1642,6 +1645,42 @@ impl Supervisor {
         Ok(reply)
     }
 
+    /// Give one connected phone a new backup offer. The offer itself stays in this function.
+    fn offer_backup(&self, account: &str, receiver: &str) -> Result<serde_json::Value, String> {
+        let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
+        // The send is a CollieSocket process of its own, so it must respect the pause itself.
+        let check_paused = || {
+            if self.dirs.relay_paused().exists() {
+                return Err(
+                    "CollieSocket is paused, so nothing was sent. Resume it and try again.",
+                );
+            }
+            Ok(())
+        };
+        check_paused()?;
+        let (offer, line) = barkup.pair(true)?;
+        // Settings may have changed while Barkup made the offer. SetRelay and SetBarkup need this lock before they
+        // answer, so a pause or stop of Barkup that was already reported is seen here.
+        let env = {
+            let services = self.services.lock().unwrap();
+            check_paused()?;
+            if !barkup.phone_ready() {
+                return Err("Phone backups were turned off or are restarting, so nothing was sent. Try again.".into());
+            }
+            let env = services.relay_env.clone();
+            // Stop does not wait for this lock, and the check above can take a moment. So this comes last.
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(STOPPING.into());
+            }
+            env
+        };
+        let code = backup_offer::send(&self.dirs, &self.bins, &env, &line, account, receiver)?;
+        Ok(serde_json::json!({
+            "confirmation_code": code,
+            "expires_at": offer.expires_at,
+        }))
+    }
+
     fn handle(&self, req: Request) -> Reply {
         match req {
             Request::SetMolly {
@@ -2050,18 +2089,19 @@ impl Supervisor {
                 enabled,
                 phone,
                 tunnel,
+                keep_tunnel,
             } => {
                 let Some(barkup) = &self.barkup else {
-                    return Reply::err("Collie Barkup is available only in the Pack desktop app.");
+                    return Reply::err(NO_BARKUP);
                 };
                 let _change = self.changes.lock().unwrap();
                 if self.stop.load(Ordering::SeqCst) {
-                    return Reply::err(
-                        "Background services are stopping. Wait a moment and try again.",
-                    );
+                    return Reply::err(STOPPING);
                 }
                 let services = self.services.lock().unwrap();
-                let origin = if tunnel {
+                let origin = if keep_tunnel {
+                    barkup.tunnel_origin()
+                } else if tunnel {
                     let Some(remote) = services.remote.as_ref().filter(|_| enabled && phone) else {
                         return Reply::err(
                             "Enable phone access and configure public push access first.",
@@ -2082,14 +2122,24 @@ impl Supervisor {
                 .as_ref()
                 .map(|b| b.pair(matches!(kind, Request::BarkupPhonePair)))
             {
-                Some(Ok(offer)) => Reply {
+                Some(Ok((offer, _))) => Reply {
                     ok: true,
                     detail: serde_json::to_value(offer).ok(),
                     ..Default::default()
                 },
                 Some(Err(error)) => Reply::err(error),
-                None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
+                None => Reply::err(NO_BARKUP),
             },
+            Request::BarkupOfferPhone {
+                account_id,
+                receiver_id,
+            } => self
+                .offer_backup(&account_id, &receiver_id)
+                .map_or_else(Reply::err, |detail| Reply {
+                    ok: true,
+                    detail: Some(detail),
+                    ..Default::default()
+                }),
             Request::CheckRoute => {
                 let saved = {
                     let s = self.services.lock().unwrap();

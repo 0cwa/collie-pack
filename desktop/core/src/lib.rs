@@ -13,6 +13,7 @@
 //! * [`remote_erase`] pairs phones for remote lock and erase and sends the signed commands.
 //! * [`recovery`] manages the local owner Ed25519 key and signs `remote-control/v1` commands locally.
 
+mod backup_offer;
 mod barkup;
 pub mod client;
 #[cfg(all(unix, feature = "headless"))]

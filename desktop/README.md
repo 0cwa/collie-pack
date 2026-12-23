@@ -32,6 +32,14 @@ phone, create a fresh code on the same computer, choose **Restore from
 computer** during setup and use your saved key. A code is usable once for
 ten minutes. Hiding the QR clears the display without invalidating the code.
 
+If the phone is already connected for notifications, you can skip the QR code.
+In **Accounts & devices**, choose **Also back up this phone**. Pack asks before it
+turns on phone backups, and leaves access from away as it is. Unlock Collie, open the
+notification on the phone and enter the six-digit number that Pack shows. Pack
+cannot see whether the request arrived or worked, so check that Collie on the phone
+says that it is connected. If nothing appears, try again or scan the QR code. The button appears only for phones with an active encrypted v4
+connection, and older versions of Collie do not support it.
+
 Phone mode adds HTTPS on TCP 18083 on private IPv4 interfaces, including
 virtual adapters and Tailscale. Only allow the port on trusted networks.
 The QR identifies the specific computer and lists up to eight reachable
@@ -248,6 +256,13 @@ synthetic v3 and v4 enrollments. Point it at a local repository containing the p
 install the contract's Python requirements. The proof checks receipt
 authentication, replay rejection, provider-origin binding, cancellation and
 input bounds without using a Signal account.
+
+`test/backup-offer-proof.py PACK_APP SIDECAR_BIN_DIR COLLIESOCKET_SOURCE SCRATCH_DIR`
+sends real Barkup offers through the real CollieSocket to a local fake push server
+and the contract's Python phone. It checks the exact line, the number, one-time
+use, access settings and that no reply, log or file contains the token. Run it in
+an isolated network namespace with one private IPv4 address, and keep
+`SCRATCH_DIR` short because of the socket path limit.
 
 The Rust HTTP integration test uses the same pinned conformance tooling to
 seal a request and verify the receipt. Set `COLLIESOCKET_BIN`,

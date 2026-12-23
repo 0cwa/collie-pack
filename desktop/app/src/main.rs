@@ -743,6 +743,7 @@ async fn set_barkup(
     enabled: bool,
     phone: Option<bool>,
     tunnel: Option<bool>,
+    keep_tunnel: Option<bool>,
 ) -> Result<Status, String> {
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -752,6 +753,7 @@ async fn set_barkup(
                 enabled,
                 phone: phone.unwrap_or(false),
                 tunnel: tunnel.unwrap_or(false),
+                keep_tunnel: keep_tunnel.unwrap_or(false),
             },
             Duration::from_secs(20),
         )?;
@@ -780,6 +782,52 @@ async fn barkup_phone_pair(app: tauri::State<'_, App>) -> Result<serde_json::Val
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+/// Send a backup offer to a connected phone. Returns the number to type there, not the offer.
+#[tauri::command]
+async fn barkup_offer_phone(
+    app: tauri::State<'_, App>,
+    account_id: String,
+    receiver_id: String,
+) -> Result<Value, String> {
+    let dirs = app.dirs.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let request = Request::BarkupOfferPhone {
+            account_id,
+            receiver_id,
+        };
+        // Barkup gets 3 seconds and CollieSocket 20.
+        offer_answer(client::request(&dirs, &request, Duration::from_secs(30)))
+    })
+    .await
+    .unwrap_or_else(|_| Err("no_answer".into()))
+}
+
+/// Without an answer the push may already have been sent. Only the supervisor can say that it was not.
+fn offer_answer(reply: Result<pack_core::proto::Reply, String>) -> Result<Value, String> {
+    let reply = reply.map_err(|_| "no_answer")?;
+    reply
+        .detail
+        .filter(|_| reply.ok)
+        .ok_or_else(|| reply.error.unwrap_or_else(|| "no_answer".into()))
+}
+
+#[cfg(test)]
+#[test]
+fn a_lost_answer_never_claims_that_nothing_was_sent() {
+    use pack_core::proto::Reply;
+    let lost = offer_answer(Err("Resource temporarily unavailable (os error 11)".into()));
+    assert_eq!(lost.unwrap_err(), "no_answer");
+    assert_eq!(offer_answer(Ok(Reply::default())).unwrap_err(), "no_answer");
+    let refused = offer_answer(Ok(Reply::err("receiver_inactive")));
+    assert_eq!(refused.unwrap_err(), "receiver_inactive");
+    let sent = Reply {
+        ok: true,
+        detail: Some(Value::Null),
+        ..Default::default()
+    };
+    assert_eq!(offer_answer(Ok(sent)), Ok(Value::Null));
 }
 
 #[tauri::command]
@@ -1089,6 +1137,7 @@ fn window() {
             set_barkup,
             barkup_pair_create,
             barkup_phone_pair,
+            barkup_offer_phone,
             check_route,
             logs_info,
             tuns_ssh_key,

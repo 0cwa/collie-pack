@@ -263,9 +263,9 @@ const server = http.createServer(async (req, res) => {
   }
   const requestUrl = new URL(req.url, 'http://127.0.0.1');
   const file = requestUrl.pathname === '/' ? 'index.html' : requestUrl.pathname.slice(1);
-  const allowed = new Set(['index.html', 'shared.js', 'app.js', 'style.css', 'assets/collie-icon.png',
+  const allowed = new Set(['index.html', 'shared.js', 'i18n.js', 'app.js', 'style.css', 'assets/collie-icon.png',
     'assets/manrope.ttf', 'assets/sora.ttf']);
-  if (!allowed.has(file)) { res.writeHead(404); return res.end(); }
+  if (!allowed.has(file) && !/^i18n\/[\w-]+\.json$/.test(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));
   if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
     const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true,
@@ -292,10 +292,10 @@ const server = http.createServer(async (req, res) => {
       remotePhone(2, { lock_allowed: false })
     ];
     const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command.startsWith('remote_')){(window.remoteCalls??=[]).push([command,args]);if(command==='remote_phones')return window.remotePhonesFixture??${JSON.stringify(remotePhones)};if(command==='remote_add_phone')return {code:'c3ludGhldGljLXB1YmxpYy1rZXktZm9yLXRoZS10ZXN0',fingerprint:'0123-4567-89AB-CDEF-0123-4567',size:32,path:'M1 1h30v30h-30z'};return {}}if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
-    contents = contents.toString('utf8').replace('<script src="app.js"></script>', `${prelude}<script src="app.js"></script>`);
+    contents = contents.toString('utf8').replace('<script src="i18n.js"></script>', `${prelude}<script src="i18n.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
-    : file.endsWith('.css') ? 'text/css'
+    : file.endsWith('.json') ? 'application/json' : file.endsWith('.css') ? 'text/css'
       : file.endsWith('.png') ? 'image/png' : file.endsWith('.ttf') ? 'font/ttf' : 'text/html';
   res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` });
   res.end(contents);

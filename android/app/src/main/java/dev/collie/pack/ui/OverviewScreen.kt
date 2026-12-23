@@ -46,29 +46,29 @@ fun OverviewScreen(
             Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
                 Text(
                     text = when {
-                        state.daemonConnected -> "Pack is running"
-                        on -> "Starting…"
-                        else -> "Pack is off"
+                        state.daemonConnected -> tr("Pack is running")
+                        on -> tr("Starting…")
+                        else -> tr("Pack is off")
                     },
                     style = MaterialTheme.typography.headlineSmall,
                 )
                 Note(
                     when {
-                        state.daemonConnected -> "This phone asks the push server to notify your devices."
-                        on -> "This can take a few seconds."
+                        state.daemonConnected -> tr("This phone asks the push server to notify your devices.")
+                        on -> tr("This can take a few seconds.")
                         else -> PackText.Home.purpose
                     },
                 )
             }
         }
         if (on) {
-            SecondaryButton("Stop", onStopHosting, Modifier.fillMaxWidth())
+            SecondaryButton(tr("Stop"), onStopHosting, Modifier.fillMaxWidth())
         } else {
-            Button(onClick = onStartHosting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Start") }
+            Button(onClick = onStartHosting, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("Start")) }
         }
         if (status != null && status.devicesVerified && status.devices.none { it.active == true }) {
             RowDivider()
-            Text("Next, add your Signal account to get notifications.", style = MaterialTheme.typography.bodyLarge)
+            Text(tr("Next, add your Signal account to get notifications."), style = MaterialTheme.typography.bodyLarge)
             Button(onClick = onOpenDevices, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(PackText.Devices.addAccount)
             }
@@ -76,21 +76,21 @@ fun OverviewScreen(
     }
 
     if (!state.ignoringBatteryOptimizations || !state.notificationsGranted) {
-        SectionTitle("Keep Pack running")
+        SectionTitle(tr("Keep Pack running"))
         SectionCard {
             if (!state.ignoringBatteryOptimizations) {
-                Text("Android may pause Pack to save battery. Notifications then arrive late.", style = MaterialTheme.typography.bodyLarge)
-                SecondaryButton("Allow background use", onRequestBatteryExemption)
+                Text(tr("Android may pause Pack to save battery. Notifications then arrive late."), style = MaterialTheme.typography.bodyLarge)
+                SecondaryButton(tr("Allow background use"), onRequestBatteryExemption)
             }
             if (!state.ignoringBatteryOptimizations && !state.notificationsGranted) RowDivider()
             if (!state.notificationsGranted) {
-                Text("Let Pack show a notification while it runs, so you can see if it stops.", style = MaterialTheme.typography.bodyLarge)
-                SecondaryButton("Allow notifications", onRequestNotifications)
+                Text(tr("Let Pack show a notification while it runs, so you can see if it stops."), style = MaterialTheme.typography.bodyLarge)
+                SecondaryButton(tr("Allow notifications"), onRequestNotifications)
             }
         }
     }
 
-    SectionTitle("Services")
+    SectionTitle(tr("Services"))
     SectionCard(PaddingValues(0.dp)) {
         Column {
             val (socketText, socketHealth) = sidecarState(
@@ -103,7 +103,7 @@ fun OverviewScreen(
             StatusRow(
                 title = "Collie Whistle",
                 state = when {
-                    remote == null -> "Off. No public server on this phone."
+                    remote == null -> tr("Off. No public server on this phone.")
                     !remote.startError.isNullOrBlank() -> remote.startError
                     else -> "${sidecarText(remote.provider)} · ${remote.publicUrl}"
                 },
@@ -117,8 +117,8 @@ fun OverviewScreen(
             RowDivider()
             val provider = status?.phoneProvider
             StatusRow(
-                title = "Phone push server",
-                state = if (provider == null) "Pack is off" else PackText.Provider[provider.wire] ?: PackText.Provider.unverified,
+                title = tr("Phone push server"),
+                state = if (provider == null) tr("Pack is off") else PackText.Provider[provider.wire] ?: PackText.Provider.unverified,
                 health = when (provider) {
                     PhoneProvider.THIS_COMPUTER -> Health.GOOD
                     PhoneProvider.DIFFERENT_ORIGIN, PhoneProvider.PUBLIC_UNAVAILABLE -> Health.BAD
@@ -131,29 +131,29 @@ fun OverviewScreen(
         }
     }
 
-    SectionTitle("Settings")
+    SectionTitle(tr("Settings"))
     SectionCard(PaddingValues(0.dp)) {
         Column {
             if (status?.enrolled == true) {
                 SwitchRow(
-                    title = "Send notifications",
-                    note = "Turn off to pause notifications for every device.",
+                    title = tr("Send notifications"),
+                    note = tr("Turn off to pause notifications for every device."),
                     checked = status.relayEnabled,
                     onChange = onToggleNotifications,
                 )
                 RowDivider()
             }
             SwitchRow(
-                title = "Keep this phone awake",
-                note = "More reliable, but uses more battery. Keep the phone plugged in.",
+                title = tr("Keep this phone awake"),
+                note = tr("More reliable, but uses more battery. Keep the phone plugged in."),
                 checked = state.keepAwake,
                 onChange = onToggleKeepAwake,
             )
             if (BuildConfig.DEBUG) {
                 RowDivider()
                 SwitchRow(
-                    title = "Trust certificates added by the user",
-                    note = "Test builds only.",
+                    title = tr("Trust certificates added by the user"),
+                    note = tr("Test builds only."),
                     checked = state.trustUserCAs,
                     onChange = onToggleTrustUserCAs,
                 )
@@ -163,11 +163,11 @@ fun OverviewScreen(
 
     SectionCard(PaddingValues(horizontal = 16.dp, vertical = 4.dp)) {
         Column {
-            Disclosure("After a restart") {
-                Note("Unlock this phone once after it restarts. Pack then starts again by itself.")
+            Disclosure(tr("After a restart")) {
+                Note(tr("Unlock this phone once after it restarts. Pack then starts again by itself."))
             }
             RowDivider()
-            Disclosure("How push privacy works") { Note(PackText.Home.privacy) }
+            Disclosure(tr("How push privacy works")) { Note(PackText.Home.privacy) }
         }
     }
     Gap()

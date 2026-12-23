@@ -62,6 +62,7 @@ import dev.collie.pack.host.HostPrefs
 import dev.collie.pack.host.HostPrefsStore
 import dev.collie.pack.host.PackHostService
 import dev.collie.pack.proto.LocalSocketSupervisorClient
+import dev.collie.pack.ui.Translations
 import dev.collie.pack.ui.AccessActions
 import dev.collie.pack.ui.AccessScreen
 import dev.collie.pack.ui.ColliePackTheme
@@ -71,15 +72,23 @@ import dev.collie.pack.ui.LogsScreen
 import dev.collie.pack.ui.OverviewScreen
 import dev.collie.pack.ui.PackText
 import dev.collie.pack.ui.PackViewModel
+import dev.collie.pack.ui.tr
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** The same three views as the desktop page, in the same order. */
-private enum class PackTab(val label: String, val shortLabel: String, val icon: ImageVector) {
-    OVERVIEW(PackText.Nav.overview, PackText.Nav.overview, Icons.Filled.Home),
-    DEVICES(PackText.Nav.devices, "Devices", Icons.Filled.Devices),
-    ACCESS(PackText.Nav.access, PackText.Nav.access, Icons.Filled.Public),
+private enum class PackTab(val icon: ImageVector) {
+    OVERVIEW(Icons.Filled.Home),
+    DEVICES(Icons.Filled.Devices),
+    ACCESS(Icons.Filled.Public);
+
+    val label: String get() = when (this) {
+        OVERVIEW -> PackText.Nav.overview
+        DEVICES -> PackText.Nav.devices
+        ACCESS -> PackText.Nav.access
+    }
+    val shortLabel: String get() = if (this == DEVICES) tr("Devices") else label
 }
 
 class MainActivity : ComponentActivity() {
@@ -94,6 +103,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Translations.load(this)
         enableEdgeToEdge()
         setContent {
             ColliePackTheme {
@@ -135,10 +145,10 @@ class MainActivity : ComponentActivity() {
     private fun shareLogText(text: String) {
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_SUBJECT, "Collie Pack logs")
+            putExtra(Intent.EXTRA_SUBJECT, tr("Collie Pack logs"))
             putExtra(Intent.EXTRA_TEXT, text)
         }
-        startActivity(Intent.createChooser(sendIntent, "Share logs"))
+        startActivity(Intent.createChooser(sendIntent, tr("Share logs")))
     }
 }
 
@@ -251,22 +261,22 @@ private fun PackAppScaffold(
     val copy = { label: String, text: String, sensitive: Boolean ->
         onCopyText(label, text, sensitive)
         // Android 13 and later show their own confirmation.
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) scope.launch { snackbarHostState.showSnackbar("$label copied") }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) scope.launch { snackbarHostState.showSnackbar(tr("{label} copied", "label" to label)) }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (showLogs) "Logs" else selectedTab.label) },
+                title = { Text(if (showLogs) tr("Logs") else selectedTab.label) },
                 navigationIcon = {
                     if (showLogs) {
                         IconButton(onClick = { showLogs = false }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = tr("Back"))
                         }
                     }
                 },
                 actions = {
-                    if (!showLogs) TextButton(onClick = { showLogs = true }) { Text("Logs") }
+                    if (!showLogs) TextButton(onClick = { showLogs = true }) { Text(tr("Logs")) }
                 },
             )
         },

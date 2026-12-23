@@ -1,5 +1,6 @@
 package dev.collie.pack.proto
 
+import dev.collie.pack.ui.tr
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.charset.StandardCharsets
@@ -62,10 +63,10 @@ sealed class Route {
 
     fun tlsEnds(): String = when (this) {
         is Tuns -> "tuns.sh"
-        is Sish -> "Your SSH relay"
+        is Sish -> tr("Your SSH relay")
         is Cloudflare -> "Cloudflare"
-        is Funnel -> "This device"
-        is Url -> "Your proxy or relay"
+        is Funnel -> tr("This device")
+        is Url -> tr("Your proxy or relay")
     }
 
     fun usesSsh(): Boolean = this is Tuns || this is Sish
@@ -535,13 +536,13 @@ object RouteValidator {
         val trimmed = raw.trim()
         if (!trimmed.startsWith("https://")) {
             return Result.failure(
-                IllegalArgumentException("Enter a URL starting with https://, such as https://push.example.org."),
+                IllegalArgumentException(tr("Enter a URL starting with https://, such as https://push.example.org.")),
             )
         }
         val rest = trimmed.removePrefix("https://").removeSuffix("/")
         if (rest.contains('/') || rest.contains('?') || rest.contains('#') || rest.contains('@')) {
             return Result.failure(
-                IllegalArgumentException("Enter a lowercase HTTPS origin without credentials, path, or query."),
+                IllegalArgumentException(tr("Enter a lowercase HTTPS origin without credentials, path, or query.")),
             )
         }
         val colonIdx = rest.lastIndexOf(':')
@@ -552,7 +553,7 @@ object RouteValidator {
             val portStr = rest.substring(colonIdx + 1)
             val parsedPort = portStr.toIntOrNull()
             if (parsedPort == null || parsedPort !in 1..65535) {
-                return Result.failure(IllegalArgumentException("Enter a valid port number between 1 and 65535."))
+                return Result.failure(IllegalArgumentException(tr("Enter a valid port number between 1 and 65535.")))
             }
             port = parsedPort.takeIf { it != 443 }
         } else {
@@ -562,7 +563,7 @@ object RouteValidator {
         val lower = name.lowercase()
         if (!hostnameOk(lower) || name != lower) {
             return Result.failure(
-                IllegalArgumentException("Enter a lowercase HTTPS origin such as https://push.example.org."),
+                IllegalArgumentException(tr("Enter a lowercase HTTPS origin such as https://push.example.org.")),
             )
         }
         return Result.success(if (port != null) "https://$name:$port" else "https://$name")
@@ -585,13 +586,13 @@ object RouteValidator {
                 val user = route.user.trim().lowercase()
                 val name = route.name.trim().lowercase()
                 if (!labelOk(user, 40)) {
-                    return Result.failure(IllegalArgumentException("Enter your pico.sh username using lowercase letters, numbers, and hyphens."))
+                    return Result.failure(IllegalArgumentException(tr("Enter your pico.sh username using lowercase letters, numbers, and hyphens.")))
                 }
                 if (!labelOk(name, 40)) {
-                    return Result.failure(IllegalArgumentException("Tunnel names can use only lowercase letters, numbers, and hyphens."))
+                    return Result.failure(IllegalArgumentException(tr("Tunnel names can use only lowercase letters, numbers, and hyphens.")))
                 }
                 if (user.length + 1 + name.length > 63) {
-                    return Result.failure(IllegalArgumentException("Username and tunnel name together exceed 63 characters."))
+                    return Result.failure(IllegalArgumentException(tr("Username and tunnel name together exceed 63 characters.")))
                 }
                 Result.success(Route.Tuns(user = user, name = name))
             }
@@ -601,20 +602,20 @@ object RouteValidator {
                 val hostname = route.hostname.trim().lowercase()
                 val hostKey = route.hostKey.trim()
                 if (!hostnameOk(relayHost)) {
-                    return Result.failure(IllegalArgumentException("Enter the SSH relay hostname, such as relay.example.org."))
+                    return Result.failure(IllegalArgumentException(tr("Enter the SSH relay hostname, such as relay.example.org.")))
                 }
                 if (route.relayPort !in 1..65535) {
-                    return Result.failure(IllegalArgumentException("Enter a valid SSH port between 1 and 65535."))
+                    return Result.failure(IllegalArgumentException(tr("Enter a valid SSH port between 1 and 65535.")))
                 }
                 if (!sshUserOk(user)) {
-                    return Result.failure(IllegalArgumentException("Enter a valid SSH username."))
+                    return Result.failure(IllegalArgumentException(tr("Enter a valid SSH username.")))
                 }
                 if (!hostnameOk(hostname)) {
-                    return Result.failure(IllegalArgumentException("Enter a valid public HTTPS domain/subdomain, such as push.example.org."))
+                    return Result.failure(IllegalArgumentException(tr("Enter a valid public HTTPS domain/subdomain, such as push.example.org.")))
                 }
                 val keyParts = hostKey.split(Regex("\\s+"))
                 if (hostKey.contains('\n') || hostKey.contains('\r') || keyParts.size < 2 || !keyParts[0].startsWith("ssh-")) {
-                    return Result.failure(IllegalArgumentException("Enter the relay's pinned OpenSSH host public key (e.g., ssh-ed25519 AAAA...)."))
+                    return Result.failure(IllegalArgumentException(tr("Enter the relay's pinned OpenSSH host public key (e.g., ssh-ed25519 AAAA...).")))
                 }
                 Result.success(
                     Route.Sish(
@@ -629,14 +630,14 @@ object RouteValidator {
             is Route.Cloudflare -> {
                 val hostname = route.hostname.trim().lowercase()
                 if (!hostnameOk(hostname) || hostname == "trycloudflare.com" || hostname.endsWith(".trycloudflare.com")) {
-                    return Result.failure(IllegalArgumentException("Enter the stable public hostname for your Cloudflare tunnel (quick trycloudflare.com URLs are not supported)."))
+                    return Result.failure(IllegalArgumentException(tr("Enter the stable public hostname for your Cloudflare tunnel (quick trycloudflare.com URLs are not supported).")))
                 }
                 Result.success(Route.Cloudflare(hostname = hostname))
             }
             is Route.Funnel -> {
                 val hostname = route.hostname.trim().lowercase()
                 if (!hostnameOk(hostname) || !hostname.endsWith(".ts.net")) {
-                    return Result.failure(IllegalArgumentException("Enter a Tailscale hostname ending in .ts.net."))
+                    return Result.failure(IllegalArgumentException(tr("Enter a Tailscale hostname ending in .ts.net.")))
                 }
                 Result.success(Route.Funnel(hostname = hostname))
             }
@@ -657,7 +658,7 @@ object PairingPayloadHelper {
     fun normalizeSealedRequestToBase64(input: String): Result<String> {
         val trimmed = input.trim()
         if (trimmed.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Paste the sealed pairing request first."))
+            return Result.failure(IllegalArgumentException(tr("Paste the sealed pairing request first.")))
         }
         val bytes = if (trimmed.startsWith("{")) {
             trimmed.toByteArray(StandardCharsets.UTF_8)
@@ -666,11 +667,11 @@ object PairingPayloadHelper {
             try {
                 Base64.getDecoder().decode(compact)
             } catch (_: IllegalArgumentException) {
-                return Result.failure(IllegalArgumentException("Input is neither valid JSON nor valid Base64."))
+                return Result.failure(IllegalArgumentException(tr("Input is neither valid JSON nor valid Base64.")))
             }
         }
         if (bytes.size > MAX_REQUEST_BYTES) {
-            return Result.failure(IllegalArgumentException("Sealed pairing request exceeds $MAX_REQUEST_BYTES bytes."))
+            return Result.failure(IllegalArgumentException(tr("Sealed pairing request exceeds {limit} bytes.", "limit" to MAX_REQUEST_BYTES)))
         }
         return Result.success(Base64.getEncoder().encodeToString(bytes))
     }

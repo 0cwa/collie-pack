@@ -6,7 +6,7 @@ import dev.collie.pack.proto.PairingOfferSession
 
 /** Chooses pairing messages the way the desktop page does. The words come from `desktop/ui/shared.js`. */
 object PairingMessages {
-    const val SIGNAL_STOPPED = PackText.Pairing.signalStopped
+    val SIGNAL_STOPPED get() = PackText.Pairing.signalStopped
 
     private val sameAs = mapOf(
         "queue_full" to "capacity_exceeded",
@@ -29,9 +29,9 @@ object PairingMessages {
         session.signalError == "bridge_unavailable" -> PackText.Pairing.bridgeUnavailable
         session.signalError != null -> PackText.Pairing.signalUnavailable
         session.transport == "signal" ->
-            "Collie IM sends the pairing request through Signal, so the two phones don’t need to share a network."
+            tr("Collie IM sends the pairing request through Signal, so the two phones don’t need to share a network.")
         else ->
-            "Automatic delivery is unavailable. Use Share pairing request in Collie IM and paste the request below."
+            tr("Automatic delivery is unavailable. Use Share pairing request in Collie IM and paste the request below.")
     }
 
     /** True when the request has to be pasted by hand. */
@@ -43,18 +43,18 @@ object PairingMessages {
         val code = failed ?: when (state) {
             "expired" -> "session_expired"
             "cancelled", "canceled" -> "cancelled"
-            "superseded" -> return "This QR was replaced by a newer one. Scan the current QR or create a new one."
+            "superseded" -> return tr("This QR was replaced by a newer one. Scan the current QR or create a new one.")
             else -> "invalid_session"
         }
         return errorText(code) ?: PackText.PairingError.invalidSession
     }
 
     fun paired(intent: PairingIntent, device: EnrolledDevice?): String {
-        val result = if (intent == PairingIntent.ADD_RECEIVER) "Linked device paired." else "Phone paired."
+        val result = if (intent == PairingIntent.ADD_RECEIVER) tr("Linked device paired.") else tr("Phone paired.")
         val detail = if (device?.mode in setOf("encrypted_v3", "encrypted_v4")) {
             "${PackText.Devices.encrypted} · ${device?.endpointOrigin ?: PackText.Devices.unknownServer}."
         } else {
-            "Device details could not be verified yet. Check ${PackText.Devices.authorized}."
+            tr("Device details could not be verified yet. Check {authorized}.", "authorized" to PackText.Devices.authorized)
         }
         return "$result $detail"
     }

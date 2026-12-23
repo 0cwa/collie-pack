@@ -85,8 +85,10 @@ abstract class SharedUiTask : DefaultTask() {
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val stylesheet: RegularFileProperty
     @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val fonts: ConfigurableFileCollection
     @get:InputFile @get:PathSensitive(PathSensitivity.NONE) abstract val icon: RegularFileProperty
+    @get:InputFiles @get:PathSensitive(PathSensitivity.NAME_ONLY) abstract val translations: ConfigurableFileCollection
     @get:OutputDirectory abstract val kotlinDir: DirectoryProperty
     @get:OutputDirectory abstract val resDir: DirectoryProperty
+    @get:OutputDirectory abstract val assetsDir: DirectoryProperty
 
     @TaskAction
     fun generate() {
@@ -96,6 +98,8 @@ abstract class SharedUiTask : DefaultTask() {
         val res = resDir.get().asFile.apply { deleteRecursively() }
         fonts.forEach { it.copyTo(res.resolve("font/${it.name}")) }
         icon.get().asFile.copyTo(res.resolve("drawable-nodpi/collie_icon.png"))
+        val assets = assetsDir.get().asFile.apply { deleteRecursively() }
+        translations.forEach { it.copyTo(assets.resolve("i18n/${it.name}")) }
     }
 
     private fun words(key: String) = key.split('_').joinToString("") { it.replaceFirstChar(Char::uppercase) }
@@ -111,11 +115,11 @@ abstract class SharedUiTask : DefaultTask() {
                 append("    object ${words(group)} {\n")
                 for ((key, value) in entries) {
                     val text = value.replace("{host}", "phone").replace("\\", "\\\\").replace("\"", "\\\"").replace("$", "\\$")
-                    append("        const val ${words(key).replaceFirstChar(Char::lowercase)} = \"$text\"\n")
+                    append("        val ${words(key).replaceFirstChar(Char::lowercase)} get() = tr(\"$text\")\n")
                 }
-                append("        private val byCode = mapOf(\n")
-                for (key in entries.keys) append("            \"$key\" to ${words(key).replaceFirstChar(Char::lowercase)},\n")
-                append("        )\n        operator fun get(code: String?): String? = byCode[code]\n    }\n")
+                append("        operator fun get(code: String?): String? = when (code) {\n")
+                for (key in entries.keys) append("            \"$key\" -> ${words(key).replaceFirstChar(Char::lowercase)}\n")
+                append("            else -> null\n        }\n    }\n")
             }
             append("}\n")
         }
@@ -155,7 +159,9 @@ androidComponents.onVariants { variant ->
         stylesheet.set(ui.resolve("style.css"))
         fonts.from(ui.resolve("assets/manrope.ttf"), ui.resolve("assets/sora.ttf"))
         icon.set(ui.resolve("assets/collie-icon.png"))
+        translations.from(fileTree(ui.resolve("i18n")) { include("*.json") })
     }
     variant.sources.java!!.addGeneratedSourceDirectory(task, SharedUiTask::kotlinDir)
     variant.sources.res!!.addGeneratedSourceDirectory(task, SharedUiTask::resDir)
+    variant.sources.assets!!.addGeneratedSourceDirectory(task, SharedUiTask::assetsDir)
 }

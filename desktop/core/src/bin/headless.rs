@@ -2170,6 +2170,10 @@ fn static_file(path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/shared.js"),
         ),
+        "/i18n.js" => (
+            "text/javascript; charset=utf-8",
+            include_bytes!("../../../ui/i18n.js"),
+        ),
         "/app.js" => (
             "text/javascript; charset=utf-8",
             include_bytes!("../../../ui/app.js"),
@@ -2180,9 +2184,30 @@ fn static_file(path: &str) -> Option<(u16, &'static str, Vec<u8>)> {
         ),
         "/assets/manrope.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/manrope.ttf")),
         "/assets/sora.ttf" => ("font/ttf", include_bytes!("../../../ui/assets/sora.ttf")),
-        _ => return None,
+        path => (
+            "application/json; charset=utf-8",
+            translation(path.strip_prefix("/i18n/")?.strip_suffix(".json")?)?,
+        ),
     };
     Some((200, mime, body.to_vec()))
+}
+
+/// The page's text in one language. `desktop/test/translations.mjs` checks this list.
+fn translation(language: &str) -> Option<&'static [u8]> {
+    macro_rules! languages {
+        ($($name:literal)*) => {
+            match language {
+                $($name => Some(include_bytes!(concat!("../../../ui/i18n/", $name, ".json"))),)*
+                _ => None,
+            }
+        };
+    }
+    languages!(
+        "ar" "bs" "ca" "cs" "de" "el" "es" "et" "fi" "fr"
+        "ga" "gl" "he" "hr" "hu" "id" "it" "ja" "ko" "lt"
+        "lv" "nb" "nl" "pa" "pl" "pt" "pt-BR" "ro" "ru" "sr"
+        "sv" "ta" "tr" "ug" "uk" "vi" "zh-Hans"
+    )
 }
 
 fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> Result<(), String> {
@@ -2912,6 +2937,12 @@ mod tests {
             include_bytes!("../../../ui/index.html")
         );
         assert!(static_file("/../Cargo.toml").is_none());
+        let (_, mime, french) = static_file("/i18n/fr.json").expect("French text");
+        assert_eq!(mime, "application/json; charset=utf-8");
+        assert!(serde_json::from_slice::<Value>(&french)
+            .unwrap()
+            .is_object());
+        assert!(static_file("/i18n/xx.json").is_none());
         let html = std::str::from_utf8(&static_file("/").unwrap().2)
             .unwrap()
             .to_string();

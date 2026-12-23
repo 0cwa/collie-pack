@@ -231,6 +231,10 @@ Approved signed desktop releases update the [Flatpak repository on GitHub Pages]
   administration and exposes no HTTP admin server. Its screens are native, and
   its build takes the wording, colors, fonts and icon from `desktop/ui`. Put
   text both apps show in `desktop/ui/shared.js`.
+- Both Pack apps read translations from `desktop/ui/i18n`, where the English
+  text is the key. Wrap new text in `t('…')` (page script) or `tr("…")`
+  (Android), then run `node desktop/test/translations.mjs --write`. Messages
+  from the Rust services are still in English.
 
 ## Acceptance requirements
 

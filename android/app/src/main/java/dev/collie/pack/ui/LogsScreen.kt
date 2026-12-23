@@ -71,17 +71,17 @@ fun LogsScreen(
             } else {
                 Note(
                     when {
-                        !state.daemonConnected -> "Start Pack to see its logs."
-                        state.loadingLogs || tail == null -> "Loading…"
-                        else -> "Nothing logged yet."
+                        !state.daemonConnected -> tr("Start Pack to see its logs.")
+                        state.loadingLogs || tail == null -> tr("Loading…")
+                        else -> tr("Nothing logged yet.")
                     },
                     Modifier.padding(16.dp),
                 )
             }
         }
         Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SecondaryButton("Refresh", onRefreshLogs, enabled = state.daemonConnected && !state.loadingLogs)
-            SecondaryButton("Share", onShareLogs, enabled = tail != null)
+            SecondaryButton(tr("Refresh"), onRefreshLogs, enabled = state.daemonConnected && !state.loadingLogs)
+            SecondaryButton(tr("Share"), onShareLogs, enabled = tail != null)
         }
     }
 }

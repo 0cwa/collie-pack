@@ -5,8 +5,7 @@
 use crate::{
     enrollment,
     paths::{Bins, Dirs},
-    proto::BarkupOffer,
-    recovery::{parse_colliesocket_error, Zeroizing},
+    recovery::parse_colliesocket_error,
 };
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -49,16 +48,15 @@ fn confirmation_code(line: &str) -> String {
     format!("{:06}", u64::from_be_bytes(number) % 1_000_000)
 }
 
-/// Send `offer` once and return the number for it, or an error code.
+/// Send the offer in `line` once and return the number for it, or an error code.
 pub(crate) fn send(
     dirs: &Dirs,
     bins: &Bins,
     env: &[(String, String)],
-    offer: &BarkupOffer,
+    line: &str,
     account: &str,
     receiver: &str,
 ) -> Result<String, String> {
-    let line = Zeroizing::new(serde_json::to_string(offer).map_err(|_| "invalid_offer")?);
     let (status, out, err) = enrollment::run_with_input(
         crate::process::command(&bins.colliesocket)
             .arg("-c")
@@ -79,7 +77,7 @@ pub(crate) fn send(
             .into());
     }
     let sent: Sent = serde_json::from_str(out.trim()).map_err(|_| "no_answer")?;
-    let code = confirmation_code(&line);
+    let code = confirmation_code(line);
     if !sent.provider_accepted {
         return Err("no_answer".into());
     }
@@ -95,6 +93,7 @@ mod tests {
     use std::fs;
 
     const TOKEN: &str = "SYNTHETIC-TOKEN";
+    const LINE: &str = r#"{ "token":"SYNTHETIC-TOKEN" }"#;
 
     #[test]
     fn numbers_match_the_contract() {
@@ -102,16 +101,6 @@ mod tests {
         for (line, code) in [("{}", "095820"), ("{\"a\":14}", "093939")] {
             assert_eq!(confirmation_code(line), code);
         }
-    }
-
-    fn offer() -> BarkupOffer {
-        serde_json::from_value(serde_json::json!({
-            "collie_barkup_pairing": 1, "url": "https://192.168.1.10:18083",
-            "routes": ["https://192.168.1.10:18083"], "certificate": "AA==",
-            "tunnel": "https://push.example.org", "token": TOKEN,
-            "expires_at": "2030-01-01T00:00:00Z",
-        }))
-        .unwrap()
     }
 
     /// Runs `answer` as CollieSocket, after recording its arguments and input.
@@ -126,21 +115,20 @@ mod tests {
         let mut bins = Bins::locate();
         bins.colliesocket = bin;
         let dirs = Dirs::new(dir.path(), dir.path());
-        let result = send(&dirs, &bins, &[], &offer(), "account", "receiver");
+        let result = send(&dirs, &bins, &[], LINE, "account", "receiver");
         let read = |name| fs::read_to_string(dir.path().join(name)).unwrap();
         (result, read("args"), read("input"))
     }
 
     #[test]
     fn the_offer_goes_through_the_pipe_and_the_number_belongs_to_that_line() {
-        let line = serde_json::to_string(&offer()).unwrap();
-        let code = confirmation_code(&line);
+        let code = confirmation_code(LINE);
         let accepted = |code: &str| {
             format!("echo '{{\"confirmation_code\":\"{code}\",\"provider_accepted\":true}}'")
         };
         let (result, args, input) = send_to(&accepted(&code));
         assert_eq!(result.unwrap(), code);
-        assert_eq!(input, line);
+        assert_eq!(input, LINE);
         assert!(args
             .trim()
             .ends_with("backup offer --account-id account --receiver-id receiver --stdin"));

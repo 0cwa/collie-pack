@@ -1648,8 +1648,8 @@ impl Supervisor {
     fn offer_backup(&self, account: &str, receiver: &str) -> Result<serde_json::Value, String> {
         let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
         let env = self.services.lock().unwrap().relay_env.clone();
-        let offer = barkup.pair(true)?;
-        let code = backup_offer::send(&self.dirs, &self.bins, &env, &offer, account, receiver)?;
+        let (offer, line) = barkup.pair(true)?;
+        let code = backup_offer::send(&self.dirs, &self.bins, &env, &line, account, receiver)?;
         Ok(serde_json::json!({
             "confirmation_code": code,
             "expires_at": offer.expires_at,
@@ -2096,7 +2096,7 @@ impl Supervisor {
                 .as_ref()
                 .map(|b| b.pair(matches!(kind, Request::BarkupPhonePair)))
             {
-                Some(Ok(offer)) => Reply {
+                Some(Ok((offer, _))) => Reply {
                     ok: true,
                     detail: serde_json::to_value(offer).ok(),
                     ..Default::default()

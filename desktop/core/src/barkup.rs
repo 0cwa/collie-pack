@@ -2,6 +2,7 @@
 use crate::{
     paths::{Bins, Dirs, BARKUP_PORT},
     proto::{BarkupOffer, BarkupStatus, SidecarStatus},
+    recovery::Zeroizing,
     sidecar::{Sidecar, Spec},
     supervisor::{owns_listener, BACKOFF, MAX_BACKOFF},
 };
@@ -221,7 +222,8 @@ impl Barkup {
         *self.service.lock().unwrap() = None;
     }
 
-    pub fn pair(&self, phone: bool) -> Result<BarkupOffer, String> {
+    /// Create an offer. The second value is its line for CollieSocket, see [`exact_line`].
+    pub fn pair(&self, phone: bool) -> Result<(BarkupOffer, Zeroizing<String>), String> {
         let service = self.service.lock().unwrap();
         if !service
             .as_ref()
@@ -276,7 +278,7 @@ impl Barkup {
             }
         }
         // The pinned CLI writes a single small JSON object, which fits in the pipe.
-        let mut output = Vec::new();
+        let mut output = Zeroizing::new(Vec::with_capacity(4097));
         child
             .stdout
             .take()
@@ -301,9 +303,24 @@ impl Barkup {
             return Err("Collie Barkup returned an invalid pairing offer.".into());
         }
         // The supervisor owns consent. Never accept a public address supplied by a sidecar.
-        offer.tunnel = if phone { self.tunnel_origin() } else { None };
-        Ok(offer)
+        let tunnel = if phone { self.tunnel_origin() } else { None };
+        let unchanged = offer.tunnel == tunnel;
+        offer.tunnel = tunnel;
+        let line = exact_line(&output, unchanged, &offer)
+            .ok_or("Collie Barkup returned an invalid pairing offer.")?;
+        Ok((offer, line))
     }
+}
+
+/// Barkup's own line without its line ending. Only a tunnel that Pack changed makes it write the offer out again.
+fn exact_line(printed: &[u8], unchanged: bool, offer: &BarkupOffer) -> Option<Zeroizing<String>> {
+    let line = if unchanged {
+        let printed = std::str::from_utf8(printed).ok()?;
+        printed.trim_end_matches(['\r', '\n']).to_owned()
+    } else {
+        serde_json::to_string(offer).ok()?
+    };
+    Some(Zeroizing::new(line))
 }
 
 #[cfg(unix)]
@@ -412,6 +429,24 @@ mod tests {
         fs::create_dir(&service.flag).unwrap();
         assert!(service.restrict_to(None).is_err());
         assert!(service.tunnel_origin().is_none());
+    }
+
+    #[test]
+    fn a_line_is_written_again_only_for_a_changed_tunnel() {
+        // Another field order and spacing than Pack's own.
+        let printed = r#"{ "token":"t","url":"https://10.0.0.1:18083","collie_barkup_pairing":1,"expires_at":"2030-01-01T00:00:00Z" }"#;
+        let mut offer: BarkupOffer = serde_json::from_str(printed).unwrap();
+        for ending in ["", "\n", "\r\n"] {
+            let output = format!("{printed}{ending}");
+            assert_eq!(
+                *exact_line(output.as_bytes(), true, &offer).unwrap(),
+                printed
+            );
+        }
+        offer.tunnel = Some("https://push.example.org".into());
+        let line = exact_line(printed.as_bytes(), false, &offer).unwrap();
+        assert_eq!(*line, serde_json::to_string(&offer).unwrap());
+        assert!(line.contains(r#""tunnel":"https://push.example.org""#));
     }
 
     #[test]

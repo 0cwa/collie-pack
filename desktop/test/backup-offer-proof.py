@@ -32,6 +32,13 @@ else
   exec '{real}' "$@" < '{seen}/line'
 fi
 """
+# Records the line that Barkup prints, then passes it on. Barkup gets an empty environment, so only builtins are used.
+BARKUP_SHIM = """#!/bin/sh
+[ "$1" = pair ] || exec '{real}' "$@"
+line=$('{real}' "$@") || exit
+printf '%s\\n' "$line" > '{seen}/printed'
+printf '%s\\n' "$line"
+"""
 
 
 def load(path, name):
@@ -82,8 +89,8 @@ def proof(binary, bins, source, root):
     seen, tools = root / "seen", root / "bin"
     seen.mkdir()
     tools.mkdir()
-    shutil.copy(bins / "collie-barkup", tools)
-    for name, text in (("colliesocket", SHIM.format(real=bins / "colliesocket", seen=seen)),
+    for name, text in (("collie-barkup", BARKUP_SHIM.format(real=bins / "collie-barkup", seen=seen)),
+                       ("colliesocket", SHIM.format(real=bins / "colliesocket", seen=seen)),
                        ("collie-whistle", "#!/bin/sh\nexec sleep 600\n")):
         (tools / name).write_text(text)
         (tools / name).chmod(0o755)
@@ -168,12 +175,15 @@ def proof(binary, bins, source, root):
             assert reply["ok"], reply["error"]
             answer, now = reply["detail"], int(time.time())
             assert set(answer) == {"confirmation_code", "expires_at"}
-            line = (seen / "line").read_text()
+            printed = (seen / "printed").read_text()
             offer_id = phone.receive(capture(path), now)
             phone.open(offer_id, now)
             attempt, received = phone.confirm(offer_id, answer["confirmation_code"], now)
-            assert received == line, "the phone got a different line than Pack sent"
-            parsed = json.loads(line)
+            parsed = json.loads(received)
+            if "tunnel" in parsed:
+                assert parsed == {**json.loads(printed), "tunnel": ORIGIN}, "Pack changed more than the tunnel"
+            else:
+                assert received + "\n" == printed, "the phone got a different line than Barkup printed"
             assert parsed["expires_at"] == answer["expires_at"]
             tokens.append(parsed["token"])
             return answer, parsed, attempt

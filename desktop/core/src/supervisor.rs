@@ -1647,15 +1647,27 @@ impl Supervisor {
     /// Give one connected phone a new backup offer. The offer itself stays in this function.
     fn offer_backup(&self, account: &str, receiver: &str) -> Result<serde_json::Value, String> {
         let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
+        // The send is a CollieSocket process of its own, so it must respect the pause itself.
+        let check_paused = || {
+            if self.dirs.relay_paused().exists() {
+                return Err(
+                    "CollieSocket is paused, so nothing was sent. Resume it and try again.",
+                );
+            }
+            Ok(())
+        };
+        check_paused()?;
         let (offer, line) = barkup.pair(true)?;
-        // Settings may have changed while Barkup made the offer.
-        if !barkup.phone_ready() {
-            return Err(
-                "Phone backups were turned off or are restarting, so nothing was sent. Try again."
-                    .into(),
-            );
-        }
-        let env = self.services.lock().unwrap().relay_env.clone();
+        // Settings may have changed while Barkup made the offer. SetRelay and SetBarkup need this lock before they
+        // answer, so a pause or stop that was already reported is seen here.
+        let env = {
+            let services = self.services.lock().unwrap();
+            check_paused()?;
+            if !barkup.phone_ready() {
+                return Err("Phone backups were turned off or are restarting, so nothing was sent. Try again.".into());
+            }
+            services.relay_env.clone()
+        };
         let code = backup_offer::send(&self.dirs, &self.bins, &env, &line, account, receiver)?;
         Ok(serde_json::json!({
             "confirmation_code": code,

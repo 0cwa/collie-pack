@@ -32,12 +32,12 @@ else
   exec '{real}' "$@" < '{seen}/line'
 fi
 """
-# Records the line that Barkup prints, then passes it on. `revoke` ends phone access at that moment. Barkup gets an empty environment, so only builtins are used.
+# Records the line that Barkup prints, then passes it on. `during` holds a change to make at that moment. Barkup gets an empty environment, so only builtins are used.
 BARKUP_SHIM = """#!/bin/sh
 [ "$1" = pair ] || exec '{real}' "$@"
 line=$('{real}' "$@") || exit
 printf '%s\\n' "$line" > '{seen}/printed'
-[ ! -e '{seen}/revoke' ] || : > '{flag}'
+[ ! -e '{seen}/during' ] || . '{seen}/during'
 printf '%s\\n' "$line"
 """
 
@@ -90,8 +90,7 @@ def proof(binary, bins, source, root):
     seen, tools = root / "seen", root / "bin"
     seen.mkdir()
     tools.mkdir()
-    for name, text in (("collie-barkup", BARKUP_SHIM.format(real=bins / "collie-barkup", seen=seen,
-                                                              flag=root / "data/collie-pack/barkup-enabled")),
+    for name, text in (("collie-barkup", BARKUP_SHIM.format(real=bins / "collie-barkup", seen=seen)),
                        ("colliesocket", SHIM.format(real=bins / "colliesocket", seen=seen)),
                        ("collie-whistle", "#!/bin/sh\nexec sleep 600\n")):
         (tools / name).write_text(text)
@@ -121,6 +120,8 @@ def proof(binary, bins, source, root):
         reply = request("barkup_offer_phone", **phone)
         assert not reply["ok"] and not reply.get("detail") and reason in reply["error"], reply
         assert provider.count == sent + changed, f"{reason}: unexpected push"
+        if changed:
+            provider.take()
         after = barkup()
         assert all(before[key] == after[key] for key in ("enabled", "phone", "tunnel")), "a refusal changed access"
 
@@ -146,7 +147,9 @@ def proof(binary, bins, source, root):
             phones.append(({"account_id": account, "receiver_id": value["receiver_id"]}, f"/phone-{number}",
                            contract.Phone(account, value["receiver_id"], subscription["instance"],
                                           subscription["subscription_epoch"], value["request_id"])))
-        assert request("set_relay", enabled=False)["ok"]
+        # CollieSocket starts now that it has phones. Its first pushes confirm the import and are not offers.
+        assert request("set_relay", enabled=True)["ok"]
+        wait_for(lambda: request("status")["status"]["colliesocket"]["state"] == "running", "CollieSocket")
         subprocess.run([bins / "colliesocket", "-c", config, "push", "drain"], capture_output=True, check=False)
         time.sleep(0.5)
         while not provider.requests.empty():
@@ -219,12 +222,22 @@ def proof(binary, bins, source, root):
         (seen / "forge").unlink()
         tokens.append(json.loads((seen / "line").read_text())["token"])
 
-        # Phone access ends while Barkup makes the offer: nothing is sent.
-        sent = provider.count
-        (seen / "revoke").touch()
-        reply = request("barkup_offer_phone", **first)
-        assert not reply["ok"] and "nothing was sent" in reply["error"] and provider.count == sent, reply
-        tokens.append(json.loads((seen / "printed").read_text())["token"])
+        # The owner paused CollieSocket: no offer is made and nothing is sent.
+        (seen / "printed").unlink()
+        assert request("set_relay", enabled=False)["ok"]
+        refused("CollieSocket is paused", first)
+        assert not (seen / "printed").exists(), "Barkup made an offer although CollieSocket was paused"
+        assert request("set_relay", enabled=True)["ok"]
+        offer(first, path, phone)
+
+        # A pause, or the end of phone access, while Barkup makes the offer: nothing is sent.
+        for flag, reason in (("relay-paused", "CollieSocket is paused"), ("barkup-enabled", "Phone backups were turned off")):
+            (seen / "during").write_text(f": > '{data / flag}'\n")
+            sent = provider.count
+            reply = request("barkup_offer_phone", **first)
+            assert not reply["ok"] and reason in reply["error"] and provider.count == sent, reply
+            tokens.append(json.loads((seen / "printed").read_text())["token"])
+            (data / "relay-paused").unlink(missing_ok=True)
 
         assert request("stop")["ok"]
         assert process.wait(timeout=15) == 0

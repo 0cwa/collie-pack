@@ -32,11 +32,12 @@ else
   exec '{real}' "$@" < '{seen}/line'
 fi
 """
-# Records the line that Barkup prints, then passes it on. Barkup gets an empty environment, so only builtins are used.
+# Records the line that Barkup prints, then passes it on. `revoke` ends phone access at that moment. Barkup gets an empty environment, so only builtins are used.
 BARKUP_SHIM = """#!/bin/sh
 [ "$1" = pair ] || exec '{real}' "$@"
 line=$('{real}' "$@") || exit
 printf '%s\\n' "$line" > '{seen}/printed'
+[ ! -e '{seen}/revoke' ] || : > '{flag}'
 printf '%s\\n' "$line"
 """
 
@@ -89,7 +90,8 @@ def proof(binary, bins, source, root):
     seen, tools = root / "seen", root / "bin"
     seen.mkdir()
     tools.mkdir()
-    for name, text in (("collie-barkup", BARKUP_SHIM.format(real=bins / "collie-barkup", seen=seen)),
+    for name, text in (("collie-barkup", BARKUP_SHIM.format(real=bins / "collie-barkup", seen=seen,
+                                                              flag=root / "data/collie-pack/barkup-enabled")),
                        ("colliesocket", SHIM.format(real=bins / "colliesocket", seen=seen)),
                        ("collie-whistle", "#!/bin/sh\nexec sleep 600\n")):
         (tools / name).write_text(text)
@@ -216,6 +218,13 @@ def proof(binary, bins, source, root):
         refused("number_mismatch", first, changed=True)
         (seen / "forge").unlink()
         tokens.append(json.loads((seen / "line").read_text())["token"])
+
+        # Phone access ends while Barkup makes the offer: nothing is sent.
+        sent = provider.count
+        (seen / "revoke").touch()
+        reply = request("barkup_offer_phone", **first)
+        assert not reply["ok"] and "nothing was sent" in reply["error"] and provider.count == sent, reply
+        tokens.append(json.loads((seen / "printed").read_text())["token"])
 
         assert request("stop")["ok"]
         assert process.wait(timeout=15) == 0

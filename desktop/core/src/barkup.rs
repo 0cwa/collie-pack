@@ -222,6 +222,15 @@ impl Barkup {
         *self.service.lock().unwrap() = None;
     }
 
+    /// Whether Barkup is running with phone access now.
+    pub fn phone_ready(&self) -> bool {
+        let service = self.service.lock().unwrap();
+        self.phone_enabled()
+            && service
+                .as_ref()
+                .is_some_and(|sidecar| Self::sidecar_status(sidecar).responding)
+    }
+
     /// Create an offer. The second value is its line for CollieSocket, see [`exact_line`].
     pub fn pair(&self, phone: bool) -> Result<(BarkupOffer, Zeroizing<String>), String> {
         let service = self.service.lock().unwrap();

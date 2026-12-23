@@ -1647,8 +1647,15 @@ impl Supervisor {
     /// Give one connected phone a new backup offer. The offer itself stays in this function.
     fn offer_backup(&self, account: &str, receiver: &str) -> Result<serde_json::Value, String> {
         let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
-        let env = self.services.lock().unwrap().relay_env.clone();
         let (offer, line) = barkup.pair(true)?;
+        // Settings may have changed while Barkup made the offer.
+        if !barkup.phone_ready() {
+            return Err(
+                "Phone backups were turned off or are restarting, so nothing was sent. Try again."
+                    .into(),
+            );
+        }
+        let env = self.services.lock().unwrap().relay_env.clone();
         let code = backup_offer::send(&self.dirs, &self.bins, &env, &line, account, receiver)?;
         Ok(serde_json::json!({
             "confirmation_code": code,

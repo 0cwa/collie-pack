@@ -782,11 +782,20 @@ async fn barkup_phone_pair(app: tauri::State<'_, App>) -> Result<serde_json::Val
     .map_err(|error| error.to_string())?
 }
 
-/// A Barkup request whose answer the window may show. An offer never comes back this way.
-async fn barkup_detail(app: tauri::State<'_, App>, request: Request) -> Result<Value, String> {
+/// Send a backup offer to a connected phone. Returns the number to type there, not the offer.
+#[tauri::command]
+async fn barkup_offer_phone(
+    app: tauri::State<'_, App>,
+    account_id: String,
+    receiver_id: String,
+) -> Result<Value, String> {
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // Barkup gets 3 seconds for each of its two commands and CollieSocket 20.
+        let request = Request::BarkupOfferPhone {
+            account_id,
+            receiver_id,
+        };
+        // Barkup gets 3 seconds and CollieSocket 20.
         let reply = client::request(&dirs, &request, Duration::from_secs(30))?;
         reply
             .detail
@@ -795,25 +804,6 @@ async fn barkup_detail(app: tauri::State<'_, App>, request: Request) -> Result<V
     })
     .await
     .map_err(|error| error.to_string())?
-}
-
-/// Send a backup offer to a connected phone. Returns the number to type there, not the offer.
-#[tauri::command]
-async fn barkup_offer_phone(
-    app: tauri::State<'_, App>,
-    account_id: String,
-    receiver_id: String,
-) -> Result<Value, String> {
-    let request = Request::BarkupOfferPhone {
-        account_id,
-        receiver_id,
-    };
-    barkup_detail(app, request).await
-}
-
-#[tauri::command]
-async fn barkup_devices(app: tauri::State<'_, App>) -> Result<Value, String> {
-    barkup_detail(app, Request::BarkupDevices).await
 }
 
 #[tauri::command]
@@ -1124,7 +1114,6 @@ fn window() {
             barkup_pair_create,
             barkup_phone_pair,
             barkup_offer_phone,
-            barkup_devices,
             check_route,
             logs_info,
             tuns_ssh_key,

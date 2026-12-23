@@ -1649,12 +1649,10 @@ impl Supervisor {
         let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
         let env = self.services.lock().unwrap().relay_env.clone();
         let offer = barkup.pair(true)?;
-        let devices = barkup.devices()?;
         let code = backup_offer::send(&self.dirs, &self.bins, &env, &offer, account, receiver)?;
         Ok(serde_json::json!({
             "confirmation_code": code,
             "expires_at": offer.expires_at,
-            "devices": devices,
         }))
     }
 
@@ -2116,15 +2114,6 @@ impl Supervisor {
                     detail: Some(detail),
                     ..Default::default()
                 }),
-            Request::BarkupDevices => match self.barkup.as_ref().map(Barkup::devices) {
-                Some(Ok(devices)) => Reply {
-                    ok: true,
-                    detail: serde_json::to_value(devices).ok(),
-                    ..Default::default()
-                },
-                Some(Err(error)) => Reply::err(error),
-                None => Reply::err(NO_BARKUP),
-            },
             Request::CheckRoute => {
                 let saved = {
                     let s = self.services.lock().unwrap();

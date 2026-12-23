@@ -1838,12 +1838,11 @@ function forgetBackupNumber() {
   $('backup-number').hidden = true;
 }
 /** Show one state of the dialog. Without `retry` there is nothing to try again. */
-function showBackup(text, cls = '', { retry = false, done = '' } = {}) {
+function showBackup(text, cls = '', retry = false) {
   forgetBackupNumber();
   feedback('backup-status', text, cls);
   $('backup-retry').hidden = $('backup-qr').hidden = !retry;
-  $('backup-retry').classList.toggle('secondary', !done); // While a number is shown, typing it comes first.
-  $('backup-close').textContent = done || t('Cancel');
+  $('backup-retry').classList.remove('secondary');
 }
 function closeBackup() {
   if (!backupTarget) return;
@@ -1851,7 +1850,7 @@ function closeBackup() {
   backupTarget = null;
   showBackup('');
   if (backupDialog.open) backupDialog.close();
-  if (sent) feedback('devices-result', t('Stopped. If your phone shows a backup request, decline it.'));
+  if (sent) feedback('devices-result', t('If your phone still shows a backup request that you did not finish, decline it.'));
 }
 // This event comes late: the dialog may already show the next request.
 backupDialog.addEventListener('close', () => { if (!backupDialog.open) closeBackup(); });
@@ -1898,7 +1897,7 @@ async function backUpPhone(device, name, trigger) {
       failurePrefix: t('Could not turn on phone backups')
     });
     if (target !== backupTarget) return;
-    if (!enabled) return showBackup($('backup-status').textContent, 'bad', { done: t('Close') });
+    if (!enabled) return showBackup($('backup-status').textContent, 'bad');
     for (let tries = 0; !hosting?.barkup?.service?.responding && tries < 30; tries++) {
       await new Promise(resolve => setTimeout(resolve, 500));
       await refreshHosting({ force: true });
@@ -1919,8 +1918,9 @@ async function offerBackup() {
     if (target !== backupTarget) return;
     const expiry = Date.parse(offer.expires_at);
     if (!/^\d{6}$/.test(offer.confirmation_code) || !(expiry > Date.now())) throw new Error('no_answer');
-    showBackup('', '', { retry: true });
-    backupShown = { expiry, services, known: new Set(offer.devices.map(d => d.id)), checking: false };
+    showBackup('', '', true);
+    $('backup-retry').classList.add('secondary'); // Typing the number comes first.
+    backupShown = { expiry, services };
     $('backup-code').textContent = offer.confirmation_code;
     $('backup-code').setAttribute('aria-label', [...offer.confirmation_code].join(' '));
     $('backup-number').hidden = false;
@@ -1931,7 +1931,7 @@ async function offerBackup() {
     const detail = errorDetail(error);
     // After any other error, the phone cannot have the request.
     target.sent = ['no_answer', 'number_mismatch', 'provider_unreachable'].includes(detail);
-    showBackup(backupErrors[detail] || detail || backupErrors.no_answer, 'bad', { retry: true, done: t('Close') });
+    showBackup(backupErrors[detail] || detail || backupErrors.no_answer, 'bad', true);
   }
 }
 
@@ -1942,7 +1942,7 @@ function backupServices() {
 }
 function checkBackupServices() {
   if (backupShown && backupShown.services !== backupServices()) {
-    showBackup(t('Background services restarted or stopped, so Pack cleared the number. Decline the request on your phone and try again.'), 'bad', { retry: true, done: t('Close') });
+    showBackup(t('Background services restarted or stopped, so Pack cleared the number. Decline the request on your phone and try again.'), 'bad', true);
   }
 }
 function updateBackupClock() {
@@ -1950,25 +1950,11 @@ function updateBackupClock() {
   const remaining = Math.ceil((backupShown.expiry - Date.now()) / 1000);
   if (remaining <= 0) {
     backupTarget.sent = false;
-    showBackup(t('The number expired. If Collie on your phone already says that it is connected, you are done. Otherwise try again.'), '', { retry: true, done: t('Close') });
+    showBackup(t('The number expired. If Collie on your phone already says that it is connected, you are done. Otherwise try again.'), '', true);
     return;
   }
   $('backup-expiry').textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
 }
-/** Barkup does not say which offer a device used, so report exactly what is known: a new device connected. */
-async function checkBackupDevices() {
-  const shown = backupShown;
-  if (!shown || shown.checking) return;
-  shown.checking = true;
-  try {
-    const added = (await invoke('barkup_devices')).find(d => d.active && !shown.known.has(d.id));
-    if (!added || shown !== backupShown) return;
-    backupTarget.sent = false;
-    showBackup(t('A new device, “{name}”, connected to your backup server. Check that Collie on your phone says so too. If it does not, another device used this request: stop the backup server in Overview.', { name: added.label }), 'ok', { done: t('Done') });
-  } catch {} // The next check tries again.
-  finally { shown.checking = false; }
-}
-
 async function refreshHosting({ force = false, expectedEpoch } = {}) {
   if (!force && (pendingActions.size > 0 || hostingPollActive)) return 'skipped';
   if (!desktopTransport && !webToken) {
@@ -3286,7 +3272,6 @@ function tick() {
   if (desktopTransport) {
     updateBarkupClock();
     updateBackupClock();
-    void checkBackupDevices();
   }
   if (kdeDesktop) {
     refreshKup();

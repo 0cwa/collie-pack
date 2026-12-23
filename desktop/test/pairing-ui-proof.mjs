@@ -1426,13 +1426,12 @@ try {
   await evaluate(`(() => {
     const phone = (number, more) => ({ account_id: '${accountId}', device_id: 2, receiver_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd0' + number,
       label: 'Phone ' + number, is_primary: number === 1, mode: 'encrypted_v4', active: true, state: 'active', endpoint_origin: 'https://push.example.test', ...more });
-    const fixture = window.backup = { calls: [], devices: [{ id: 'old', label: 'Old laptop', active: true }], error: null, late: null };
+    const fixture = window.backup = { calls: [], error: null, late: null };
     const current = window.__proofStatus;
     current.barkup = { ...current.barkup, enabled: false, phone: false, tunnel: false, service: null };
     current.devices = [phone(1, { label: 'Pixel' }), phone(2, { mode: 'encrypted_v3' }), phone(3, { active: false, state: 'revoked' })];
     const original = window.__TAURI__.core.invoke;
     window.__TAURI__.core.invoke = async (command, args) => {
-      if (command === 'barkup_devices') return fixture.devices;
       if (command === 'set_barkup') {
         fixture.calls.push([command, { ...args }]);
         Object.assign(current.barkup, args, { service: { responding: true, pid: 500 } });
@@ -1442,7 +1441,7 @@ try {
       fixture.calls.push([command, { ...args }]);
       if (fixture.wait) await new Promise(resolve => { fixture.late = resolve; });
       if (fixture.error) throw fixture.error;
-      return { confirmation_code: '048213', expires_at: new Date(Date.now() + 600000).toISOString(), devices: [...fixture.devices] };
+      return { confirmation_code: '048213', expires_at: new Date(Date.now() + 600000).toISOString() };
     };
     return refreshHosting({ force: true });
   })()`);
@@ -1468,7 +1467,7 @@ try {
     [['set_barkup', { enabled: true, phone: true, tunnel: false }], phoneRequest], 'access from away was not left off');
   const shown = await backupText();
   for (const text of ['Open the notification on your phone and enter this number.', 'Unlock Collie first', 'Pack can’t see whether the request arrived',
-    'Older versions of Collie do not support this']) assert.ok(shown.includes(text), `missing: ${text}`);
+    'Older versions of Collie do not support this', 'check that Collie on this phone says that it is connected', 'Close']) assert.ok(shown.includes(text), `missing: ${text}`);
   assert.match(await evaluate("$('backup-expiry').textContent"), /^(10:00|9:5\d)$/);
   await backupShot('backup-number');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -1484,8 +1483,8 @@ try {
     await waitFor(() => evaluate("$('backup-code').textContent === '048213'"), 'the number did not come back');
   };
   await click('#backup-close');
-  await cleared('cancel');
-  assert.match(await evaluate("$('devices-result').textContent"), /decline it/);
+  await cleared('closing');
+  assert.equal(await evaluate("$('devices-result').textContent"), 'If your phone still shows a backup request that you did not finish, decline it.');
   await evaluate('window.backup.calls = []; window.__proofStatus.barkup.tunnel = true; refreshHosting({ force: true })');
   await showNumber();
   assert.deepEqual(await evaluate('window.backup.calls'), [phoneRequest], 'existing network access was changed or asked again');
@@ -1508,15 +1507,6 @@ try {
   await click('#backup-close');
   await evaluate('window.backup.wait = false; window.backup.late(); new Promise(resolve => setTimeout(resolve, 50))');
   await cleared('a late answer');
-
-  // A new device is the only sign that Barkup gives.
-  await showNumber();
-  await evaluate('checkBackupDevices()');
-  assert.equal(await evaluate("$('backup-number').hidden"), false, 'a device from before the request counted as new');
-  await evaluate("window.backup.devices = [...window.backup.devices, { id: 'new', label: 'Pixel', active: true }]; checkBackupDevices()");
-  await waitFor(async () => /A new device, “Pixel”, connected/.test(await backupText()), 'the new device was not reported');
-  await cleared('a connection');
-  await click('#backup-close');
 
   // Every error of the command has its own words, and none leaves a number.
   const source = await readFile(path.join(root, 'desktop/core/src/backup_offer.rs'), 'utf8');

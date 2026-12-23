@@ -167,7 +167,7 @@ def proof(binary, bins, source, root):
             reply = request("barkup_offer_phone", **target)
             assert reply["ok"], reply["error"]
             answer, now = reply["detail"], int(time.time())
-            assert set(answer) == {"confirmation_code", "expires_at", "devices"}
+            assert set(answer) == {"confirmation_code", "expires_at"}
             line = (seen / "line").read_text()
             offer_id = phone.receive(capture(path), now)
             phone.open(offer_id, now)
@@ -179,18 +179,15 @@ def proof(binary, bins, source, root):
             return answer, parsed, attempt
 
         answer, parsed, attempt = offer(first, path, phone)
-        assert answer["devices"] == [] and "tunnel" not in parsed
-        assert request("barkup_devices")["detail"] == []
+        assert "tunnel" not in parsed
         status, body = redeem(parsed, "Pixel")
         assert status == 200
         tokens.append(json.loads(body)["token"])
         phone.finish(attempt, "backup")
         assert redeem(parsed, "Second")[0] == 403, "the token worked twice"
-        devices = request("barkup_devices")["detail"]
-        assert [(d["label"], d["active"]) for d in devices] == [("Pixel", True)]
 
         target, second_path, second = phones[1]
-        assert offer(target, second_path, second)[0]["devices"] == devices
+        offer(target, second_path, second)
 
         # The public address joins the offer only after the owner allowed it.
         assert request("set_route", route={"kind": "url", "url": ORIGIN}, endpoint_policy="allow_external")["ok"]

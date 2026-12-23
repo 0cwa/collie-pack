@@ -36,8 +36,8 @@ If the phone is already connected for notifications, you can skip the QR code.
 In **Accounts & devices**, choose **Also back up this phone**. Pack asks before it
 turns on phone backups, and leaves access from away as it is. Unlock Collie, open the
 notification on the phone and enter the six-digit number that Pack shows. Pack
-cannot see whether the request arrived. If nothing appears, try again or scan the
-QR code. The button appears only for phones with an active encrypted v4
+cannot see whether the request arrived or worked, so check that Collie on the phone
+says that it is connected. If nothing appears, try again or scan the QR code. The button appears only for phones with an active encrypted v4
 connection, and older versions of Collie do not support it.
 
 Phone mode adds HTTPS on TCP 18083 on private IPv4 interfaces, including

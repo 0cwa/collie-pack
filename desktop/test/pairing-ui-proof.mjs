@@ -1450,6 +1450,14 @@ try {
     [['Also back up this phone', 'Also back up this phone: Pixel']], 'only an active encrypted v4 phone can get a backup offer');
   assert.equal(await evaluate("$('backup-accounts').hidden"), true);
   await backupShot('backup-button');
+  const pausedState = "(() => { const button = document.querySelector('.device-backup'); return [button.disabled, button.getAttribute('aria-describedby'), $('backup-paused').hidden]; })()";
+  assert.deepEqual(await evaluate(pausedState), [false, null, true]);
+  await evaluate('window.__proofStatus.relay_enabled = false; refreshHosting({ force: true })');
+  assert.deepEqual(await evaluate(pausedState), [true, 'backup-paused', false], 'a paused CollieSocket did not disable the button and say why');
+  assert.match(await evaluate("$('backup-paused').innerText"), /paused. Resume it in Overview/);
+  await backupShot('backup-paused');
+  await evaluate('window.__proofStatus.relay_enabled = true; refreshHosting({ force: true })');
+  assert.deepEqual(await evaluate(pausedState), [false, null, true], 'the button stayed disabled after resuming');
 
   // Network access needs an answer. Cancel changes nothing.
   await click('.device-backup');

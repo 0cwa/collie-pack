@@ -181,6 +181,7 @@
   "In Collie, choose <1>Link to existing device</1>. After linking, choose <2>Add linked device</2> here for notifications.": "In Collie, choose <1>Link to existing device</1>. After linking, choose <2>Add linked device</2> here for notifications.",
   "Show linking QR on this computer": "Show linking QR on this computer",
   "Use one account per backup folder. Pack has one backup folder, so back up the phones of one account only.": "Use one account per backup folder. Pack has one backup folder, so back up the phones of one account only.",
+  "CollieSocket is paused. Resume it in Overview to back up a connected phone.": "CollieSocket is paused. Resume it in Overview to back up a connected phone.",
   "← Accounts & devices": "← Accounts & devices",
   "How do I link Collie IM?": "How do I link Collie IM?",
   "On another Android device, open Collie IM and choose <1>Link to existing device</1>. On your primary phone, open <2>Settings → Linked devices → Link new device</2> in Molly or Signal and scan Collie’s QR code.": "On another Android device, open Collie IM and choose <1>Link to existing device</1>. On your primary phone, open <2>Settings → Linked devices → Link new device</2> in Molly or Signal and scan Collie’s QR code.",

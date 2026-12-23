@@ -1352,6 +1352,7 @@ function showDevices(st) {
   const backupAvailable = desktopTransport && st?.barkup?.available === true;
   const takesBackup = (d) => backupAvailable && d.mode === 'encrypted_v4' && d.active === true && d.account_id && d.receiver_id;
   $('backup-accounts').hidden = new Set(devices.filter(takesBackup).map(d => d.account_id)).size < 2;
+  $('backup-paused').hidden = st?.relay_enabled !== false || !devices.some(takesBackup);
   const key = JSON.stringify([devices, st?.molly_origin, st?.devices_verified, st?.pairing_host_label, backupAvailable]);
   if (key === lastDevices) return;
   lastDevices = key;
@@ -1520,7 +1521,12 @@ function syncHostControls() {
   $('remote-cancel').disabled = any;
   for (const id of ['kup-set', 'kup-restore']) if ($(id)) $(id).disabled = any || !kup || kup.state === 'not_running' || kup.state === 'error';
   for (const button of document.querySelectorAll('.device-revoke')) button.disabled = any;
-  for (const button of document.querySelectorAll('.device-backup')) button.disabled = any || !!barkupPairing;
+  for (const button of document.querySelectorAll('.device-backup')) {
+    const paused = hosting?.relay_enabled === false;
+    button.disabled = any || !!barkupPairing || paused;
+    if (paused) button.setAttribute('aria-describedby', 'backup-paused');
+    else button.removeAttribute('aria-describedby');
+  }
   for (const button of document.querySelectorAll('.device-recovery-lock, .device-recovery-erase, .device-recovery-check, .device-recovery-cancel')) {
     button.disabled = any || recoveryBusy || button.dataset.modeDisabled === '1';
   }

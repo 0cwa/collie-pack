@@ -496,7 +496,7 @@
   "Turn on phone backups?": "Turn on phone backups?",
   "Turn on phone backups": "Turn on phone backups",
   "This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.": "This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.",
-  "Your phone encrypts its backups before sending them. Backups away from home stay off.": "Your phone encrypts its backups before sending them. Backups away from home stay off.",
+  "Your phone encrypts its backups before sending them. This does not turn on backups away from home.": "Your phone encrypts its backups before sending them. This does not turn on backups away from home.",
   "The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.": "The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.",
   "Back up “{name}”": "Back up “{name}”",
   "Turning on phone backups…": "Turning on phone backups…",

@@ -2064,6 +2064,7 @@ impl Supervisor {
                 enabled,
                 phone,
                 tunnel,
+                keep_tunnel,
             } => {
                 let Some(barkup) = &self.barkup else {
                     return Reply::err(NO_BARKUP);
@@ -2075,7 +2076,9 @@ impl Supervisor {
                     );
                 }
                 let services = self.services.lock().unwrap();
-                let origin = if tunnel {
+                let origin = if keep_tunnel {
+                    barkup.tunnel_origin()
+                } else if tunnel {
                     let Some(remote) = services.remote.as_ref().filter(|_| enabled && phone) else {
                         return Reply::err(
                             "Enable phone access and configure public push access first.",

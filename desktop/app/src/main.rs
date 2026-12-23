@@ -743,6 +743,7 @@ async fn set_barkup(
     enabled: bool,
     phone: Option<bool>,
     tunnel: Option<bool>,
+    keep_tunnel: Option<bool>,
 ) -> Result<Status, String> {
     let dirs = app.dirs.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -752,6 +753,7 @@ async fn set_barkup(
                 enabled,
                 phone: phone.unwrap_or(false),
                 tunnel: tunnel.unwrap_or(false),
+                keep_tunnel: keep_tunnel.unwrap_or(false),
             },
             Duration::from_secs(20),
         )?;

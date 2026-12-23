@@ -90,6 +90,9 @@ pub enum Request {
         phone: bool,
         #[serde(default)]
         tunnel: bool,
+        /// Ignore `tunnel` and leave access from away as it is now, which the caller may not know.
+        #[serde(default)]
+        keep_tunnel: bool,
     },
     BarkupPairCreate,
     BarkupPhonePair,

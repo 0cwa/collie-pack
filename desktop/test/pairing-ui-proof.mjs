@@ -1464,7 +1464,7 @@ try {
   await waitFor(() => evaluate("$('backup-code').textContent === '048213'"), 'the number did not appear');
   const phoneRequest = ['barkup_offer_phone', { accountId, receiverId: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01' }];
   assert.deepEqual(await evaluate('window.backup.calls'),
-    [['set_barkup', { enabled: true, phone: true, tunnel: false }], phoneRequest], 'access from away was not left off');
+    [['set_barkup', { enabled: true, phone: true, keepTunnel: true }], phoneRequest], 'access from away was not left as it is');
   const shown = await backupText();
   for (const text of ['Open the notification on your phone and enter this number.', 'Unlock Collie first', 'Pack can’t see whether the request arrived',
     'Older versions of Collie do not support this', 'check that Collie on this phone says that it is connected', 'Close']) assert.ok(shown.includes(text), `missing: ${text}`);

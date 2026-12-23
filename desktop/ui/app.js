@@ -1878,7 +1878,7 @@ async function backUpPhone(device, name, trigger) {
       guard: () => view === 'enroll' && needsAccess(),
       paragraphs: [
         t('This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.'),
-        t('Your phone encrypts its backups before sending them. Backups away from home stay off.'),
+        t('Your phone encrypts its backups before sending them. This does not turn on backups away from home.'),
         ...(hosting.barkup.enabled ? [t('The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.')] : []),
         ...(severalAccounts ? [t('Use one account per backup folder. Continue only if this folder has no backups of another account.')] : [])
       ]
@@ -1892,7 +1892,7 @@ async function backUpPhone(device, name, trigger) {
   backupDialog.showModal();
   if (needsAccess()) {
     const target = backupTarget;
-    const enabled = await hostAction('barkup', trigger, 'backup-status', 'set_barkup', { enabled: true, phone: true, tunnel: false }, {
+    const enabled = await hostAction('barkup', trigger, 'backup-status', 'set_barkup', { enabled: true, phone: true, keepTunnel: true }, {
       pending: t('Turning on phone backups…'), success: t('Waiting for the backup server…'), successClass: '',
       failurePrefix: t('Could not turn on phone backups')
     });

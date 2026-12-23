@@ -164,7 +164,7 @@ def proof(binary, bins, source, root):
         refused("phone access first", first)
         assert not listening(18083)
 
-        assert request("set_barkup", enabled=True, phone=True)["ok"]
+        assert request("set_barkup", enabled=True, phone=True, keep_tunnel=True)["ok"]
         wait_for(lambda: barkup()["service"]["responding"], "Barkup with phone access")
         assert not barkup()["tunnel"]
         tokens = []
@@ -205,7 +205,9 @@ def proof(binary, bins, source, root):
         assert request("set_barkup", enabled=True, phone=True, tunnel=True)["ok"]
         wait_for(lambda: barkup()["service"]["responding"] and listening(18084), "remote access")
         assert offer(first, path, phone)[1]["tunnel"] == ORIGIN
-        assert barkup()["tunnel"], "an offer changed the setting for access from away"
+        # A window with an old status asks for phone access again.
+        assert request("set_barkup", enabled=True, phone=True, keep_tunnel=True)["ok"]
+        assert barkup()["tunnel"], "access from away was turned off"
 
         refused("no_such_receiver", {**first, "receiver_id": target["receiver_id"]})
         provider.statuses.put(503)

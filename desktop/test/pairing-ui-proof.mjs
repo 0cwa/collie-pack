@@ -1475,7 +1475,7 @@ try {
     [['set_barkup', { enabled: true, phone: true, keepTunnel: true }], phoneRequest], 'access from away was not left as it is');
   const shown = await backupText();
   for (const text of ['Open the notification on your phone and enter this number.', 'Unlock Collie first', 'Pack can’t see whether the request arrived',
-    'Older versions of Collie do not support this', 'check that Collie on this phone says that it is connected', 'Close']) assert.ok(shown.includes(text), `missing: ${text}`);
+    'Older versions of Collie do not support this', 'check that Collie on this phone says that it is connected', 'one account per backup folder', 'Close']) assert.ok(shown.includes(text), `missing: ${text}`);
   assert.match(await evaluate("$('backup-expiry').textContent"), /^(10:00|9:5\d)$/);
   await backupShot('backup-number');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 800, deviceScaleFactor: 1, mobile: false });
@@ -1512,6 +1512,8 @@ try {
   await evaluate('window.backup.wait = true');
   await click('.device-backup');
   await waitFor(() => evaluate('!!window.backup.late'), 'no request was sent');
+  // The folder may already hold backups of an account that has no phone in the list.
+  assert.match(await backupText(), /one account per backup folder/, 'the dialog did not name the limit before the number');
   await click('#backup-close');
   await evaluate('window.backup.wait = false; window.backup.late(); new Promise(resolve => setTimeout(resolve, 50))');
   await cleared('a late answer');
@@ -1532,13 +1534,10 @@ try {
   await click('#backup-qr');
   await waitFor(() => evaluate("view === 'hosting' && document.activeElement.id === 'barkup-phone' && !$('backup-dialog').open"), 'the way to the QR code is missing');
 
-  // One folder for all phones: with several accounts, say so before a request.
+  // With several accounts, the device list says so too.
   await evaluate("location.hash = 'enroll'; window.backup.error = null; window.__proofStatus.devices[1] = { ...window.__proofStatus.devices[0], account_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', receiver_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd09', label: 'Work phone' }; refreshHosting({ force: true })");
   await waitFor(() => evaluate("view === 'enroll' && document.querySelectorAll('.device-backup').length === 2"), 'the second account is missing');
   assert.match(await evaluate("$('backup-accounts').hidden ? '' : $('backup-accounts').innerText"), /one account per backup folder/);
-  await showNumber();
-  assert.match(await backupText(), /one account per backup folder/);
-  await click('#backup-close');
   assert.deepEqual(runtimeExceptions, [], `browser JavaScript exceptions: ${runtimeExceptions.join('; ')}`);
   await Promise.race([cdp('Browser.close'), browserExited]);
   console.log('Headless browser proof passed: token recovery race, uncertain service status, Signal QR pairing (rotation, rejection, Signal loss with Paste, page-close cancel), Molly setup, pause, resume and replacement warning, revocation, stop/route confirmation, and synthetic portal answer/error/reopen states, and backup offers to a connected phone.');

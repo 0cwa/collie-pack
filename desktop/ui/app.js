@@ -1877,7 +1877,6 @@ async function backUpPhone(device, name, trigger) {
   if (backupTarget || pendingActions.size > 0 || kupBusy || pairingRetirementBusy || barkupPairing) return;
   feedback('devices-result', '');
   const needsAccess = () => hosting?.barkup?.available === true && !(hosting.barkup.enabled && hosting.barkup.phone);
-  const severalAccounts = !$('backup-accounts').hidden;
   if (needsAccess()) {
     const confirmed = await confirmAction({
       title: t('Turn on phone backups?'), confirmLabel: t('Turn on phone backups'), trigger,
@@ -1885,14 +1884,12 @@ async function backUpPhone(device, name, trigger) {
       paragraphs: [
         t('This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.'),
         t('Your phone encrypts its backups before sending them. This does not turn on backups away from home.'),
-        ...(hosting.barkup.enabled ? [t('The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.')] : []),
-        ...(severalAccounts ? [t('Use one account per backup folder. Continue only if this folder has no backups of another account.')] : [])
+        ...(hosting.barkup.enabled ? [t('The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.')] : [])
       ]
     });
     if (!confirmed) return;
   }
   $('backup-title').textContent = t('Back up “{name}”', { name });
-  $('backup-one-account').hidden = !severalAccounts;
   backupTarget = { device };
   showBackup('');
   backupDialog.showModal();

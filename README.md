@@ -131,6 +131,7 @@ The suite plan takes precedence over historical records in `handoff/` and
 - [collie-barkup](https://github.com/0cwa/collie-barkup) — Encrypted V2 backup sidecar
 - [collie-howl](https://github.com/0cwa/collie-howl) — Write-only encrypted debug-log drop box
 - [Collieglot](https://github.com/0cwa/Collieglot) — On-device Android translation companion
+- [SpeechDog](https://github.com/0cwa/SpeechDog) — On-device offline speech-to-text companion for Android
 - [collie-release-engineering](https://github.com/0cwa/collie-release-engineering) — Release engineering and F-Droid repo
 
 ## Community and contributing

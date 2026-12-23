@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>im.collie.Pack</id>
   <name>Collie Pack</name>
-  <summary>Self-hosted push notifications for Collie on Linux/KDE</summary>
+  <summary>Self-hosted push notifications and relay</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>AGPL-3.0-or-later</project_license>
   <description>

@@ -798,14 +798,36 @@ async fn barkup_offer_phone(
             receiver_id,
         };
         // Barkup gets 3 seconds and CollieSocket 20.
-        let reply = client::request(&dirs, &request, Duration::from_secs(30))?;
-        reply
-            .detail
-            .filter(|_| reply.ok)
-            .ok_or_else(|| reply.error.unwrap_or_else(|| "no_answer".into()))
+        offer_answer(client::request(&dirs, &request, Duration::from_secs(30)))
     })
     .await
-    .map_err(|error| error.to_string())?
+    .unwrap_or_else(|_| Err("no_answer".into()))
+}
+
+/// Without an answer the push may already have been sent. Only the supervisor can say that it was not.
+fn offer_answer(reply: Result<pack_core::proto::Reply, String>) -> Result<Value, String> {
+    let reply = reply.map_err(|_| "no_answer")?;
+    reply
+        .detail
+        .filter(|_| reply.ok)
+        .ok_or_else(|| reply.error.unwrap_or_else(|| "no_answer".into()))
+}
+
+#[cfg(test)]
+#[test]
+fn a_lost_answer_never_claims_that_nothing_was_sent() {
+    use pack_core::proto::Reply;
+    let lost = offer_answer(Err("Resource temporarily unavailable (os error 11)".into()));
+    assert_eq!(lost.unwrap_err(), "no_answer");
+    assert_eq!(offer_answer(Ok(Reply::default())).unwrap_err(), "no_answer");
+    let refused = offer_answer(Ok(Reply::err("receiver_inactive")));
+    assert_eq!(refused.unwrap_err(), "receiver_inactive");
+    let sent = Reply {
+        ok: true,
+        detail: Some(Value::Null),
+        ..Default::default()
+    };
+    assert_eq!(offer_answer(Ok(sent)), Ok(Value::Null));
 }
 
 #[tauri::command]

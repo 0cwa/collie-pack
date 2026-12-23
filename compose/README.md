@@ -212,6 +212,9 @@ Open the notification on the phone and type that number. `provider_accepted`
 means that the push server took the request, not that the phone received it. If
 nothing arrives, run the command again or scan the QR code above.
 
+If CollieSocket runs on a computer that you trust less than the backup server,
+scan the QR code instead.
+
 Use one account per backup folder: every paired device uses the same folder.
 
 With Quadlet, the same pipe is:

@@ -1,7 +1,7 @@
 //! Desktop-only backup service and its local pairing bootstrap.
 use crate::{
     paths::{Bins, Dirs, BARKUP_PORT},
-    proto::{BarkupOffer, BarkupStatus, SidecarStatus},
+    proto::{BarkupDevice, BarkupOffer, BarkupStatus, SidecarStatus},
     sidecar::{Sidecar, Spec},
     supervisor::{owns_listener, BACKOFF, MAX_BACKOFF},
 };
@@ -221,6 +221,48 @@ impl Barkup {
         *self.service.lock().unwrap() = None;
     }
 
+    /// Run one short Barkup command. `None` means that Barkup reported a failure.
+    fn run(&self, args: &[&str], phone: bool) -> Result<Option<Vec<u8>>, String> {
+        let mut command = crate::process::command(&self.binary);
+        let mut child = crate::process::clear_environment(command.args(args))
+            .envs(self.environment(phone)?)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "Could not start Collie Barkup.")?;
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => return Ok(None),
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("Collie Barkup did not answer in time. Try again.".into());
+                }
+            }
+        }
+        // An offer or a list of a few hundred devices fits in the pipe.
+        let mut output = Vec::new();
+        child
+            .stdout
+            .take()
+            .unwrap()
+            .take(64 * 1024)
+            .read_to_end(&mut output)
+            .map_err(|_| "Could not read the answer from Collie Barkup.")?;
+        Ok(Some(output))
+    }
+
+    pub fn devices(&self) -> Result<Vec<BarkupDevice>, String> {
+        let output = self
+            .run(&["devices", "list"], false)?
+            .ok_or("Collie Barkup could not list its devices.")?;
+        Ok(parse_devices(&String::from_utf8_lossy(&output)))
+    }
+
     pub fn pair(&self, phone: bool) -> Result<BarkupOffer, String> {
         let service = self.service.lock().unwrap();
         if !service
@@ -245,45 +287,16 @@ impl Barkup {
         {
             return Err("Remote backup access is unavailable. Check that local port 18084 is free, or turn off remote access to pair privately.".into());
         }
-        let mut command = crate::process::command(&self.binary);
-        command.args(["pair", "create"]);
-        if phone {
-            command.arg("--phone");
+        let args: &[&str] = if phone {
+            &["pair", "create", "--phone"]
         } else {
-            command.args(["--url", &url]);
-        }
-        let mut child = crate::process::clear_environment(&mut command)
-            .envs(self.environment(phone)?)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .stdout(Stdio::piped())
-            .spawn()
-            .map_err(|_| "Could not start Collie Barkup pairing.")?;
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match child.try_wait() {
-                Ok(Some(status)) if status.success() => break,
-                Ok(Some(_)) if phone => return Err("Could not verify a private backup listener. Connect to your LAN or Tailscale and check that TCP port 18083 is free.".into()),
-                Ok(Some(_)) => return Err("Could not create a local Barkup pairing offer.".into()),
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(
-                        "Creating the Barkup pairing offer timed out. Try again.".into(),
-                    );
-                }
-            }
-        }
-        // The pinned CLI writes a single small JSON object, which fits in the pipe.
-        let mut output = Vec::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(4097)
-            .read_to_end(&mut output)
-            .map_err(|_| "Could not read the local Barkup pairing offer.")?;
+            &["pair", "create", "--url", &url]
+        };
+        let output = self.run(args, phone)?.ok_or(if phone {
+            "Could not verify a private backup listener. Connect to your LAN or Tailscale and check that TCP port 18083 is free."
+        } else {
+            "Could not create a local Barkup pairing offer."
+        })?;
         let mut offer: BarkupOffer = serde_json::from_slice(&output)
             .map_err(|_| "Collie Barkup returned an invalid pairing offer.")?;
         let valid_route = if phone {
@@ -304,6 +317,20 @@ impl Barkup {
         offer.tunnel = if phone { self.tunnel_origin() } else { None };
         Ok(offer)
     }
+}
+
+/// Barkup prints one `id<TAB>label<TAB>state` line for each device. A label cannot contain a tab.
+fn parse_devices(list: &str) -> Vec<BarkupDevice> {
+    list.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            Some(BarkupDevice {
+                id: fields.next()?.to_owned(),
+                label: fields.next()?.to_owned(),
+                active: fields.next()? == "active",
+            })
+        })
+        .collect()
 }
 
 #[cfg(unix)]
@@ -412,6 +439,17 @@ mod tests {
         fs::create_dir(&service.flag).unwrap();
         assert!(service.restrict_to(None).is_err());
         assert!(service.tunnel_origin().is_none());
+    }
+
+    #[test]
+    fn device_list_keeps_names_and_revoked_devices_apart() {
+        let devices = parse_devices("a1\tMy phone\tactive\nb2\tOld phone\trevoked\nunexpected\n");
+        let seen: Vec<_> = devices
+            .iter()
+            .map(|d| (d.id.as_str(), d.label.as_str(), d.active))
+            .collect();
+        assert_eq!(seen, [("a1", "My phone", true), ("b2", "Old phone", false)]);
+        assert!(parse_devices("").is_empty());
     }
 
     #[test]

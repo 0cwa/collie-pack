@@ -93,6 +93,14 @@ pub enum Request {
     },
     BarkupPairCreate,
     BarkupPhonePair,
+    /// Send a new phone offer to a phone that is already connected. `detail` holds the number to type there, when it
+    /// expires and the devices paired before, never the offer. It does not turn on phone access.
+    BarkupOfferPhone {
+        account_id: String,
+        receiver_id: String,
+    },
+    /// List the devices paired with the backup server.
+    BarkupDevices,
     /// Check the public URL from the outside. The reply carries a [`crate::remote::Check`] in `detail`.
     CheckRoute,
     /// Return the Pack host's fixed log locations only when explicitly requested.
@@ -175,6 +183,13 @@ pub struct BarkupOffer {
     pub url: String,
     pub token: String,
     pub expires_at: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct BarkupDevice {
+    pub id: String,
+    pub label: String,
+    pub active: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

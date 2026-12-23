@@ -3,6 +3,7 @@
 #[cfg(all(feature = "desktop", target_os = "linux"))]
 use crate::kup::{Current, Kup};
 use crate::{
+    backup_offer,
     barkup::Barkup,
     enrollment, molly, pairing,
     paths::{whistle_url, Bins, Dirs, Settings},
@@ -521,6 +522,7 @@ struct RemoteRun {
     tunnel: Option<Sidecar>,
 }
 
+const NO_BARKUP: &str = "Collie Barkup is available only in the Pack desktop app.";
 pub(crate) const BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) const MAX_BACKOFF: Duration = Duration::from_secs(30);
 
@@ -1642,6 +1644,20 @@ impl Supervisor {
         Ok(reply)
     }
 
+    /// Give one connected phone a new backup offer. The offer itself stays in this function.
+    fn offer_backup(&self, account: &str, receiver: &str) -> Result<serde_json::Value, String> {
+        let barkup = self.barkup.as_ref().ok_or(NO_BARKUP)?;
+        let env = self.services.lock().unwrap().relay_env.clone();
+        let offer = barkup.pair(true)?;
+        let devices = barkup.devices()?;
+        let code = backup_offer::send(&self.dirs, &self.bins, &env, &offer, account, receiver)?;
+        Ok(serde_json::json!({
+            "confirmation_code": code,
+            "expires_at": offer.expires_at,
+            "devices": devices,
+        }))
+    }
+
     fn handle(&self, req: Request) -> Reply {
         match req {
             Request::SetMolly {
@@ -2052,7 +2068,7 @@ impl Supervisor {
                 tunnel,
             } => {
                 let Some(barkup) = &self.barkup else {
-                    return Reply::err("Collie Barkup is available only in the Pack desktop app.");
+                    return Reply::err(NO_BARKUP);
                 };
                 let _change = self.changes.lock().unwrap();
                 if self.stop.load(Ordering::SeqCst) {
@@ -2088,7 +2104,26 @@ impl Supervisor {
                     ..Default::default()
                 },
                 Some(Err(error)) => Reply::err(error),
-                None => Reply::err("Collie Barkup is available only in the Pack desktop app."),
+                None => Reply::err(NO_BARKUP),
+            },
+            Request::BarkupOfferPhone {
+                account_id,
+                receiver_id,
+            } => self
+                .offer_backup(&account_id, &receiver_id)
+                .map_or_else(Reply::err, |detail| Reply {
+                    ok: true,
+                    detail: Some(detail),
+                    ..Default::default()
+                }),
+            Request::BarkupDevices => match self.barkup.as_ref().map(Barkup::devices) {
+                Some(Ok(devices)) => Reply {
+                    ok: true,
+                    detail: serde_json::to_value(devices).ok(),
+                    ..Default::default()
+                },
+                Some(Err(error)) => Reply::err(error),
+                None => Reply::err(NO_BARKUP),
             },
             Request::CheckRoute => {
                 let saved = {

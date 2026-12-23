@@ -1660,17 +1660,19 @@ impl Supervisor {
         check_paused()?;
         let (offer, line) = barkup.pair(true)?;
         // Settings may have changed while Barkup made the offer. SetRelay and SetBarkup need this lock before they
-        // answer, and Stop sets its flag first, so a pause or stop that was already reported is seen here.
+        // answer, so a pause or stop of Barkup that was already reported is seen here.
         let env = {
             let services = self.services.lock().unwrap();
-            if self.stop.load(Ordering::SeqCst) {
-                return Err(STOPPING.into());
-            }
             check_paused()?;
             if !barkup.phone_ready() {
                 return Err("Phone backups were turned off or are restarting, so nothing was sent. Try again.".into());
             }
-            services.relay_env.clone()
+            let env = services.relay_env.clone();
+            // Stop does not wait for this lock, and the check above can take a moment. So this comes last.
+            if self.stop.load(Ordering::SeqCst) {
+                return Err(STOPPING.into());
+            }
+            env
         };
         let code = backup_offer::send(&self.dirs, &self.bins, &env, &line, account, receiver)?;
         Ok(serde_json::json!({

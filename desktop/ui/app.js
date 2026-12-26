@@ -10,7 +10,7 @@ let webAuthRejected = false;
 let webAuthEpoch = 0;
 let webAuthVerifying = false;
 let webAuthAttemptId = 0;
-let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stopped' | 'running'
+let hostingState = 'loading'; // 'loading' | 'auth_required' | 'auth_rejected' | 'unreachable' | 'stop_unconfirmed' | 'stopped' | 'running'
 const webSignIn = document.getElementById('web-sign-in');
 const $ = (id) => document.getElementById(id);
 for (const group of Object.values(packText)) {
@@ -1501,6 +1501,7 @@ let hosting;
 let hostingStatusAt = 0;
 let hostingStatusUncertain = false;
 let stopAwaitingConfirmation = false;
+let stopConnectionError = '';
 const pendingActions = new Set();
 let pairingRetirementBusy = false;
 let hostingPollSeq = 0;
@@ -1511,8 +1512,9 @@ function syncHostControls() {
   const lifecycle = pendingActions.has('lifecycle');
   const route = pendingActions.has('route');
   const local = pendingActions.has('local');
-  const any = pendingActions.size > 0 || kupBusy || hostingStatusUncertain || pairingRetirementBusy;
-  $('start-stop').disabled = any;
+  const busy = pendingActions.size > 0 || kupBusy || pairingRetirementBusy;
+  const any = busy || hostingStatusUncertain;
+  $('start-stop').disabled = busy || (hostingStatusUncertain && !stopConnectionError);
   $('relay-toggle').disabled = any || !hosting;
   $('local-toggle').disabled = any || !hosting;
   for (const id of ['remote-clear', 'remote-change']) if ($(id)) $(id).disabled = any;
@@ -1635,7 +1637,7 @@ function showHosting(st) {
   };
   customize('relay-toggle', !!st, st?.relay_enabled ? t('Pause CollieSocket') : t('Resume CollieSocket'));
   customize('local-toggle', !!st, local ? t('Turn off local server') : t('Turn on local server'));
-  customize('start-stop', desktopTransport || (!!webToken && !['loading', 'unreachable'].includes(hostingState)), st ? t('Stop all background services') : t('Start background services'));
+  customize('start-stop', desktopTransport || (!!webToken && !['loading', 'unreachable'].includes(hostingState)), st && !stopConnectionError ? t('Stop all background services') : t('Start background services'));
 
   const bgText = hostingState === 'loading' ? t('Checking background services…')
     : hostingState === 'auth_required' ? t('Sign in with the session token printed by collie-pack-headless web to manage background services.')
@@ -1649,7 +1651,7 @@ function showHosting(st) {
     : (desktopTransport
       ? t('Background services are stopped for this session. Start them here, or reopen Pack to start them again (start at login also starts them on your next login if enabled).')
       : t('Background services are stopped for this session. Select Start background services to start hosting again.'));
-  say($('background-state'), bgText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'note background-state bad' : 'note background-state');
+  say($('background-state'), stopConnectionError ? `${bgText} ${stopConnectionError}` : bgText, hostingState === 'auth_rejected' || hostingState === 'unreachable' ? 'note background-state bad' : 'note background-state');
 
   showDevices(st);
   showRemote(remote, !!st);
@@ -1976,6 +1978,8 @@ async function refreshHosting({ force = false, expectedEpoch } = {}) {
     hostingState = st ? 'running' : 'stopped';
     hostingStatusAt = Date.now();
     hostingStatusUncertain = false;
+    stopConnectionError = '';
+    if (st && st.supervisor_pid !== hosting?.supervisor_pid) stopAwaitingConfirmation = false;
     if (stopAwaitingConfirmation && !st) {
       stopAwaitingConfirmation = false;
       feedback('services-message', desktopTransport
@@ -1988,16 +1992,20 @@ async function refreshHosting({ force = false, expectedEpoch } = {}) {
     if (error?.code === 'stale_auth' || pollId !== hostingPollSeq
       || (!force && startStateEpoch !== hostingStateEpoch) || pendingActions.size > 0
       || (expectedEpoch !== undefined && expectedEpoch !== webAuthEpoch)) return 'stale';
+    // Every native socket connection failure has this prefix, even permission errors.
+    // After an accepted Stop, allow an explicit restart without claiming shutdown finished.
+    const detail = errorDetail(error);
+    stopConnectionError = desktopTransport && stopAwaitingConfirmation
+      ? detail.match(/^the supervisor is not running \((.+)\)$/)?.[1] || '' : '';
     hostingState = error?.code === 'auth_rejected' ? 'auth_rejected'
       : error?.code === 'unreachable' ? 'unreachable'
       : error?.code === 'auth_required' ? 'auth_required'
-      : errorDetail(error).includes('supervisor is not running') ? 'stopped'
+      : stopConnectionError ? 'stop_unconfirmed'
+      : detail.includes('supervisor is not running') ? 'stopped'
       : hosting ? hostingState : 'unreachable';
-    if (stopAwaitingConfirmation && hostingState === 'stopped') {
+    if (!desktopTransport && stopAwaitingConfirmation && hostingState === 'stopped') {
       stopAwaitingConfirmation = false;
-      feedback('services-message', desktopTransport
-        ? t('Background services stopped for this session. Reopening Collie Pack or logging in with start at login enabled will start them again.')
-        : t('Background services stopped for this session.'), 'ok');
+      feedback('services-message', t('Background services stopped for this session.'), 'ok');
     }
     if (pendingActions.size === 0) {
       if (error?.code === 'auth_rejected' || error?.code === 'auth_required') {
@@ -2036,6 +2044,8 @@ async function hostAction(scope, button, message, command, args, copy = {}) {
       feedback(message, t('Stop request accepted. Waiting for the supervisor to confirm that services stopped.'));
     } else if (command === 'start_hosting') {
       const current = await invoke('supervisor_status');
+      stopAwaitingConfirmation = false;
+      stopConnectionError = '';
       hostingState = current ? 'running' : 'stopped';
       showHosting(current);
     }
@@ -2085,8 +2095,15 @@ $('local-toggle').addEventListener('click', ({ currentTarget }) => {
 });
 $('start-stop').addEventListener('click', async ({ currentTarget }) => {
   if (pendingActions.size || kupBusy) return;
-  const stopping = !!hosting;
-  if (stopping) {
+  const stopping = !!hosting && !stopConnectionError;
+  if (stopConnectionError) {
+    const confirmed = await confirmAction({
+      title: t('Start background services'), confirmLabel: t('Start background services'), trigger: currentTarget,
+      guard: () => !!stopConnectionError,
+      paragraphs: [t('Pack could not confirm that services stopped. Starting them uses your saved settings, including any public access you enabled.')]
+    });
+    if (!confirmed || !stopConnectionError) return;
+  } else if (stopping) {
     const supervisorPid = hosting?.supervisor_pid;
     const confirmed = await confirmAction({
       title: t('Stop background services for this session?'),

@@ -1020,7 +1020,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#setup-external-option').hidden"), true, 'setup navigation must not relax endpoint policy');
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
-  await click('#hosting details summary');
+  await click('.socket-service details summary');
   assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted alerts without message text/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   phoneProvider = 'unverified';

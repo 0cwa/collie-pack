@@ -1251,6 +1251,40 @@ try {
   await waitFor(() => evaluate("document.querySelector('#bg-text').textContent.includes('earlier in this session')"),
     'a portal error after an answer was incorrectly treated as a previous-session answer');
   assert.doesNotMatch(await evaluate("document.querySelector('#bg-text').textContent"), /from an earlier session/);
+  // The desktop supervisor disappears after accepting Stop. Its next status rejects instead of returning null.
+  await evaluate(`{
+    const originalInvoke = window.__TAURI__.core.invoke;
+    window.lifecycleCalls = [];
+    window.__TAURI__.core.invoke = async (command, args) => {
+      if (command === 'stop_hosting' || command === 'start_hosting') {
+        lifecycleCalls.push(command);
+        return null;
+      }
+      if (command === 'supervisor_status' && lifecycleCalls.at(-1) === 'stop_hosting') {
+        throw window.socketError || 'the supervisor is not running (No such file or directory (os error 2))';
+      }
+      return originalInvoke(command, args);
+    };
+    location.hash = 'hosting';
+  }`);
+  await waitFor(() => evaluate("view === 'hosting' && !$('start-stop').disabled"), 'desktop services were not ready');
+  await evaluate("$('start-stop').click(); $('confirm-ok').click()");
+  await waitFor(() => evaluate("$('start-stop').textContent === 'Start background services' && !$('start-stop').disabled"),
+    'desktop Stop left a disabled Stop button after the supervisor exited');
+  await evaluate("window.socketError = 'the supervisor is not running (Permission denied (os error 13))'; refreshHosting({ force: true })");
+  const socketMessage = await evaluate("$('background-state').textContent");
+  assert.match(socketMessage, /unknown.*Permission denied/);
+  assert.doesNotMatch(socketMessage, /supervisor is not running/);
+  assert.equal(await evaluate("$('barkup-phone').disabled && $('remote-save').disabled && $('relay-toggle').disabled"), true);
+  await evaluate("$('start-stop').click(); $('confirm-cancel').click()");
+  assert.deepEqual(await evaluate('lifecycleCalls'), ['stop_hosting']);
+  await evaluate("$('start-stop').click()");
+  assert.match(await evaluate("$('confirm-dialog').innerText"), /public access/);
+  await evaluate("$('confirm-ok').click()");
+  await waitFor(() => evaluate("hostingState === 'running' && !$('barkup-phone').disabled"), 'desktop restart did not restore backup controls');
+  assert.deepEqual(await evaluate('lifecycleCalls'), ['stop_hosting', 'start_hosting']);
+  await evaluate("location.hash = 'kup'");
+
   backgroundStatus = { ...backgroundStatus, outcome: null, error: null, last_answered_this_session: false };
   await cdp('Page.reload', { ignoreCache: true });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#bg-text').textContent.includes('Last desktop response from an earlier session')"),

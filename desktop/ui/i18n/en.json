@@ -533,6 +533,7 @@
   "Local KDE push server turned off.": "Local KDE push server turned off.",
   "Could not start the local KDE push server": "Could not start the local KDE push server",
   "Could not stop the local KDE push server": "Could not stop the local KDE push server",
+  "Pack could not confirm that services stopped. Starting them uses your saved settings, including any public access you enabled.": "Pack could not confirm that services stopped. Starting them uses your saved settings, including any public access you enabled.",
   "Stop background services for this session?": "Stop background services for this session?",
   "Stop services": "Stop services",
   "This stops CollieSocket, any running Collie Whistle push servers, Pack-managed tunnels, and Collie Barkup and the system tray icon.": "This stops CollieSocket, any running Collie Whistle push servers, Pack-managed tunnels, and Collie Barkup and the system tray icon.",

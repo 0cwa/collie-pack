@@ -269,8 +269,10 @@ const server = http.createServer(async (req, res) => {
   if (!allowed.has(file) && !/^i18n\/[\w-]+\.json$/.test(file)) { res.writeHead(404); return res.end(); }
   let contents = await readFile(path.join(root, 'desktop/ui', file));
   if (file === 'index.html' && requestUrl.searchParams.has('desktop-proof')) {
-    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: true,
-      barkup: { available: true, enabled: true, phone: true, service: { responding: true, pid: 123 }, data_dir: '/example/backups' } });
+    const clean = requestUrl.searchParams.get('desktop-proof') === 'clean';
+    const syntheticStatus = JSON.stringify({ ...status(), local_provider_enabled: !clean,
+      barkup: clean ? { available: true, enabled: false, phone: false, tunnel: false, service: null } : {
+        available: true, enabled: true, phone: true, service: { responding: true, pid: 123 }, data_dir: '/example/backups' } });
     const syntheticBackground = JSON.stringify(backgroundStatus);
     const phones = ['linked', 'unlinked'].map((state, index) => ({
       account_id: '11111111-1111-4111-8111-111111111111',
@@ -292,7 +294,7 @@ const server = http.createServer(async (req, res) => {
       }] }),
       remotePhone(2, { lock_allowed: false })
     ];
-    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command.startsWith('remote_')){(window.remoteCalls??=[]).push([command,args]);if(command==='remote_phones')return window.remotePhonesFixture??${JSON.stringify(remotePhones)};if(command==='remote_add_phone')return {code:'c3ludGhldGljLXB1YmxpYy1rZXktZm9yLXRoZS10ZXN0',fingerprint:'0123-4567-89AB-CDEF-0123-4567',size:32,path:'M1 1h30v30h-30z'};return {}}if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args);return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
+    const prelude = `<script>window.__proofBackgroundStatus=${syntheticBackground};window.__proofStatus=${syntheticStatus};window.__TAURI__={core:{invoke:async(command,args)=>{if(command==='recovery_targets')return ${JSON.stringify(phones)};if(command==='recovery_endpoint')return null;if(command.startsWith('remote_')){(window.remoteCalls??=[]).push([command,args]);if(command==='remote_phones')return window.remotePhonesFixture??${JSON.stringify(remotePhones)};if(command==='remote_add_phone')return {code:'c3ludGhldGljLXB1YmxpYy1rZXktZm9yLXRoZS10ZXN0',fingerprint:'0123-4567-89AB-CDEF-0123-4567',size:32,path:'M1 1h30v30h-30z'};return {}}if(command==='recovery_key_info')return {public_key:'Synthetic public key',fingerprint:'Example fingerprint'};if(command==='supervisor_status')return window.__proofStatus;if(command==='set_barkup'){window.lastBackup=args;Object.assign(window.__proofStatus.barkup,args,{service:args.enabled?{responding:true,pid:123}:null});return window.__proofStatus}if(command==='background_status')return window.__proofBackgroundStatus;if(command==='barkup_phone_pair'){await new Promise(resolve=>window.finishPhoneQr=resolve);return {size:32,path:'M1 1h1v1h-1z',expires_at:new Date(Date.now()+600000).toISOString()}}if(command==='barkup_pair_create')return {token:'fixture-only',expires_at:new Date(Date.now()+600000).toISOString()};if(command==='kup_status')return {state:'not_running'};throw new Error('synthetic desktop fixture has no '+command+' response')}}};</script>`;
     contents = contents.toString('utf8').replace('<script src="i18n.js"></script>', `${prelude}<script src="i18n.js"></script>`);
   }
   const type = file.endsWith('.js') ? 'text/javascript'
@@ -399,6 +401,29 @@ try {
   await cdp('Page.enable');
   await cdp('Runtime.enable');
   await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  // A new desktop install can back up directly, with no notification account or public route.
+  await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/?desktop-proof=clean#hosting` });
+  await waitFor(() => evaluate("document.readyState === 'complete' && window.__proofStatus && !$('barkup-phone').disabled"), 'phone backup was not offered');
+  assert.equal(await evaluate("[...document.querySelectorAll('#hosting article button, #hosting article a')].find(el => el.getClientRects().length)?.id"), 'barkup-phone');
+  assert.deepEqual(await evaluate("[hosting.devices, hosting.remote, hosting.barkup.enabled, $('barkup-access').hidden]"), [[], null, false, true]);
+  await screenshot('backup-first-run');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await evaluate("document.documentElement.scrollWidth <= innerWidth && $('barkup-phone').getBoundingClientRect().bottom <= innerHeight"), true);
+  await screenshot('backup-first-run-narrow');
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate("$('barkup-phone').click()");
+  await waitFor(() => evaluate("!$('barkup-phone').disabled && $('barkup-phone').textContent === 'Pair a phone'"), 'private access did not start');
+  assert.deepEqual(await evaluate("window.lastBackup"), { enabled: true, phone: true, tunnel: false });
+  await evaluate("$('barkup-phone').click(); window.finishPhoneQr()");
+  await waitFor(() => evaluate("!$('barkup-phone-box').hidden && !!$('barkup-qr').querySelector('path')"), 'missing backup QR');
+  assert.match(await evaluate("$('barkup-phone-box').innerText"), /Settings → Backups → Back up to my computer → Scan QR code.*Pair and enable.*recovery key.*Back up now/s);
+  await evaluate("$('barkup-phone').click()");
+  assert.deepEqual(await evaluate("[$('barkup-qr').childElementCount, $('barkup-phone-box').hidden, $('barkup-tunnel').checked, hosting.devices, hosting.barkup.phone]"),
+    [0, true, false, [], true], 'hiding the code changed private access or left the code visible');
+  await screenshot('backup-configured');
+  await evaluate("document.querySelector('.barkup-service details').open = true");
+  assert.match(await evaluate("document.querySelector('.barkup-service').innerText"), /same backup folder.*Restore on-device backup → Restore from computer/s);
+
   await cdp('Page.navigate', { url: `http://127.0.0.1:${serverPort}/#hosting` });
   await waitFor(() => evaluate("document.readyState === 'complete' && document.querySelector('#pair-new')?.disabled"), 'Pair phone was available before sign-in');
   await waitFor(() => evaluate("document.querySelector('header img').naturalWidth > 0"), 'Pack icon did not load');
@@ -454,7 +479,8 @@ try {
   await waitFor(() => evaluate("document.querySelector('#web-auth').hidden && document.querySelector('#web-sign-in').hidden"), 'web sign-in did not allow retry after an invalid token');
   await waitFor(() => evaluate("!document.querySelector('#setup-cta').hidden"), 'verified unpaired status did not offer guided setup');
   assert.equal(await evaluate("[...document.querySelectorAll('nav a')].slice(0,3).map(a => a.hash).join(',')"), '#hosting,#enroll,#remote');
-  assert.equal(await evaluate("document.querySelector('#hosting article a').hash"), '#enroll/add');
+  assert.equal(await evaluate("document.querySelector('#setup-cta a').hash"), '#enroll/add');
+  assert.equal(await evaluate("document.querySelector('.barkup-service').hidden"), true);
   assert.match(await evaluate("document.querySelector('#barkup-title').textContent"), /Experimental/);
   assert.equal(await evaluate("$('use-molly').hidden && !document.querySelector('.mirror-open').getClientRects().length"), true);
   await screenshot('first-run');
@@ -493,7 +519,7 @@ try {
   await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Continue phone setup' && document.querySelector('#start-phone-setup').hash === '#setup/ntfy'"), 'a ready saved route did not continue at the ntfy step');
   remote = null;
   await evaluate('refreshHosting({force:true})');
-  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Guided phone setup'"), 'clearing the temporary fixture did not restore first-run setup');
+  await waitFor(() => evaluate("document.querySelector('#start-phone-setup').textContent === 'Set up phone notifications'"), 'clearing the temporary fixture did not restore first-run setup');
   remote = { public_url: 'https://push.example.test', endpoint_policy: 'allow_external', active: true,
     route: { kind: 'url', url: 'https://push.example.test' }, tls_ends: 'Your HTTPS proxy', provider: { state: 'running', responding: true } };
   const routeBeforeExternalSetup = JSON.stringify(remote);
@@ -920,6 +946,7 @@ try {
   await waitFor(() => evaluate("!document.querySelector('#setup-panel-ntfy').hidden"), 'managed ntfy setup did not open');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-url').textContent"), 'https://push.example.test');
   assert.equal(await evaluate("document.querySelector('#setup-ntfy-password').textContent"), '••••••');
+  assert.match(await evaluate("$('setup-ntfy-managed').innerText"), /ntfy.*Manage users.*Collie Fetch.*Subscriber password.*as the token.*No username is needed/s);
   delayPhoneLogin = true;
   await click('#setup-password-show');
   await waitFor(() => apiCalls.includes('phone_login'), 'password reveal did not use the authenticated password command');
@@ -993,7 +1020,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#setup-external-option').hidden"), true, 'setup navigation must not relax endpoint policy');
   await click('nav a[href="#hosting"]');
   await waitFor(() => evaluate("!document.querySelector('#hosting').hidden"), 'Overview did not open');
-  await click('#hosting details summary');
+  await click('.socket-service details summary');
   assert.match(await evaluate("document.querySelector('#hosting').innerText"), /Legacy MollySocket sends unencrypted alerts without message text/);
   assert.match(await evaluate("document.querySelector('#relay-endpoints').innerText"), /https:\/\/push\.example\.test/);
   phoneProvider = 'unverified';
@@ -1292,6 +1319,7 @@ try {
   await waitFor(() => evaluate("!!window.finishPhoneQr"), 'second phone QR was not requested');
   await evaluate('window.finishPhoneQr()');
   await waitFor(() => evaluate("!document.querySelector('#barkup-phone-box').hidden"), 'second phone QR did not appear');
+  await click('#barkup-access summary');
   for (const tunnel of [true, false]) {
     await click('#barkup-tunnel');
     await waitFor(() => evaluate(`window.lastBackup?.tunnel === ${tunnel} && !document.querySelector('#barkup-tunnel').disabled`), 'backup access did not settle');

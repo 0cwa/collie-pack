@@ -1594,10 +1594,10 @@ function showHosting(st) {
     const configured = !!remote;
     const ready = configured && remote.active !== false && remote.provider?.responding === true;
     $('setup-cta-copy').textContent = configured
-      ? ready ? t('Pack’s push server is ready at {url}. Continue by configuring ntfy.', { url: remote.public_url })
-        : t('Pack’s push server is saved at {url}, but is unavailable. Recover it before configuring ntfy.', { url: remote.public_url })
+      ? ready ? t('Pack’s push server is ready at {url}. Continue with ntfy or Collie Fetch.', { url: remote.public_url })
+        : t('Pack’s push server is saved at {url}, but is unavailable. Recover it before configuring your distributor.', { url: remote.public_url })
       : t('Already using ntfy? You can keep your push server.');
-    $('start-phone-setup').textContent = configured && ready ? t('Continue phone setup') : configured ? t('Recover phone setup') : t('Guided phone setup');
+    $('start-phone-setup').textContent = configured && ready ? t('Continue phone setup') : configured ? t('Recover phone setup') : t('Set up phone notifications');
     $('start-phone-setup').href = setupHash(configured && ready ? 'ntfy' : 'pushes');
   }
 
@@ -1691,7 +1691,7 @@ function showBarkup(st) {
   $('barkup-details').hidden = !barkup;
   $('barkup-location').hidden = !barkup;
   $('barkup-path').textContent = barkup?.data_dir || '';
-  $('barkup-toggle').textContent = barkup?.enabled ? t('Stop backup server') : t('Start for local apps only');
+  $('barkup-toggle').textContent = barkup?.enabled ? t('Stop backups') : t('Start for local apps only');
   $('barkup-help').hidden = !!barkup?.enabled;
   $('barkup-phone').hidden = !!barkup?.enabled && !barkup.phone;
   $('barkup-phone').textContent = !barkup?.enabled ? t('Enable phone backups')
@@ -1702,11 +1702,12 @@ function showBarkup(st) {
   const origin = st?.remote?.public_url;
   $('barkup-access').hidden = !barkup?.enabled || !barkup.phone;
   tunnel.checked = barkup?.tunnel === true;
+  $('barkup-access-summary').textContent = tunnel.checked ? t('Backups away from home are on') : t('Backups away from home');
   tunnel.disabled = $('barkup-toggle').disabled || (!origin && !tunnel.checked);
   $('barkup-route').hidden = !!origin;
   $('barkup-tunnel-help').textContent = origin
     ? t('Use your notification tunnel at {origin} for encrypted backups. Scan a fresh QR after enabling access or changing the hostname.', { origin })
-    : t('Set up a public notification route first. Private network backups do not need a tunnel.');
+    : t('To back up away from home, set up public access first.');
   const route = tunnel.checked ? origin : null;
   if (route !== barkupRoute) clearBarkupOffer();
   barkupRoute = route;
@@ -1741,7 +1742,7 @@ $('barkup-toggle').addEventListener('click', () => {
   clearBarkupOffer();
   hostAction('barkup', $('barkup-toggle'), 'barkup-message', 'set_barkup', { enabled: turningOn }, {
     success: turningOn
-      ? t('Open local setup to connect a backup app.')
+      ? t('Choose Connect a local app to create a code.')
       : t('Server stopped. Your backups are still on this computer.'),
     failurePrefix: turningOn ? t('Could not turn on Collie Barkup') : t('Could not turn off Collie Barkup')
   });
@@ -3087,7 +3088,7 @@ async function newPairing() {
     $('pair-box').hidden = false;
     $('pair-route-help').hidden = false;
     const confirmLabel = intent === 'add_receiver' ? t('Add device') : t('Pair');
-    feedback('pair-msg', t('In Collie IM, open Settings → Notifications → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap {confirmLabel}. Keep the code private.', { confirmLabel }), 'ok');
+    feedback('pair-msg', t('In Collie IM, open Settings → Notifications → Delivery service → UnifiedPush → Configure UnifiedPush → CollieSocket or MollySocket. Scan this QR code or choose “Copy pairing offer” below and paste it in Collie IM, then tap {confirmLabel}. Keep the code private.', { confirmLabel }), 'ok');
     pairingSignal = { offer_seq: detail.signal?.offer_seq || 0, rejected_seq: detail.signal?.rejected_seq || 0, error: null };
     pairingFinishWaits = 0;
     $('pair-route-help').textContent = detail.transport === 'signal'

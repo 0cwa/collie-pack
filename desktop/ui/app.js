@@ -1850,6 +1850,8 @@ function forgetBackupNumber() {
 function showBackup(text, cls = '', retry = false) {
   forgetBackupNumber();
   feedback('backup-status', text, cls);
+  // Hiding the focused action would leave keyboard focus nowhere.
+  if (!retry && [$('backup-retry'), $('backup-qr')].includes(document.activeElement)) $('backup-close').focus();
   $('backup-retry').hidden = $('backup-qr').hidden = !retry;
   $('backup-retry').classList.remove('secondary');
 }
@@ -1930,6 +1932,7 @@ async function offerBackup() {
     $('backup-code').textContent = offer.confirmation_code;
     $('backup-code').setAttribute('aria-label', [...offer.confirmation_code].join(' '));
     $('backup-number').hidden = false;
+    requestAnimationFrame(() => { backupDialog.scrollTop = 0; }); // A short window may have scrolled down to the focused action.
     checkBackupServices();
     updateBackupClock();
   } catch (error) {

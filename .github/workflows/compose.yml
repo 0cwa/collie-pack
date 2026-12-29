@@ -51,7 +51,7 @@ jobs:
             tag: 50367c56edce
           - name: barkup
             file: Containerfile.barkup
-            tag: 5a8fc53fa070
+            tag: 44b53f13f3a8
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"
@@ -332,7 +332,7 @@ jobs:
             tag: 50367c56edce
           - name: barkup
             file: Containerfile.barkup
-            tag: 5a8fc53fa070
+            tag: 44b53f13f3a8
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"

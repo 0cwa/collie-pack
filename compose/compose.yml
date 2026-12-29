@@ -59,7 +59,7 @@ services:
     networks: [pack]
 
   barkup:
-    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-barkup:5a8fc53fa070
+    image: ${IMAGE_REGISTRY:-localhost}/collie-pack-barkup:44b53f13f3a8
     pull_policy: ${IMAGE_PULL_POLICY:-missing}
     profiles: [barkup]
     build:
@@ -67,7 +67,7 @@ services:
       dockerfile: Containerfile.barkup
       args:
         BARKUP_REPO: ${BARKUP_REPO:-https://github.com/0cwa/collie-barkup.git}
-        BARKUP_COMMIT: 5a8fc53fa070a2c5046580bc539961fb6c8af461
+        BARKUP_COMMIT: 44b53f13f3a8747094bc37aa8f4f18ca0da42d2a
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
       BARKUP_TOKEN: ${BARKUP_TOKEN:-}

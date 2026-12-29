@@ -21,7 +21,7 @@ registry_started=0
 stack_started=0
 headless_started=0
 tags_owned=0
-images='colliesocket:2f5a4afec798 whistle:50367c56edce barkup:5a8fc53fa070 caddy:2.10 tuns:1 headless:0.6.0'
+images='colliesocket:2f5a4afec798 whistle:50367c56edce barkup:44b53f13f3a8 caddy:2.10 tuns:1 headless:0.6.0'
 base() { docker compose -p "$COMPOSE_PROJECT_STACK" -f compose/compose.yml --env-file "$TMP_ENV" --profile caddy --profile barkup "$@"; }
 headless() { docker compose -p "$COMPOSE_PROJECT_HEADLESS" -f compose/compose.headless.yml --env-file "$TMP_ENV" "$@"; }
 run_podman() {

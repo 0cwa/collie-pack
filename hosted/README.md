@@ -277,7 +277,7 @@ systemctl --user enable --now collie-pack-barkup.service
 ```
 
 The installer expects the executable built from
-[`5a8fc53fa070a2c5046580bc539961fb6c8af461`](https://github.com/0cwa/collie-barkup/tree/5a8fc53fa070a2c5046580bc539961fb6c8af461).
+[`44b53f13f3a8747094bc37aa8f4f18ca0da42d2a`](https://github.com/0cwa/collie-barkup/tree/44b53f13f3a8747094bc37aa8f4f18ca0da42d2a).
 Keep TCP port `18082` free on IPv4 loopback before starting. Barkup listens at
 `http://127.0.0.1:18082`. The Whistle proxy and tunnel should continue to target
 the push provider only. Remote backup access requires a separate, deliberately
@@ -289,7 +289,7 @@ single-use token valid for ten minutes. Keep the offer private and give it
 only to a client on this server for redemption. The client receives its own
 bearer credential after redemption. Barkup requires a paired device for
 backup and restore. It uses the hashed credentials in its own state directory.
-See the [pinned backup/v1 contract](https://github.com/0cwa/collie-barkup/blob/5a8fc53fa070a2c5046580bc539961fb6c8af461/docs/SPEC.md)
+See the [pinned backup/v1 contract](https://github.com/0cwa/collie-barkup/blob/44b53f13f3a8747094bc37aa8f4f18ca0da42d2a/docs/SPEC.md)
 for the redemption exchange.
 
 Archives live under `~/.local/share/collie-pack-barkup/data` and pairing state

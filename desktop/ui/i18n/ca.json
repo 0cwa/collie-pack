@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack s'està reiniciant…",
   "Pack could not start": "Pack no s'ha pogut iniciar",
   "Open Pack to see its logs.": "Obre Pack per veure'n els registres.",
-  "Pack stopped unexpectedly and will try again.": "Pack s'ha aturat de manera inesperada i ho tornarà a provar."
+  "Pack stopped unexpectedly and will try again.": "Pack s'ha aturat de manera inesperada i ho tornarà a provar.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Si ja tens Collie Fetch, introdueix el mateix URL del servidor al seu camp Server URL i aquesta contrasenya del subscriptor al camp Subscriber token. No cal cap nom d'usuari."
 }

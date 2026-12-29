@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack sedang dimulai ulang…",
   "Pack could not start": "Pack tidak dapat dimulai",
   "Open Pack to see its logs.": "Buka Pack untuk melihat lognya.",
-  "Pack stopped unexpectedly and will try again.": "Pack berhenti tiba-tiba dan akan mencoba lagi."
+  "Pack stopped unexpectedly and will try again.": "Pack berhenti tiba-tiba dan akan mencoba lagi.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Jika Anda sudah memiliki Collie Fetch, masukkan URL server yang sama di kolom Server URL dan kata sandi pelanggan ini di kolom Subscriber token. Nama pengguna tidak diperlukan."
 }

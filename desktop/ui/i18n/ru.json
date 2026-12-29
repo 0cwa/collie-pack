@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack перезапускается…",
   "Pack could not start": "Pack не удалось запустить",
   "Open Pack to see its logs.": "Откройте Pack, чтобы посмотреть журналы.",
-  "Pack stopped unexpectedly and will try again.": "Pack неожиданно остановился и попробует запуститься снова."
+  "Pack stopped unexpectedly and will try again.": "Pack неожиданно остановился и попробует запуститься снова.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Если у вас уже есть Collie Fetch, введите тот же URL сервера в поле Server URL, а этот пароль подписчика — в поле Subscriber token. Имя пользователя не нужно."
 }

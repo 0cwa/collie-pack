@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack yeniden başlatılıyor…",
   "Pack could not start": "Pack başlatılamadı",
   "Open Pack to see its logs.": "Günlüklerini görmek için Pack'i aç.",
-  "Pack stopped unexpectedly and will try again.": "Pack beklenmedik şekilde durdu ve tekrar deneyecek."
+  "Pack stopped unexpectedly and will try again.": "Pack beklenmedik şekilde durdu ve tekrar deneyecek.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Collie Fetch zaten sende varsa, aynı sunucu URL'sini Server URL alanına, bu abone parolasını da Subscriber token alanına gir. Kullanıcı adı gerekmez."
 }

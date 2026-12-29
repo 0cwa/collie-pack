@@ -770,6 +770,7 @@
   "Scan the QR again in Collie IM, or use Share pairing request and paste it below.": "Scan the QR again in Collie IM, or use Share pairing request and paste it below.",
   "Server URL for ntfy": "Server URL for ntfy",
   "In ntfy on your phone, add this username and password under Manage users for the server URL above.": "In ntfy on your phone, add this username and password under Manage users for the server URL above.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.",
   "Checks the configured URL’s health response and anonymous subscription response. This does not prove Whistle identity, authenticated access, or phone delivery. Use Test my push in Collie IM to check delivery on your phone.": "Checks the configured URL’s health response and anonymous subscription response. This does not prove Whistle identity, authenticated access, or phone delivery. Use Test my push in Collie IM to check delivery on your phone.",
   "By default, CollieSocket uses this server with up=1 required. Turn this on to use ntfy.sh or another push server allowed by CollieSocket.": "By default, CollieSocket uses this server with up=1 required. Turn this on to use ntfy.sh or another push server allowed by CollieSocket.",
   "tuns.sh": "tuns.sh",

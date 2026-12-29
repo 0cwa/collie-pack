@@ -92,6 +92,7 @@ const packText = {
     "password": "Subscriber password",
     "https_ends": "Where HTTPS ends",
     "credentials_note": "In ntfy on your phone, add this username and password under Manage users for the server URL above.",
+    "credentials_note_fetch": "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.",
     "check": "Check public URL",
     "check_note": "Checks the configured URL’s health response and anonymous subscription response. This does not prove Whistle identity, authenticated access, or phone delivery. Use Test my push in Collie IM to check delivery on your phone.",
     "edit": "Edit settings",

@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack startar om…",
   "Pack could not start": "Pack kunde inte starta",
   "Open Pack to see its logs.": "Öppna Pack för att se dess loggar.",
-  "Pack stopped unexpectedly and will try again.": "Pack stoppades oväntat och försöker igen."
+  "Pack stopped unexpectedly and will try again.": "Pack stoppades oväntat och försöker igen.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Om du redan har Collie Fetch anger du samma server-URL i fältet Server URL och det här lösenordet för prenumerant i fältet Subscriber token. Inget användarnamn behövs."
 }

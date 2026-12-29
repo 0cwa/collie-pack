@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack đang khởi động lại…",
   "Pack could not start": "Pack không thể khởi động",
   "Open Pack to see its logs.": "Mở Pack để xem nhật ký.",
-  "Pack stopped unexpectedly and will try again.": "Pack đã dừng đột ngột và sẽ thử lại."
+  "Pack stopped unexpectedly and will try again.": "Pack đã dừng đột ngột và sẽ thử lại.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Nếu bạn đã có Collie Fetch, hãy nhập cùng URL máy chủ vào ô Server URL và mật khẩu thuê bao này vào ô Subscriber token. Không cần tên người dùng."
 }

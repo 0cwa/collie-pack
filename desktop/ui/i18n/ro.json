@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack se repornește…",
   "Pack could not start": "Pack nu a putut porni",
   "Open Pack to see its logs.": "Deschide Pack pentru a vedea jurnalele.",
-  "Pack stopped unexpectedly and will try again.": "Pack s-a oprit brusc și va încerca din nou."
+  "Pack stopped unexpectedly and will try again.": "Pack s-a oprit brusc și va încerca din nou.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Dacă ai deja Collie Fetch, introdu același URL al serverului în câmpul Server URL și această parolă a abonatului în câmpul Subscriber token. Nu este necesar un nume de utilizator."
 }

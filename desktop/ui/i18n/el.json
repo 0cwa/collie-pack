@@ -915,5 +915,6 @@
   "Pack is restarting…": "Το Pack επανεκκινείται…",
   "Pack could not start": "Το Pack δεν μπόρεσε να ξεκινήσει",
   "Open Pack to see its logs.": "Άνοιξε το Pack για να δεις τα αρχεία καταγραφής του.",
-  "Pack stopped unexpectedly and will try again.": "Το Pack σταμάτησε απρόσμενα και θα προσπαθήσει ξανά."
+  "Pack stopped unexpectedly and will try again.": "Το Pack σταμάτησε απρόσμενα και θα προσπαθήσει ξανά.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Αν έχεις ήδη το Collie Fetch, βάλε το ίδιο URL διακομιστή στο πεδίο του Server URL και αυτόν τον κωδικό πρόσβασης συνδρομητή στο πεδίο του Subscriber token. Δεν χρειάζεται όνομα χρήστη."
 }

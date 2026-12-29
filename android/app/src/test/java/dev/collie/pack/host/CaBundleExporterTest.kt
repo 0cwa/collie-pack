@@ -73,51 +73,42 @@ class CaBundleExporterTest {
     fun teardownStoppedStateDoesNotOverwriteFailureNotification() {
         assertFalse(
             PackHostService.shouldApplyDaemonState(
+                expectedGeneration = 1L,
+                currentGeneration = 1L,
                 stopping = true,
-                currentState = PackDaemonProcess.DaemonState.FAILED,
-                nextState = PackDaemonProcess.DaemonState.STOPPED,
+                startupFailed = true,
             ),
         )
         assertFalse(
             PackHostService.shouldApplyDaemonState(
+                expectedGeneration = 1L,
+                currentGeneration = 1L,
                 stopping = false,
-                currentState = PackDaemonProcess.DaemonState.FAILED,
-                nextState = PackDaemonProcess.DaemonState.STOPPED,
+                startupFailed = true,
             ),
         )
         assertFalse(
             PackHostService.shouldApplyDaemonState(
+                expectedGeneration = 1L,
+                currentGeneration = 1L,
                 stopping = true,
-                currentState = PackDaemonProcess.DaemonState.RUNNING,
-                nextState = PackDaemonProcess.DaemonState.STOPPED,
+                startupFailed = false,
             ),
         )
         assertFalse(
             PackHostService.shouldApplyDaemonState(
+                expectedGeneration = 1L,
+                currentGeneration = 2L,
                 stopping = false,
-                currentState = PackDaemonProcess.DaemonState.FAILED,
-                nextState = PackDaemonProcess.DaemonState.STARTING,
-            ),
-        )
-        assertFalse(
-            PackHostService.shouldApplyDaemonState(
-                stopping = true,
-                currentState = PackDaemonProcess.DaemonState.RUNNING,
-                nextState = PackDaemonProcess.DaemonState.BACKOFF,
-            ),
-        )
-        assertFalse(
-            PackHostService.shouldApplyDaemonState(
-                stopping = false,
-                currentState = PackDaemonProcess.DaemonState.FAILED,
-                nextState = PackDaemonProcess.DaemonState.RUNNING,
+                startupFailed = false,
             ),
         )
         assertTrue(
             PackHostService.shouldApplyDaemonState(
+                expectedGeneration = 2L,
+                currentGeneration = 2L,
                 stopping = false,
-                currentState = PackDaemonProcess.DaemonState.RUNNING,
-                nextState = PackDaemonProcess.DaemonState.STOPPED,
+                startupFailed = false,
             ),
         )
     }

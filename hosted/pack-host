@@ -64,14 +64,17 @@ def check_unit_path(path=HOME):
         raise ValueError('Home directory contains characters unsupported by these unit files')
 
 
-def supports_private_users():
+PRIVATE_USER_SYSCTLS = (
+    Path('/proc/sys/user/max_user_namespaces'),
+    Path('/proc/sys/kernel/unprivileged_userns_clone'),
+)
+
+
+def supports_private_users(sysctls=None):
     """Return True only when sysctls and the user systemd manager allow PrivateUsers=true."""
-    for sysctl in (
-        Path('/proc/sys/user/max_user_namespaces'),
-        Path('/proc/sys/kernel/unprivileged_userns_clone'),
-    ):
+    for sysctl in (PRIVATE_USER_SYSCTLS if sysctls is None else sysctls):
         with suppress(OSError):
-            if sysctl.read_text().strip() == '0':
+            if Path(sysctl).read_text().strip() == '0':
                 return False
     systemd_run = shutil.which('systemd-run')
     if not systemd_run:

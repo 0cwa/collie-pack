@@ -139,7 +139,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     with patch.object(module, 'supports_private_users', return_value=True):
         enabled = module.service_hardening().splitlines()
         assert 'PrivateUsers=true' in enabled and 'ProtectSystem=strict' in enabled
-    # Verify supports_private_users probes systemd-run --user directly (success, failure, timeout, missing).
+    # Verify supports_private_users probes systemd-run --user with controlled sysctls
+    # (enabled sysctls + allow/deny/missing/timeout, and disabled sysctls skipping systemd-run).
     probe_bin = root / 'probe-bin'
     probe_bin.mkdir()
     probe_log = root / 'probe.args'
@@ -150,43 +151,72 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
         'exit "${FAKE_SYSTEMD_RUN_EXIT:-0}"\n'
     )
     fake_systemd_run.chmod(0o700)
-    probe_env = dict(env, PATH=f'{probe_bin}:{env["PATH"]}')
-    allow_home = root / 'probe-allow'
-    allow_home.mkdir()
-    allow_res = subprocess.run(
-        [str(SCRIPT), *install],
-        env=dict(probe_env, HOME=str(allow_home), FAKE_SYSTEMD_RUN_EXIT='0'),
-        capture_output=True,
-        text=True,
-    )
-    assert allow_res.returncode == 0, allow_res.stderr
+    sysctl_dir = root / 'sysctls'
+    sysctl_dir.mkdir()
+    sysctl_max_on = sysctl_dir / 'max_user_namespaces_on'
+    sysctl_max_on.write_text('15000\n')
+    sysctl_clone_on = sysctl_dir / 'unprivileged_userns_clone_on'
+    sysctl_clone_on.write_text('1\n')
+    sysctl_max_off = sysctl_dir / 'max_user_namespaces_off'
+    sysctl_max_off.write_text('0\n')
+    sysctl_clone_off = sysctl_dir / 'unprivileged_userns_clone_off'
+    sysctl_clone_off.write_text('0\n')
+    enabled_sysctls = (sysctl_max_on, sysctl_clone_on)
+    disabled_max_sysctls = (sysctl_max_off, sysctl_clone_on)
+    disabled_clone_sysctls = (sysctl_max_on, sysctl_clone_off)
+
+    def run_install_with_probe(target_home, sysctls, exit_code):
+        target_home.mkdir()
+        target_data = target_home / '.local/share/collie-pack-host'
+        target_units = target_home / '.config/systemd/user'
+        args = SimpleNamespace(
+            origin='https://push.example.org',
+            provider=str(fake),
+            socket=str(fake),
+            insecure_loopback_only=False,
+        )
+        with patch.object(module, 'HOME', target_home), \
+                patch.object(module, 'DATA', target_data), \
+                patch.object(module, 'UNITS', target_units), \
+                patch.object(module, 'PRIVATE_USER_SYSCTLS', sysctls), \
+                patch.dict(os.environ, {'PATH': f'{probe_bin}:{env["PATH"]}', 'FAKE_SYSTEMD_RUN_EXIT': exit_code}):
+            module.install(args)
+        return (target_units / 'collie-pack-provider.service').read_text().splitlines()
+
+    probe_log.unlink(missing_ok=True)
+    allow_unit = run_install_with_probe(root / 'probe-allow', enabled_sysctls, '0')
     assert probe_log.read_text().strip() == '--user --wait --quiet --collect -p PrivateUsers=true /bin/true'
-    allow_unit = (allow_home / '.config/systemd/user/collie-pack-provider.service').read_text().splitlines()
     assert 'PrivateUsers=true' in allow_unit
     assert 'ProtectSystem=strict' in allow_unit and 'ProtectHome=read-only' in allow_unit
-    deny_home = root / 'probe-deny'
-    deny_home.mkdir()
-    deny_res = subprocess.run(
-        [str(SCRIPT), *install],
-        env=dict(probe_env, HOME=str(deny_home), FAKE_SYSTEMD_RUN_EXIT='1'),
-        capture_output=True,
-        text=True,
-    )
-    assert deny_res.returncode == 0, deny_res.stderr
-    deny_unit = (deny_home / '.config/systemd/user/collie-pack-provider.service').read_text().splitlines()
+
+    probe_log.unlink(missing_ok=True)
+    deny_unit = run_install_with_probe(root / 'probe-deny', enabled_sysctls, '1')
+    assert probe_log.read_text().strip() == '--user --wait --quiet --collect -p PrivateUsers=true /bin/true'
     assert 'PrivateUsers=true' not in deny_unit
     assert 'ProtectSystem=strict' in deny_unit and 'ProtectHome=read-only' in deny_unit
+
+    # Disabled sysctl (0) must return False immediately without invoking systemd-run.
+    for label, disabled_sysctls in (('max', disabled_max_sysctls), ('clone', disabled_clone_sysctls)):
+        probe_log.unlink(missing_ok=True)
+        disabled_unit = run_install_with_probe(root / f'probe-disabled-{label}', disabled_sysctls, '0')
+        assert not probe_log.exists(), f'systemd-run should not be called when {label} sysctl is 0'
+        assert 'PrivateUsers=true' not in disabled_unit
+        assert 'ProtectSystem=strict' in disabled_unit and 'ProtectHome=read-only' in disabled_unit
+        with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+                patch.object(module.subprocess, 'run', side_effect=AssertionError('systemd-run called despite disabled sysctl')):
+            assert module.supports_private_users(sysctls=disabled_sysctls) is False
+
     with patch.object(module.shutil, 'which', return_value=None):
-        assert module.supports_private_users() is False
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
     with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
             patch.object(module.subprocess, 'run', side_effect=subprocess.TimeoutExpired('systemd-run', 5)):
-        assert module.supports_private_users() is False
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
     with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
             patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
-        assert module.supports_private_users() is True
+        assert module.supports_private_users(sysctls=enabled_sysctls) is True
     with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
             patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
-        assert module.supports_private_users() is False
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
     assert token_file.stat().st_mode & 0o777 == 0o600
     assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
     local_home = root / 'local'

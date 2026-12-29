@@ -14,20 +14,37 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Supervises the native `libcollie_pack_headless.so daemon --exit-on-stdin-eof` child process
  * inside the `:host` process. Keeps the child's stdin open while running so a `SIGKILL` of `:host`
  * delivers EOF and tears down `pack-headless` and every managed sidecar cleanly.
  */
-class PackDaemonProcess(
+class PackDaemonProcess internal constructor(
     private val nativeLibraryDir: String,
     private val paths: HostPaths,
     private val scope: CoroutineScope,
-    private val shouldKeepRunning: () -> Boolean,
-    private val onStateChanged: (DaemonState) -> Unit,
+    private val shouldKeepRunning: (Long) -> Boolean,
+    private val onStateChanged: (Long, DaemonState) -> Unit,
+    private val initialBackoffMs: Long,
+    private val processSpawner: (() -> Process)?,
 ) {
+    constructor(
+        nativeLibraryDir: String,
+        paths: HostPaths,
+        scope: CoroutineScope,
+        shouldKeepRunning: (Long) -> Boolean,
+        onStateChanged: (Long, DaemonState) -> Unit,
+    ) : this(
+        nativeLibraryDir = nativeLibraryDir,
+        paths = paths,
+        scope = scope,
+        shouldKeepRunning = shouldKeepRunning,
+        onStateChanged = onStateChanged,
+        initialBackoffMs = INITIAL_BACKOFF_MS,
+        processSpawner = null,
+    )
+
     enum class DaemonState {
         STOPPED,
         STARTING,
@@ -37,7 +54,10 @@ class PackDaemonProcess(
     }
 
     private val lock = Any()
-    private val stopRequested = AtomicBoolean(false)
+    private var activeGeneration: Long = 0L
+    private var stoppedThroughGeneration: Long = 0L
+    private var currentProcessGeneration: Long = 0L
+    private var supervisorJobGeneration: Long = 0L
 
     @Volatile
     private var currentProcess: Process? = null
@@ -52,28 +72,84 @@ class PackDaemonProcess(
         return p.isAlive
     }
 
-    fun start() {
+    fun start(generation: Long) {
         synchronized(lock) {
-            if (supervisorJob?.isActive == true) return
-            stopRequested.set(false)
+            if (generation <= stoppedThroughGeneration) return
+            if (generation < activeGeneration) return
+            if (generation == activeGeneration && supervisorJob?.isActive == true) return
+            val previousJob = supervisorJob
+            val previousProc: Process?
+            val previousStdin: OutputStream?
+            if (currentProcessGeneration > 0L && currentProcessGeneration < generation) {
+                previousProc = currentProcess
+                previousStdin = currentStdin
+                currentProcess = null
+                currentStdin = null
+                currentProcessGeneration = 0L
+            } else {
+                previousProc = null
+                previousStdin = null
+            }
+            activeGeneration = generation
+            supervisorJobGeneration = generation
             supervisorJob = scope.launch(Dispatchers.IO) {
-                superviseLoop()
+                if (previousStdin != null) {
+                    try {
+                        previousStdin.close()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (previousProc != null) {
+                    try {
+                        if (!previousProc.waitFor(GRACEFUL_STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
+                            previousProc.destroyForcibly()
+                            previousProc.waitFor(2, TimeUnit.SECONDS)
+                        }
+                    } catch (_: Throwable) {
+                        try {
+                            previousProc.destroyForcibly()
+                        } catch (_: Throwable) {
+                        }
+                    }
+                }
+                previousJob?.cancel()
+                superviseLoop(generation)
             }
         }
     }
 
-    fun shutdownNow() {
-        stopRequested.set(true)
+    fun shutdownNow(stopGeneration: Long = Long.MAX_VALUE) {
         val jobToCancel: Job?
         val proc: Process?
         val stdin: OutputStream?
+        val emitGeneration: Long
         synchronized(lock) {
-            jobToCancel = supervisorJob
-            proc = currentProcess
-            stdin = currentStdin
-            supervisorJob = null
-            currentProcess = null
-            currentStdin = null
+            if (stopGeneration > stoppedThroughGeneration) {
+                stoppedThroughGeneration = stopGeneration
+            }
+            val jobGen = supervisorJobGeneration
+            if (jobGen <= stopGeneration) {
+                jobToCancel = supervisorJob
+                supervisorJob = null
+                supervisorJobGeneration = 0L
+            } else {
+                jobToCancel = null
+            }
+            val procGen = currentProcessGeneration
+            if (procGen <= stopGeneration) {
+                proc = currentProcess
+                stdin = currentStdin
+                emitGeneration = procGen.takeIf { it > 0L }
+                    ?: jobGen.takeIf { it > 0L && it <= stopGeneration }
+                    ?: 0L
+                currentProcess = null
+                currentStdin = null
+                currentProcessGeneration = 0L
+            } else {
+                proc = null
+                stdin = null
+                emitGeneration = jobGen.takeIf { it > 0L && it <= stopGeneration } ?: 0L
+            }
         }
         jobToCancel?.cancel()
         try {
@@ -91,88 +167,117 @@ class PackDaemonProcess(
             } catch (_: Throwable) {
             }
         }
-        onStateChanged(DaemonState.STOPPED)
+        if (emitGeneration > 0L) {
+            onStateChanged(emitGeneration, DaemonState.STOPPED)
+        }
     }
 
-    suspend fun stop() {
-        stopRequested.set(true)
+    suspend fun stop(stopGeneration: Long) {
         val jobToJoin: Job?
         val proc: Process?
         val stdin: OutputStream?
+        val stoppedGeneration: Long
+        val shouldSignalSocket: Boolean
         synchronized(lock) {
-            jobToJoin = supervisorJob
-            proc = currentProcess
-            stdin = currentStdin
+            if (stopGeneration > stoppedThroughGeneration) {
+                stoppedThroughGeneration = stopGeneration
+            }
+            val jobGen = supervisorJobGeneration
+            jobToJoin = if (jobGen <= stopGeneration) supervisorJob else null
+            val procGen = currentProcessGeneration
+            if (procGen <= stopGeneration) {
+                proc = currentProcess
+                stdin = currentStdin
+                stoppedGeneration = procGen.takeIf { it > 0L }
+                    ?: jobGen.takeIf { it > 0L && it <= stopGeneration }
+                    ?: 0L
+            } else {
+                proc = null
+                stdin = null
+                stoppedGeneration = jobGen.takeIf { it > 0L && it <= stopGeneration } ?: 0L
+            }
+            shouldSignalSocket = activeGeneration <= stopGeneration && (proc != null || stoppedGeneration > 0L)
         }
 
-        withContext(Dispatchers.IO) {
-            // 1. Ask supervisor to shut down sidecars cleanly over the Unix control socket.
-            if (paths.socketFile.exists()) {
-                try {
-                    LocalSocketSupervisorClient(paths.socketFile.absolutePath)
-                        .sendBlocking(PackRequest.Stop, timeoutMs = 2_000)
-                } catch (_: Throwable) {
-                    // Best-effort; EOF on stdin below also triggers graceful shutdown.
-                }
-            }
-
-            // 2. Close stdin so --exit-on-stdin-eof triggers shutdown even if the socket is wedged.
-            try {
-                stdin?.close()
-            } catch (_: Throwable) {
-            }
-
-            // 3. Wait up to 5 seconds before forcibly terminating.
-            if (proc != null) {
-                try {
-                    val exited = proc.waitFor(GRACEFUL_STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-                    if (!exited) {
-                        Log.w(TAG, "pack-headless did not exit within ${GRACEFUL_STOP_TIMEOUT_SECONDS}s; destroying forcibly")
-                        proc.destroyForcibly()
-                        proc.waitFor(2, TimeUnit.SECONDS)
+        if (proc != null || stdin != null || shouldSignalSocket) {
+            withContext(Dispatchers.IO) {
+                // 1. Ask supervisor to shut down sidecars cleanly over the Unix control socket.
+                if (shouldSignalSocket && paths.socketFile.exists()) {
+                    try {
+                        LocalSocketSupervisorClient(paths.socketFile.absolutePath)
+                            .sendBlocking(PackRequest.Stop, timeoutMs = 2_000)
+                    } catch (_: Throwable) {
+                        // Best-effort; EOF on stdin below also triggers graceful shutdown.
                     }
-                } catch (_: InterruptedException) {
-                    proc.destroyForcibly()
+                }
+
+                // 2. Close stdin so --exit-on-stdin-eof triggers shutdown even if the socket is wedged.
+                try {
+                    stdin?.close()
                 } catch (_: Throwable) {
+                }
+
+                // 3. Wait up to 5 seconds before forcibly terminating.
+                if (proc != null) {
+                    try {
+                        val exited = proc.waitFor(GRACEFUL_STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                        if (!exited) {
+                            Log.w(TAG, "pack-headless did not exit within ${GRACEFUL_STOP_TIMEOUT_SECONDS}s; destroying forcibly")
+                            proc.destroyForcibly()
+                            proc.waitFor(2, TimeUnit.SECONDS)
+                        }
+                    } catch (_: InterruptedException) {
+                        proc.destroyForcibly()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
 
         jobToJoin?.cancel()
         synchronized(lock) {
-            if (currentProcess === proc) {
+            if (proc != null && currentProcess === proc) {
                 currentProcess = null
                 currentStdin = null
+                currentProcessGeneration = 0L
             }
-            if (supervisorJob === jobToJoin) {
+            if (jobToJoin != null && supervisorJob === jobToJoin) {
                 supervisorJob = null
+                supervisorJobGeneration = 0L
             }
         }
-        onStateChanged(DaemonState.STOPPED)
+        if (stoppedGeneration > 0L) {
+            onStateChanged(stoppedGeneration, DaemonState.STOPPED)
+        }
     }
 
-    private suspend fun superviseLoop() {
-        var backoffMs = INITIAL_BACKOFF_MS
-        while (scope.isActive && !stopRequested.get() && shouldKeepRunning()) {
-            onStateChanged(DaemonState.STARTING)
+    private fun isGenerationActive(launchGeneration: Long): Boolean = synchronized(lock) {
+        activeGeneration == launchGeneration && stoppedThroughGeneration < launchGeneration
+    }
+
+    private suspend fun superviseLoop(launchGeneration: Long) {
+        var backoffMs = initialBackoffMs
+        while (scope.isActive && isGenerationActive(launchGeneration) && shouldKeepRunning(launchGeneration)) {
+            onStateChanged(launchGeneration, DaemonState.STARTING)
             val launchedAt = System.currentTimeMillis()
             val process = try {
-                spawnDaemon()
+                processSpawner?.invoke() ?: spawnDaemon()
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to spawn pack-headless: ${e.javaClass.simpleName}")
-                onStateChanged(DaemonState.FAILED)
-                if (!shouldKeepRunning() || stopRequested.get()) break
+                onStateChanged(launchGeneration, DaemonState.FAILED)
+                if (!isGenerationActive(launchGeneration) || !shouldKeepRunning(launchGeneration)) break
                 delay(backoffMs)
                 backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
                 continue
             }
 
             val abortedBeforeRun = synchronized(lock) {
-                if (stopRequested.get() || !shouldKeepRunning()) {
+                if (!isGenerationActive(launchGeneration) || !shouldKeepRunning(launchGeneration)) {
                     true
                 } else {
                     currentProcess = process
                     currentStdin = process.outputStream
+                    currentProcessGeneration = launchGeneration
                     false
                 }
             }
@@ -187,7 +292,7 @@ class PackDaemonProcess(
                 }
                 break
             }
-            onStateChanged(DaemonState.RUNNING)
+            onStateChanged(launchGeneration, DaemonState.RUNNING)
 
             val exitCode = try {
                 withContext(Dispatchers.IO) {
@@ -206,24 +311,25 @@ class PackDaemonProcess(
                     if (currentProcess === process) {
                         currentProcess = null
                         currentStdin = null
+                        currentProcessGeneration = 0L
                     }
                 }
             }
 
-            if (stopRequested.get() || !shouldKeepRunning()) {
+            if (!isGenerationActive(launchGeneration) || !shouldKeepRunning(launchGeneration)) {
                 break
             }
 
             val uptimeMs = System.currentTimeMillis() - launchedAt
             if (uptimeMs >= HEALTHY_UPTIME_RESET_MS) {
-                backoffMs = INITIAL_BACKOFF_MS
+                backoffMs = initialBackoffMs
             }
             Log.w(TAG, "pack-headless exited unexpectedly (code=$exitCode, uptimeMs=$uptimeMs); restarting in ${backoffMs}ms")
-            onStateChanged(DaemonState.BACKOFF)
+            onStateChanged(launchGeneration, DaemonState.BACKOFF)
             delay(backoffMs)
             backoffMs = (backoffMs * 2).coerceAtMost(MAX_BACKOFF_MS)
         }
-        onStateChanged(DaemonState.STOPPED)
+        onStateChanged(launchGeneration, DaemonState.STOPPED)
     }
 
     private fun spawnDaemon(): Process {

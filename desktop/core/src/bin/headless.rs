@@ -172,11 +172,12 @@ fn healthcheck_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Bounded read-only supervisor IPC probe. Never spawns a daemon and never emits
-/// account IDs, device labels, endpoints, or tokens.
+/// Bounded read-only supervisor IPC liveness probe. Never spawns a daemon, never calls
+/// CollieSocket to refresh enrollment, and never returns account IDs, device labels,
+/// endpoints, or tokens.
 fn probe_health(dirs: &Dirs, timeout: Duration) -> Result<&'static str, &'static str> {
-    match client::request(dirs, &Request::Status, timeout) {
-        Ok(reply) if reply.ok && reply.status.is_some() => Ok("ok"),
+    match client::request(dirs, &Request::Ping, timeout) {
+        Ok(reply) if reply.ok && reply.status.is_none() && reply.detail.is_none() => Ok("ok"),
         Ok(_) => Err("unhealthy"),
         Err(_) => Err("unavailable"),
     }
@@ -3900,22 +3901,11 @@ exit 1
         let listener = UnixListener::bind(dirs.socket()).unwrap();
         let handle = thread::spawn(move || {
             let (mut stream, req) = receive(&listener);
-            assert!(matches!(req, Request::Status));
-            let mut status = test_status();
-            status.pairing_host_label = "Secret Host Label".into();
-            status.devices.push(pack_core::enrollment::Device {
-                account_id: Some("11111111-2222-4333-8444-555555555555".into()),
-                device_id: Some(7),
-                mode: "encrypted_v4".into(),
-                endpoint_origin: Some("https://private-push.example.org".into()),
-                active: Some(true),
-                ..enrollment::Device::unverified()
-            });
+            assert!(matches!(req, Request::Ping));
             send(
                 &mut stream,
                 Reply {
                     ok: true,
-                    status: Some(status),
                     ..Reply::default()
                 },
             );
@@ -3923,6 +3913,30 @@ exit 1
         let output = probe_health(&dirs, Duration::from_secs(2)).unwrap();
         handle.join().unwrap();
         assert_eq!(output, "ok");
+    }
+
+    #[test]
+    fn healthcheck_rejects_unexpected_status_payload() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, req) = receive(&listener);
+            assert!(matches!(req, Request::Ping));
+            send(
+                &mut stream,
+                Reply {
+                    ok: true,
+                    status: Some(test_status()),
+                    ..Reply::default()
+                },
+            );
+        });
+        assert_eq!(
+            probe_health(&dirs, Duration::from_secs(2)),
+            Err("unhealthy")
+        );
+        handle.join().unwrap();
     }
 
     #[test]

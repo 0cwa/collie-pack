@@ -65,7 +65,7 @@ def check_unit_path(path=HOME):
 
 
 def supports_private_users():
-    """Return True unless kernel sysctls explicitly disable unprivileged user namespaces."""
+    """Return True only when sysctls and the user systemd manager allow PrivateUsers=true."""
     for sysctl in (
         Path('/proc/sys/user/max_user_namespaces'),
         Path('/proc/sys/kernel/unprivileged_userns_clone'),
@@ -73,7 +73,20 @@ def supports_private_users():
         with suppress(OSError):
             if sysctl.read_text().strip() == '0':
                 return False
-    return True
+    systemd_run = shutil.which('systemd-run')
+    if not systemd_run:
+        return False
+    try:
+        result = subprocess.run(
+            [systemd_run, '--user', '--wait', '--quiet', '--collect', '-p', 'PrivateUsers=true', '/bin/true'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
 
 
 def service_hardening():

@@ -139,6 +139,54 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     with patch.object(module, 'supports_private_users', return_value=True):
         enabled = module.service_hardening().splitlines()
         assert 'PrivateUsers=true' in enabled and 'ProtectSystem=strict' in enabled
+    # Verify supports_private_users probes systemd-run --user directly (success, failure, timeout, missing).
+    probe_bin = root / 'probe-bin'
+    probe_bin.mkdir()
+    probe_log = root / 'probe.args'
+    fake_systemd_run = probe_bin / 'systemd-run'
+    fake_systemd_run.write_text(
+        '#!/bin/sh\n'
+        f'printf "%s\\n" "$*" > "{probe_log}"\n'
+        'exit "${FAKE_SYSTEMD_RUN_EXIT:-0}"\n'
+    )
+    fake_systemd_run.chmod(0o700)
+    probe_env = dict(env, PATH=f'{probe_bin}:{env["PATH"]}')
+    allow_home = root / 'probe-allow'
+    allow_home.mkdir()
+    allow_res = subprocess.run(
+        [str(SCRIPT), *install],
+        env=dict(probe_env, HOME=str(allow_home), FAKE_SYSTEMD_RUN_EXIT='0'),
+        capture_output=True,
+        text=True,
+    )
+    assert allow_res.returncode == 0, allow_res.stderr
+    assert probe_log.read_text().strip() == '--user --wait --quiet --collect -p PrivateUsers=true /bin/true'
+    allow_unit = (allow_home / '.config/systemd/user/collie-pack-provider.service').read_text().splitlines()
+    assert 'PrivateUsers=true' in allow_unit
+    assert 'ProtectSystem=strict' in allow_unit and 'ProtectHome=read-only' in allow_unit
+    deny_home = root / 'probe-deny'
+    deny_home.mkdir()
+    deny_res = subprocess.run(
+        [str(SCRIPT), *install],
+        env=dict(probe_env, HOME=str(deny_home), FAKE_SYSTEMD_RUN_EXIT='1'),
+        capture_output=True,
+        text=True,
+    )
+    assert deny_res.returncode == 0, deny_res.stderr
+    deny_unit = (deny_home / '.config/systemd/user/collie-pack-provider.service').read_text().splitlines()
+    assert 'PrivateUsers=true' not in deny_unit
+    assert 'ProtectSystem=strict' in deny_unit and 'ProtectHome=read-only' in deny_unit
+    with patch.object(module.shutil, 'which', return_value=None):
+        assert module.supports_private_users() is False
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', side_effect=subprocess.TimeoutExpired('systemd-run', 5)):
+        assert module.supports_private_users() is False
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+        assert module.supports_private_users() is True
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+        assert module.supports_private_users() is False
     assert token_file.stat().st_mode & 0o777 == 0o600
     assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
     local_home = root / 'local'

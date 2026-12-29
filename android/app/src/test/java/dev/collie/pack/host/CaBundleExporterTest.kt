@@ -92,11 +92,25 @@ class CaBundleExporterTest {
                 nextState = PackDaemonProcess.DaemonState.STOPPED,
             ),
         )
-        assertTrue(
+        assertFalse(
             PackHostService.shouldApplyDaemonState(
                 stopping = false,
                 currentState = PackDaemonProcess.DaemonState.FAILED,
                 nextState = PackDaemonProcess.DaemonState.STARTING,
+            ),
+        )
+        assertFalse(
+            PackHostService.shouldApplyDaemonState(
+                stopping = true,
+                currentState = PackDaemonProcess.DaemonState.RUNNING,
+                nextState = PackDaemonProcess.DaemonState.BACKOFF,
+            ),
+        )
+        assertFalse(
+            PackHostService.shouldApplyDaemonState(
+                stopping = false,
+                currentState = PackDaemonProcess.DaemonState.FAILED,
+                nextState = PackDaemonProcess.DaemonState.RUNNING,
             ),
         )
         assertTrue(

@@ -12,9 +12,9 @@ Tmpfs=/run/collie-pack:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
 Tmpfs=/tmp:rw,noexec,nosuid,nodev
 DropCapability=ALL
 NoNewPrivileges=true
-Memory=512M
+PodmanArgs=--memory=512m
 PidsLimit=256
-HealthCmd=["collie-pack-headless", "status", "--json"]
+HealthCmd=["collie-pack-headless", "healthcheck"]
 HealthInterval=30s
 HealthTimeout=3s
 HealthRetries=3

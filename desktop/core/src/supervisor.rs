@@ -2949,33 +2949,36 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn inherited_colliesocket_env_cannot_override_relay_policy() {
-        use std::os::unix::fs::PermissionsExt;
-        struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
-        impl Drop for EnvGuard {
-            fn drop(&mut self) {
-                for (k, v) in self.0.drain(..) {
-                    match v {
-                        Some(old) => unsafe { std::env::set_var(k, old) },
-                        None => unsafe { std::env::remove_var(k) },
-                    }
-                }
-            }
-        }
-        let vars = [
-            "COLLIESOCKET_WEBSERVER",
-            "COLLIESOCKET_ALLOWED_ENDPOINTS",
-            "MOLLY_WEBSERVER",
-            "MOLLY_ALLOWED_ENDPOINTS",
-        ];
-        let _guard = EnvGuard(vars.iter().map(|&k| (k, std::env::var_os(k))).collect());
-        unsafe {
-            std::env::set_var("COLLIESOCKET_WEBSERVER", "true");
-            std::env::set_var(
-                "COLLIESOCKET_ALLOWED_ENDPOINTS",
-                "[\"https://evil.example\"]",
+        use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Command};
+
+        const CHILD_MARKER: &str = "COLLIE_TEST_RELAY_ENV_CHILD";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let test_name = format!(
+                "{}::inherited_colliesocket_env_cannot_override_relay_policy",
+                module_path!()
             );
-            std::env::set_var("MOLLY_WEBSERVER", "true");
-            std::env::set_var("MOLLY_ALLOWED_ENDPOINTS", "[\"https://evil.example\"]");
+            let output = Command::new(exe)
+                .args(["--exact", &test_name, "--test-threads=1"])
+                .env(CHILD_MARKER, "1")
+                .env("COLLIESOCKET_WEBSERVER", "true")
+                .env(
+                    "COLLIESOCKET_ALLOWED_ENDPOINTS",
+                    "[\"https://evil.example\"]",
+                )
+                .env("collieSocket_Foo", "evil")
+                .env("MOLLY_WEBSERVER", "true")
+                .env("MOLLY_ALLOWED_ENDPOINTS", "[\"https://evil.example\"]")
+                .env("Molly_Port", "9999")
+                .env("molly_allowed_endpoints", "[\"https://evil.example\"]")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "isolated relay env child test failed with status {}",
+                output.status
+            );
+            return;
         }
 
         let d = tempfile::tempdir().unwrap();
@@ -2986,7 +2989,7 @@ mod tests {
         fs::write(
             &fake,
             format!(
-                "#!/bin/sh\nenv > \"{}\"\nexec sleep 30\n",
+                "#!/bin/sh\nenv | awk -F= '{{ k=toupper($1); if (k ~ /^(COLLIESOCKET|MOLLY)_/) print $0 }}' > \"{}\"\nexec sleep 30\n",
                 out_env.display()
             ),
         )
@@ -3012,14 +3015,31 @@ mod tests {
         sidecar.stop();
 
         let captured = fs::read_to_string(&out_env).unwrap();
-        assert!(
-            !captured.lines().any(|l| l.starts_with("COLLIESOCKET_")),
-            "ambient COLLIESOCKET_* leaked: {captured}"
-        );
-        assert!(captured.lines().any(|l| l == "MOLLY_WEBSERVER=false"));
-        assert!(captured
+        let seen: HashMap<&str, &str> = captured
             .lines()
-            .any(|l| l == "MOLLY_ALLOWED_ENDPOINTS=[\"https://push.example.org\"]"));
-        assert!(!captured.contains("evil.example"));
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        for forbidden in [
+            "COLLIESOCKET_WEBSERVER",
+            "COLLIESOCKET_ALLOWED_ENDPOINTS",
+            "collieSocket_Foo",
+            "Molly_Port",
+            "molly_allowed_endpoints",
+        ] {
+            assert!(
+                !seen.contains_key(forbidden),
+                "expected {forbidden} to be stripped from relay child env"
+            );
+        }
+        assert_eq!(
+            seen.get("MOLLY_WEBSERVER").copied(),
+            Some("false"),
+            "expected MOLLY_WEBSERVER=false"
+        );
+        assert_eq!(
+            seen.get("MOLLY_ALLOWED_ENDPOINTS").copied(),
+            Some("[\"https://push.example.org\"]"),
+            "expected MOLLY_ALLOWED_ENDPOINTS to match Pack policy"
+        );
     }
 }

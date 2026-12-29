@@ -13,7 +13,7 @@ Volume=%h/.local/share/collie-pack/barkup:/data:Z
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-Memory=512M
+PodmanArgs=--memory=512m
 PidsLimit=128
 HealthCmd=["/collie-barkup", "healthcheck"]
 HealthInterval=30s

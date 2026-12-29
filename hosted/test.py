@@ -121,8 +121,24 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     token_file = data / 'provider.env'
     assert f'EnvironmentFile={token_file}' in provider_unit.splitlines()
     assert 'ExecStartPre=/bin/sh -ec' in provider_unit and 'test -n "$${WHISTLE_TOKEN}"' in provider_unit
-    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet='):
+    expected_hardening = (
+        'NoNewPrivileges=yes',
+        'PrivateTmp=yes',
+        *(['PrivateUsers=true'] if module.supports_private_users() else []),
+        'ProtectSystem=strict',
+        'ProtectHome=read-only',
+        'CapabilityBoundingSet=',
+    )
+    for directive in expected_hardening:
         assert directive in provider_unit.splitlines(), directive
+    # Verify graceful fallback when unprivileged user namespaces are unavailable.
+    with patch.object(module, 'supports_private_users', return_value=False):
+        fallback = module.service_hardening().splitlines()
+        assert 'PrivateUsers=true' not in fallback
+        assert 'ProtectSystem=strict' in fallback and 'ProtectHome=read-only' in fallback
+    with patch.object(module, 'supports_private_users', return_value=True):
+        enabled = module.service_hardening().splitlines()
+        assert 'PrivateUsers=true' in enabled and 'ProtectSystem=strict' in enabled
     assert token_file.stat().st_mode & 0o777 == 0o600
     assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
     local_home = root / 'local'
@@ -137,7 +153,7 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
-    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=', f'ReadWritePaths={data / "state"}'):
+    for directive in (*expected_hardening, f'ReadWritePaths={data / "state"}'):
         assert directive in unit.splitlines(), directive
     barkup_install = ('barkup', 'install', '--binary', str(fake))
     barkup_unit = units / 'collie-pack-barkup.service'
@@ -153,7 +169,7 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert (backup / 'data/archive').read_bytes() == b'synthetic archive'
     assert (backup / 'state/device-hashes').read_bytes() == b'synthetic device state'
     original_unit = barkup_unit.read_text()
-    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=',
+    for directive in (*expected_hardening,
                       f'ReadWritePaths={backup.resolve() / "data"} {backup.resolve() / "state"}'):
         assert directive in original_unit.splitlines(), directive
     command = next(line.removeprefix('ExecStart=') for line in original_unit.splitlines()

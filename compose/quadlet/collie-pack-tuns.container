@@ -19,7 +19,7 @@ Tmpfs=/tmp:rw,noexec,nosuid,nodev
 DropCapability=ALL
 AddCapability=CHOWN DAC_OVERRIDE SETUID SETGID
 NoNewPrivileges=true
-Memory=128M
+PodmanArgs=--memory=128m
 PidsLimit=64
 
 [Service]

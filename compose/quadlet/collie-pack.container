@@ -13,7 +13,7 @@ ReadOnly=true
 Tmpfs=/tmp:rw,noexec,nosuid,nodev
 DropCapability=ALL
 NoNewPrivileges=true
-Memory=512M
+PodmanArgs=--memory=512m
 PidsLimit=128
 HealthCmd=curl --fail --silent http://127.0.0.1:18021/readyz
 HealthInterval=30s

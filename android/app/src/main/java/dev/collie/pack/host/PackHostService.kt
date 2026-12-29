@@ -83,8 +83,10 @@ class PackHostService : Service() {
             scope = serviceScope,
             shouldKeepRunning = { !stopping && prefsStore.load().hostingRequested },
             onStateChanged = { state ->
-                daemonState = state
-                updateNotificationSafe()
+                if (shouldApplyDaemonState(stopping = stopping, currentState = daemonState, nextState = state)) {
+                    daemonState = state
+                    updateNotificationSafe()
+                }
             },
         )
         ensureNotificationChannel()
@@ -117,7 +119,7 @@ class PackHostService : Service() {
             }
             else -> {
                 val prefs = if (intent?.action == ACTION_START) {
-                    prefsStore.update { it.copy(hostingRequested = true, startupError = null) }
+                    prefsStore.update { it.copy(hostingRequested = true) }
                 } else {
                     // System START_STICKY restart with null intent: honor persisted intent.
                     prefsStore.load()
@@ -127,6 +129,8 @@ class PackHostService : Service() {
                     return START_NOT_STICKY
                 }
                 stopping = false
+                startupError = null
+                daemonState = PackDaemonProcess.DaemonState.STARTING
                 if (!promoteForegroundSafe()) {
                     // Do not run the daemon in an unpromoted background service; keep
                     // hostingRequested=true so BootReceiver or next app launch can resume.
@@ -161,6 +165,7 @@ class PackHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        stopping = true
         unregisterNetworkCallback()
         statusLoopJob?.cancel()
         if (::daemon.isInitialized) {
@@ -174,7 +179,11 @@ class PackHostService : Service() {
     private fun handleStopHosting(stopStartId: Int) {
         if (stopping) return
         stopping = true
-        prefsStore.update { it.copy(hostingRequested = false) }
+        runCatching {
+            prefsStore.update { it.copy(hostingRequested = false) }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to persist hostingRequested=false while stopping: ${e.javaClass.simpleName}")
+        }
         statusLoopJob?.cancel()
         unregisterNetworkCallback()
         serviceScope.launch {
@@ -198,16 +207,18 @@ class PackHostService : Service() {
     private fun exportCaBundleOrRecordError(includeUserCAs: Boolean): String? {
         val error = prepareCaBundle(paths, includeUserCAs)
         startupError = error
-        if (error == null && prefsStore.load().startupError != null) {
-            prefsStore.update { it.copy(startupError = null) }
-        }
         return error
     }
 
     private fun failStartup(startId: Int, error: String) {
         startupError = error
         daemonState = PackDaemonProcess.DaemonState.FAILED
-        prefsStore.update { it.copy(hostingRequested = false, startupError = error) }
+        statusLoopJob?.cancel()
+        runCatching {
+            prefsStore.update { it.copy(hostingRequested = false) }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to persist hostingRequested=false after startup failure: ${e.javaClass.simpleName}")
+        }
         releaseWakeLock()
         unregisterNetworkCallback()
         try {
@@ -215,6 +226,7 @@ class PackHostService : Service() {
         } catch (_: Throwable) {
         }
         updateNotificationSafe()
+        stopping = true
         stopSelf(startId)
     }
 
@@ -430,6 +442,19 @@ class PackHostService : Service() {
 
         fun refreshPrefsIntent(context: Context): Intent =
             Intent(context, PackHostService::class.java).setAction(ACTION_REFRESH_PREFS)
+
+        internal fun shouldApplyDaemonState(
+            stopping: Boolean,
+            currentState: PackDaemonProcess.DaemonState,
+            nextState: PackDaemonProcess.DaemonState,
+        ): Boolean {
+            if (nextState == PackDaemonProcess.DaemonState.STOPPED &&
+                (stopping || currentState == PackDaemonProcess.DaemonState.FAILED)
+            ) {
+                return false
+            }
+            return true
+        }
 
         internal fun prepareCaBundle(
             paths: HostPaths,

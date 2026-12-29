@@ -13,7 +13,5 @@
         output discard
     }
     # Caddy forwards WebSocket upgrades automatically.
-    reverse_proxy whistle:8080 {
-        flush_interval -1
-    }
+    reverse_proxy whistle:8080
 }

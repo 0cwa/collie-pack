@@ -42,5 +42,5 @@ USER 65532:65532
 RUN set -eu; test -x /usr/local/bin/collie-pack-headless; \
     for bin in pack-tunnel colliesocket collie-whistle cloudflared; do test -x "/usr/local/lib/collie-pack/bin/$bin"; done; \
     /usr/local/lib/collie-pack/bin/cloudflared --version
-HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD ["collie-pack-headless", "status", "--json"]
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD ["collie-pack-headless", "healthcheck"]
 CMD ["collie-pack-headless", "daemon"]

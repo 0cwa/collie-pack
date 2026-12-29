@@ -14,7 +14,7 @@ EnvironmentFile=%h/.config/collie-pack/whistle.env
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true
-Memory=256M
+PodmanArgs=--memory=256m
 PidsLimit=128
 
 [Service]

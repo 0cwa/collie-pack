@@ -21,7 +21,7 @@ ReadOnly=true
 Tmpfs=/tmp:rw,noexec,nosuid,nodev
 DropCapability=ALL
 NoNewPrivileges=true
-Memory=256M
+PodmanArgs=--memory=256m
 PidsLimit=128
 
 [Service]

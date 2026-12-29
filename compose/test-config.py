@@ -4,11 +4,16 @@
 Usage: python3 compose/test-config.py [docker compose | podman compose]
 """
 
+import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+
+sys.dont_write_bytecode = True
 
 
 def config(*arguments, env_file=".env.example", compose_file="compose.yml"):
@@ -166,7 +171,7 @@ def check_headless():
     assert service["read_only"] is True
     assert "ALL" in service.get("cap_drop", [])
     assert "no-new-privileges:true" in service.get("security_opt", [])
-    assert service["healthcheck"]["test"] == ["CMD", "collie-pack-headless", "status", "--json"]
+    assert service["healthcheck"]["test"] == ["CMD", "collie-pack-headless", "healthcheck"]
     assert not service.get("ports")
     assert set(model["volumes"]).isdisjoint(config()["volumes"])
     directory = Path(__file__).resolve().parent
@@ -182,7 +187,10 @@ def check_headless():
     assert section_values(unit, "Container", "ReadOnly") == ["true"]
     assert section_values(unit, "Container", "DropCapability") == ["ALL"]
     assert section_values(unit, "Container", "NoNewPrivileges") == ["true"]
-    assert section_values(unit, "Container", "HealthCmd") == ['["collie-pack-headless", "status", "--json"]']
+    assert not section_values(unit, "Container", "Memory"), "Quadlet Memory= is unsupported on Podman 5.4"
+    assert section_values(unit, "Container", "PodmanArgs") == ["--memory=512m"]
+    assert section_values(unit, "Container", "PidsLimit") == ["256"]
+    assert section_values(unit, "Container", "HealthCmd") == ['["collie-pack-headless", "healthcheck"]']
     assert not section_values(unit, "Container", "PublishPort")
 
 
@@ -203,6 +211,9 @@ def check_quadlet_units():
         assert section_values(unit, "Container", "ReadOnly") == ["true"], name
         assert section_values(unit, "Container", "DropCapability") == ["ALL"], name
         assert section_values(unit, "Container", "NoNewPrivileges") == ["true"], name
+        assert not section_values(unit, "Container", "Memory"), (name, "Quadlet Memory= is unsupported on Podman 5.4")
+        assert any(arg.startswith("--memory=") for arg in section_values(unit, "Container", "PodmanArgs")), name
+        assert section_values(unit, "Container", "PidsLimit"), name
 
     relay = parse_quadlet(quadlet_dir / "collie-pack.container")
     check_common("relay", relay, "%h/.config/collie-pack/compose.env")
@@ -269,12 +280,112 @@ def check_quadlet_units():
         remaining.difference_update(roots)
 
 
+def check_colliesocket_entrypoint_env_stripping():
+    directory = Path(__file__).resolve().parent
+    source = (directory / "colliesocket-entrypoint.sh").read_text(encoding="utf-8")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        state = tmp_path / "state"
+        state.mkdir()
+        (state / "vapid.key").write_text("dummy\n", encoding="utf-8")
+        stub = tmp_path / "colliesocket-stub.sh"
+        stub.write_text(
+            f"#!/bin/sh\nexec {sys.executable} -c 'import json, os; print(json.dumps(dict(os.environ)))'\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        script = tmp_path / "entrypoint.sh"
+        patched = (
+            source
+            .replace("socket=/usr/local/bin/colliesocket", f"socket={stub}")
+            .replace("state=/var/lib/collie-pack/colliesocket", f"state={state}")
+        )
+        script.write_text(patched, encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "PUSH_ORIGIN": "https://push.example.org",
+            "COLLIESOCKET_WEBSERVER": "true",
+            "collieSocket_Foo": "evil",
+            "MOLLY_WEBSERVER": "true",
+            "Molly_Port": "9999",
+            "molly_allowed_endpoints": '["https://evil.example"]',
+            "KEEP_UNRELATED": "ok",
+        }
+        output = subprocess.check_output(["/bin/sh", str(script), "server"], env=env, text=True)
+        seen = json.loads(output)
+        for forbidden in (
+            "COLLIESOCKET_WEBSERVER",
+            "collieSocket_Foo",
+            "Molly_Port",
+            "molly_allowed_endpoints",
+        ):
+            assert forbidden not in seen, forbidden
+        assert seen.get("MOLLY_WEBSERVER") == "false"
+        assert seen.get("MOLLY_ALLOWED_ENDPOINTS") == '["https://push.example.org"]'
+        assert seen.get("KEEP_UNRELATED") == "ok"
+
+
+def check_sync_tunnel_versions():
+    directory = Path(__file__).resolve().parent
+    repo_root = directory.parent
+    script = directory / "sync-tunnel-versions.py"
+    spec = importlib.util.spec_from_file_location("sync_tunnel_versions", script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # Repo itself must pass --check (tag + digest pinned and aligned).
+    mod.sync_all(check=True, root=repo_root)
+
+    # Verify --check catches both stale digest and unpinned digest in Containerfile.pack-headless.
+    files = {
+        "compose/compose.yml",
+        *(f for copies in mod.COPIES.values() for f, _ in copies),
+        *(f for refs in mod.PINNED_IMAGES.values() for f, _ in refs),
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_root = Path(tmp)
+        for rel in files:
+            dest = tmp_root / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(repo_root / rel, dest)
+        mod.sync_all(check=True, root=tmp_root)
+
+        headless = tmp_root / "compose/Containerfile.pack-headless"
+        original = headless.read_text(encoding="utf-8")
+        # Stale digest with matching tag must fail --check.
+        headless.write_text(
+            original.replace("@sha256:" + mod.replace_pinned_image(
+                "compose/Containerfile.pack-headless", r"cloudflare/cloudflared:", root=tmp_root
+            )[1], "@sha256:" + "0" * 64),
+            encoding="utf-8",
+        )
+        try:
+            mod.sync_all(check=True, root=tmp_root)
+            raise AssertionError("sync-tunnel-versions --check accepted a stale digest")
+        except SystemExit as exc:
+            assert "Containerfile.pack-headless" in str(exc)
+
+        # Unpinned reference (missing @sha256:...) must fail --check.
+        headless.write_text(
+            original.replace("@sha256:" + mod.replace_pinned_image(
+                "compose/compose.yml", r"image: cloudflare/cloudflared:", root=tmp_root
+            )[1], ""),
+            encoding="utf-8",
+        )
+        try:
+            mod.sync_all(check=True, root=tmp_root)
+            raise AssertionError("sync-tunnel-versions --check accepted an unpinned cloudflared image")
+        except SystemExit as exc:
+            assert "unpinned" in str(exc)
+
+
 def main():
     check_compose_profiles()
     check_barkup_phone_override()
     check_env_overrides()
     check_quadlet_units()
     check_headless()
+    check_colliesocket_entrypoint_env_stripping()
+    check_sync_tunnel_versions()
     print("Validated all seven Compose service selections, env overrides, and modular Quadlet units.")
 
 

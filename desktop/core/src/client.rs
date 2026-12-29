@@ -20,7 +20,7 @@ pub fn request(dirs: &Dirs, req: &Request, timeout: Duration) -> Result<Reply, S
     let mut conn = UnixStream::connect(dirs.socket())
         .map_err(|e| format!("the supervisor is not running ({e})"))?;
     conn.set_read_timeout(Some(timeout))
-        .and_then(|_| conn.set_write_timeout(Some(Duration::from_secs(5))))
+        .and_then(|_| conn.set_write_timeout(Some(timeout.min(Duration::from_secs(5)))))
         .map_err(|e| e.to_string())?;
     writeln!(conn, "{}", serde_json::to_string(req).unwrap()).map_err(|e| e.to_string())?;
     let mut line = String::new();

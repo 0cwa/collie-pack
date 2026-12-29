@@ -138,8 +138,8 @@ jobs:
               exit 1
               ;;
             caddy)
-              docker run --rm "$IMAGE" caddy version
-              test "$(docker run --rm --entrypoint id "$IMAGE" -u)" = "10001"
+              docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev --cap-drop=ALL --security-opt=no-new-privileges:true "$IMAGE" caddy version
+              test "$(docker run --rm --cap-drop=ALL --security-opt=no-new-privileges:true --entrypoint id "$IMAGE" -u)" = "10001"
               ;;
             tuns)
               docker run --rm --entrypoint sh "$IMAGE" -c 'sh -n /usr/local/bin/tuns-entrypoint && ssh -V'
@@ -149,7 +149,8 @@ jobs:
               trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
               docker exec "$cid" /usr/local/lib/collie-pack/bin/cloudflared --version
               for _ in $(seq 1 30); do
-                if docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and .colliesocket.state == "not-enrolled" and .whistle.state == "stopped"' >/dev/null; then
+                if [ "$(docker exec "$cid" collie-pack-headless healthcheck 2>/dev/null || true)" = ok ] \
+                  && docker exec "$cid" collie-pack-headless status --json | jq -e '.supervisor_pid == 1 and .colliesocket.state == "not-enrolled" and .whistle.state == "stopped"' >/dev/null; then
                   logs=$(docker logs "$cid" 2>&1)
                   if printf '%s\n' "$logs" | grep -Fq "Session token:"; then exit 1; fi
                   exit 0

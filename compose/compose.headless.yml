@@ -21,7 +21,7 @@ services:
     mem_limit: 512m
     pids_limit: 256
     healthcheck:
-      test: ["CMD", "collie-pack-headless", "status", "--json"]
+      test: ["CMD", "collie-pack-headless", "healthcheck"]
       interval: 30s
       timeout: 3s
       retries: 3

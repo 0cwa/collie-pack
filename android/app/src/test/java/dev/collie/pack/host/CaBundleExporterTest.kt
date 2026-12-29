@@ -62,12 +62,50 @@ class CaBundleExporterTest {
         assertFalse(initial.hostingRequested)
         assertTrue(initial.keepAwake)
 
-        store.save(HostPrefs(hostingRequested = true, keepAwake = false, trustUserCAs = true, startupError = "ca error"))
+        store.save(HostPrefs(hostingRequested = true, keepAwake = false, trustUserCAs = true))
         val reloaded = store.load()
         assertTrue(reloaded.hostingRequested)
         assertFalse(reloaded.keepAwake)
         assertTrue(reloaded.trustUserCAs)
-        assertEquals("ca error", reloaded.startupError)
+    }
+
+    @Test
+    fun teardownStoppedStateDoesNotOverwriteFailureNotification() {
+        assertFalse(
+            PackHostService.shouldApplyDaemonState(
+                stopping = true,
+                currentState = PackDaemonProcess.DaemonState.FAILED,
+                nextState = PackDaemonProcess.DaemonState.STOPPED,
+            ),
+        )
+        assertFalse(
+            PackHostService.shouldApplyDaemonState(
+                stopping = false,
+                currentState = PackDaemonProcess.DaemonState.FAILED,
+                nextState = PackDaemonProcess.DaemonState.STOPPED,
+            ),
+        )
+        assertFalse(
+            PackHostService.shouldApplyDaemonState(
+                stopping = true,
+                currentState = PackDaemonProcess.DaemonState.RUNNING,
+                nextState = PackDaemonProcess.DaemonState.STOPPED,
+            ),
+        )
+        assertTrue(
+            PackHostService.shouldApplyDaemonState(
+                stopping = false,
+                currentState = PackDaemonProcess.DaemonState.FAILED,
+                nextState = PackDaemonProcess.DaemonState.STARTING,
+            ),
+        )
+        assertTrue(
+            PackHostService.shouldApplyDaemonState(
+                stopping = false,
+                currentState = PackDaemonProcess.DaemonState.RUNNING,
+                nextState = PackDaemonProcess.DaemonState.STOPPED,
+            ),
+        )
     }
 
     @Test

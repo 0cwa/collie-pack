@@ -115,8 +115,8 @@ for expected in '403:' '401:wrong' '200:correct'; do
   else actual=$(base exec -T colliesocket curl --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" 'http://whistle:8080/smoke/json?poll=1'); fi
   test "$actual" = "$code"
 done
-docker run --rm "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy version
-docker run --rm -e PUSH_HOSTNAME=push.example.test -v "$PWD/compose/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy validate --config /etc/caddy/Caddyfile
+docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev --cap-drop=ALL --security-opt=no-new-privileges:true "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy version
+docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev --cap-drop=ALL --security-opt=no-new-privileges:true -e PUSH_HOSTNAME=push.example.test -v "$PWD/compose/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy validate --config /etc/caddy/Caddyfile
 docker run --rm --entrypoint ssh "$IMAGE_REGISTRY/collie-pack-tuns:1" -V
 if docker run --rm "$IMAGE_REGISTRY/collie-pack-tuns:1"; then echo "tuns accepted missing key" >&2; exit 1; fi
 base down -v
@@ -145,6 +145,7 @@ if [ "$ready" != 1 ]; then
   exit 1
 fi
 headless exec -T pack-headless /usr/local/lib/collie-pack/bin/cloudflared --version
+test "$(headless exec -T pack-headless collie-pack-headless healthcheck)" = ok
 headless exec -T pack-headless collie-pack-headless status >/dev/null
 logs=$(headless logs 2>&1)
 if printf '%s\n' "$logs" | grep -Fq 'Session token:'; then

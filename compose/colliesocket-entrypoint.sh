@@ -2,8 +2,9 @@
 set -eu
 umask 077
 
-# Strip inherited COLLIESOCKET_* and stray MOLLY_* overrides before applying Pack's policy.
-for var in $(env | awk -F= '/^(COLLIESOCKET|MOLLY)_[A-Za-z0-9_]+=/ {print $1}'); do
+# Strip inherited COLLIESOCKET_* and stray MOLLY_* overrides case-insensitively
+# (matching Figment's Env provider) before applying Pack's policy.
+for var in $(env | awk -F= '$1 ~ /^[A-Za-z_][A-Za-z0-9_]*$/ { key = toupper($1); if (key ~ /^(COLLIESOCKET|MOLLY)_/) print $1 }'); do
     unset "$var"
 done
 

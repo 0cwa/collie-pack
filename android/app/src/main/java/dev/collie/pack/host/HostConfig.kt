@@ -60,7 +60,6 @@ data class HostPrefs(
     val hostingRequested: Boolean = false,
     val keepAwake: Boolean = true,
     val trustUserCAs: Boolean = BuildConfig.DEBUG,
-    val startupError: String? = null,
 )
 
 /**
@@ -74,12 +73,10 @@ class HostPrefsStore(private val prefsFile: File) {
         return try {
             val raw = prefsFile.readText(StandardCharsets.UTF_8)
             val obj = JSONObject(raw)
-            val rawStartupError = obj.optString("startup_error", "")
             HostPrefs(
                 hostingRequested = obj.optBoolean("hosting_requested", false),
                 keepAwake = obj.optBoolean("keep_awake", true),
                 trustUserCAs = obj.optBoolean("trust_user_cas", BuildConfig.DEBUG),
-                startupError = rawStartupError.takeIf { it.isNotEmpty() },
             )
         } catch (_: Exception) {
             HostPrefs()
@@ -102,11 +99,6 @@ class HostPrefsStore(private val prefsFile: File) {
             .put("hosting_requested", prefs.hostingRequested)
             .put("keep_awake", prefs.keepAwake)
             .put("trust_user_cas", prefs.trustUserCAs)
-            .apply {
-                if (prefs.startupError != null) {
-                    put("startup_error", prefs.startupError)
-                }
-            }
             .toString()
         val tmp = File(prefsFile.parentFile, "${prefsFile.name}.tmp.${android.os.Process.myPid()}")
         tmp.writeText(payload, StandardCharsets.UTF_8)

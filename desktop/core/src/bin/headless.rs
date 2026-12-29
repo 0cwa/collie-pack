@@ -16,7 +16,7 @@ use std::{
     collections::HashMap,
     fs,
     io::{Read, Write},
-    net::{SocketAddr, TcpListener, TcpStream},
+    net::{Shutdown, SocketAddr, TcpListener, TcpStream},
     os::unix::fs::PermissionsExt,
     os::unix::process::CommandExt,
     path::Path,
@@ -41,6 +41,7 @@ extern "C" fn pairing_interrupt(_: libc::c_int) {
 const HELP: &str = "Collie Pack headless\n\
 Usage:\n\
   collie-pack-headless daemon [--exit-on-stdin-eof]\n\
+  collie-pack-headless healthcheck\n\
   collie-pack-headless status [--json]\n\
   collie-pack-headless logs-path [--json]\n\
   collie-pack-headless logs <name> [--lines <count>]\n\
@@ -111,6 +112,7 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
     }
     match command {
         "daemon" => daemon_command(dirs, &args[1..]),
+        "healthcheck" => healthcheck_command(dirs, &args[1..]),
         "status" => {
             let status = status(dirs)?;
             if args.iter().any(|a| a == "--json") {
@@ -158,6 +160,25 @@ fn run_with_dirs(args: Vec<String>, dirs: &Dirs) -> Result<(), String> {
         "check-route" => route_check(dirs),
         "web" => web_command(dirs, &args[1..]),
         other => Err(format!("unknown command {other:?}\n{HELP}")),
+    }
+}
+
+fn healthcheck_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
+    if !args.is_empty() {
+        return Err("usage: collie-pack-headless healthcheck".into());
+    }
+    let status = probe_health(dirs, Duration::from_secs(2))?;
+    println!("{status}");
+    Ok(())
+}
+
+/// Bounded read-only supervisor IPC probe. Never spawns a daemon and never emits
+/// account IDs, device labels, endpoints, or tokens.
+fn probe_health(dirs: &Dirs, timeout: Duration) -> Result<&'static str, &'static str> {
+    match client::request(dirs, &Request::Status, timeout) {
+        Ok(reply) if reply.ok && reply.status.is_some() => Ok("ok"),
+        Ok(_) => Err("unhealthy"),
+        Err(_) => Err("unavailable"),
     }
 }
 
@@ -1727,7 +1748,10 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     println!("Keep this session open. The token grants control of this Pack instance.");
     std::io::stdout().flush().ok();
     const WORKERS: usize = 8;
+    const OVERLOAD_QUEUE: usize = 32;
+    const OVERLOAD_WORKERS: usize = 2;
     let (pending, accepted) = mpsc::sync_channel::<(TcpStream, Instant)>(WORKERS);
+    let overload = start_overload_responders(OVERLOAD_QUEUE, OVERLOAD_WORKERS);
     let accepted = Arc::new(Mutex::new(accepted));
     let dirs = Arc::new(dirs.clone());
     let token = Arc::new(token);
@@ -1745,7 +1769,12 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     for connection in listener.incoming() {
         match connection {
             Ok(stream) => {
-                enqueue_web_connection(&pending, stream, Instant::now() + Duration::from_secs(10));
+                enqueue_web_connection(
+                    &pending,
+                    &overload,
+                    stream,
+                    Instant::now() + Duration::from_secs(10),
+                );
             }
             Err(e) => eprintln!("web connection failed: {e}"),
         }
@@ -1753,23 +1782,63 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn start_overload_responders(queue_size: usize, workers: usize) -> mpsc::SyncSender<TcpStream> {
+    let (tx, rx) = mpsc::sync_channel::<TcpStream>(queue_size);
+    let rx = Arc::new(Mutex::new(rx));
+    for _ in 0..workers {
+        let rx = rx.clone();
+        thread::spawn(move || loop {
+            let Ok(stream) = rx.lock().unwrap().recv() else {
+                return;
+            };
+            reject_overloaded_connection(stream);
+        });
+    }
+    tx
+}
+
+fn reject_overloaded_connection(mut stream: TcpStream) {
+    const MAX_DRAIN_BYTES: usize = 16 * 1024;
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+    let _ = respond(
+        &mut stream,
+        503,
+        "text/plain; charset=utf-8",
+        b"service unavailable",
+    );
+    let _ = stream.flush();
+    // Signal EOF on the write half while draining unread request bytes briefly so
+    // HTTP clients read the 503 cleanly instead of hitting TCP RST.
+    let _ = stream.shutdown(Shutdown::Write);
+    let drain_deadline = Instant::now() + Duration::from_millis(250);
+    let mut buf = [0u8; 1024];
+    let mut drained = 0usize;
+    while drained < MAX_DRAIN_BYTES {
+        let remaining = drain_deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() || stream.set_read_timeout(Some(remaining)).is_err() {
+            break;
+        }
+        let limit = (MAX_DRAIN_BYTES - drained).min(buf.len());
+        match stream.read(&mut buf[..limit]) {
+            Ok(0) => break,
+            Ok(n) => drained += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+}
+
 fn enqueue_web_connection(
     pending: &mpsc::SyncSender<(TcpStream, Instant)>,
+    overload: &mpsc::SyncSender<TcpStream>,
     stream: TcpStream,
     deadline: Instant,
 ) {
     if let Err(
-        mpsc::TrySendError::Full((mut stream, _))
-        | mpsc::TrySendError::Disconnected((mut stream, _)),
+        mpsc::TrySendError::Full((stream, _)) | mpsc::TrySendError::Disconnected((stream, _)),
     ) = pending.try_send((stream, deadline))
     {
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-        let _ = respond(
-            &mut stream,
-            503,
-            "text/plain; charset=utf-8",
-            b"service unavailable",
-        );
+        let _ = overload.try_send(stream);
     }
 }
 
@@ -3763,23 +3832,114 @@ exit 1
     #[test]
     fn http_returns_503_when_worker_queue_is_saturated() {
         let (pending, _rx) = mpsc::sync_channel::<(TcpStream, Instant)>(1);
+        let overload = start_overload_responders(4, 1);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let addr = listener.local_addr().unwrap();
 
         let _c1 = TcpStream::connect(addr).unwrap();
         let (s1, _) = listener.accept().unwrap();
-        enqueue_web_connection(&pending, s1, Instant::now() + Duration::from_secs(10));
+        enqueue_web_connection(
+            &pending,
+            &overload,
+            s1,
+            Instant::now() + Duration::from_secs(10),
+        );
 
         let mut c2 = TcpStream::connect(addr).unwrap();
+        c2.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        // Send a real HTTP GET request without closing the client write half first;
+        // unread request bytes must be drained so the client receives clean EOF, not RST.
+        let padding = "x".repeat(1024);
+        write!(
+            c2,
+            "GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: test-client\r\nX-Pad: {padding}\r\n\r\n"
+        )
+        .unwrap();
+        c2.flush().unwrap();
+
         let (s2, _) = listener.accept().unwrap();
-        enqueue_web_connection(&pending, s2, Instant::now() + Duration::from_secs(10));
+        enqueue_web_connection(
+            &pending,
+            &overload,
+            s2,
+            Instant::now() + Duration::from_secs(10),
+        );
 
         let mut response = String::new();
-        c2.read_to_string(&mut response).unwrap();
+        c2.read_to_string(&mut response)
+            .expect("client should read complete 503 cleanly to EOF without ConnectionReset");
         assert!(
             response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
             "expected 503 when saturated, got: {response}"
         );
         assert!(response.contains("Connection: close\r\n"));
+        assert!(response.ends_with("\r\n\r\nservice unavailable"));
+    }
+
+    #[test]
+    fn healthcheck_fails_cleanly_without_spawning_daemon_when_socket_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        assert!(!dirs.socket().exists());
+        assert_eq!(
+            probe_health(&dirs, Duration::from_millis(200)),
+            Err("unavailable")
+        );
+        let err = run_with_dirs(vec!["healthcheck".into()], &dirs).unwrap_err();
+        assert_eq!(err, "unavailable");
+        assert!(
+            !dirs.socket().exists(),
+            "healthcheck must never auto-start a daemon"
+        );
+    }
+
+    #[test]
+    fn healthcheck_returns_minimal_ok_without_leaking_account_or_device_data() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let handle = thread::spawn(move || {
+            let (mut stream, req) = receive(&listener);
+            assert!(matches!(req, Request::Status));
+            let mut status = test_status();
+            status.pairing_host_label = "Secret Host Label".into();
+            status.devices.push(pack_core::enrollment::Device {
+                account_id: Some("11111111-2222-4333-8444-555555555555".into()),
+                device_id: Some(7),
+                mode: "encrypted_v4".into(),
+                endpoint_origin: Some("https://private-push.example.org".into()),
+                active: Some(true),
+                ..enrollment::Device::unverified()
+            });
+            send(
+                &mut stream,
+                Reply {
+                    ok: true,
+                    status: Some(status),
+                    ..Reply::default()
+                },
+            );
+        });
+        let output = probe_health(&dirs, Duration::from_secs(2)).unwrap();
+        handle.join().unwrap();
+        assert_eq!(output, "ok");
+    }
+
+    #[test]
+    fn healthcheck_times_out_when_supervisor_is_unresponsive() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        let listener = UnixListener::bind(dirs.socket()).unwrap();
+        let hold = thread::spawn(move || {
+            let (_stream, _) = listener.accept().unwrap();
+            thread::sleep(Duration::from_millis(500));
+        });
+        let started = Instant::now();
+        assert_eq!(
+            probe_health(&dirs, Duration::from_millis(150)),
+            Err("unavailable")
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+        hold.join().unwrap();
     }
 }

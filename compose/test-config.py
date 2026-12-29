@@ -653,7 +653,7 @@ def check_caddyfile():
     caddyfile = (Path(__file__).resolve().parent / "Caddyfile").read_text(encoding="utf-8")
     assert "flush_interval" not in caddyfile
     assert "reverse_proxy whistle:8080" in caddyfile
-    assert "exclude http.log.error http.log.access" in caddyfile
+    assert "exclude http.log.error http.log.access http.log.trace http.handlers http.stdlib" in caddyfile
     assert "output discard" in caddyfile
 
 

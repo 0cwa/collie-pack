@@ -505,7 +505,7 @@
   "Your phone encrypts its backups before sending them. This does not turn on backups away from home.": "הטלפון מצפין את הגיבויים שלו לפני שליחתם. פעולה זו אינה מפעילה גיבויים מחוץ לבית.",
   "The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.": "שרת הגיבוי זמין כרגע רק ליישומים במחשב הזה. הוא יופעל מחדש כדי לאפשר לטלפון לגשת אליו, והגיבויים שלך יישמרו.",
   "Back up “{name}”": "גיבוי ״{name}״",
-  "Turning on phone backups…": "הגיבויים לטלפון מופעלים כעת…",
+  "Turning on phone backups…": "הפעלת גיבויים לטלפון…",
   "Waiting for the backup server…": "בהמתנה לשרת הגיבוי…",
   "Could not turn on phone backups": "לא ניתן היה להפעיל גיבויים לטלפון",
   "Sending a backup request to your phone…": "בקשת גיבוי נשלחת לטלפון שלך…",

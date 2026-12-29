@@ -500,7 +500,7 @@
   "CollieSocket could not read its saved data. Restart background services and try again.": "O CollieSocket não conseguiu ler os dados que guardou. Reinicie os serviços em segundo plano e tente novamente.",
   "If your phone still shows a backup request that you did not finish, decline it.": "Se o telemóvel ainda apresentar um pedido de cópia de segurança que não concluiu, recuse-o.",
   "Turn on phone backups?": "Ativar cópias de segurança do telemóvel?",
-  "Turn on phone backups": "Ativar cópias no telemóvel",
+  "Turn on phone backups": "Ativar cópias do telemóvel",
   "This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.": "Esta ação abre a porta 18083 nos endereços deste computador em redes privadas, como Wi-Fi e Tailscale, para que o seu telemóvel possa aceder ao Collie Barkup. Continue apenas se confiar nos dispositivos dessas redes.",
   "Your phone encrypts its backups before sending them. This does not turn on backups away from home.": "O seu telemóvel encripta as cópias de segurança antes de as enviar. Esta ação não ativa as cópias de segurança fora de casa.",
   "The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.": "De momento, o servidor de cópias de segurança só está disponível para aplicações neste computador. Será reiniciado com o acesso a partir do telemóvel ativado e manterá as suas cópias de segurança.",

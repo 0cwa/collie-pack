@@ -500,7 +500,7 @@
   "CollieSocket could not read its saved data. Restart background services and try again.": "Το CollieSocket δεν μπόρεσε να διαβάσει τα δεδομένα που είχε αποθηκεύσει. Επανεκκίνησε τις υπηρεσίες παρασκηνίου και δοκίμασε ξανά.",
   "If your phone still shows a backup request that you did not finish, decline it.": "Αν το τηλέφωνό σου εξακολουθεί να εμφανίζει ένα αίτημα δημιουργίας αντιγράφου ασφαλείας που δεν ολοκλήρωσες, απόρριψέ το.",
   "Turn on phone backups?": "Να ενεργοποιηθούν τα αντίγραφα ασφαλείας τηλεφώνου;",
-  "Turn on phone backups": "Ενεργοποίηση αντιγράφων ασφαλείας τηλεφώνου",
+  "Turn on phone backups": "Ενεργοποίηση αντιγράφων τηλεφώνου",
   "This opens port 18083 on this computer’s private network addresses, such as Wi-Fi and Tailscale, so that your phone can reach Collie Barkup. Continue only if you trust the devices on those networks.": "Θα ανοίξει η θύρα 18083 στις διευθύνσεις αυτού του υπολογιστή σε ιδιωτικά δίκτυα, όπως το Wi-Fi και το Tailscale, ώστε το τηλέφωνό σου να μπορεί να επικοινωνεί με το Collie Barkup. Συνέχισε μόνο αν εμπιστεύεσαι τις συσκευές σε αυτά τα δίκτυα.",
   "Your phone encrypts its backups before sending them. This does not turn on backups away from home.": "Το τηλέφωνό σου κρυπτογραφεί τα αντίγραφα ασφαλείας του πριν τα στείλει. Αυτή η ενέργεια δεν ενεργοποιεί τα αντίγραφα ασφαλείας εκτός σπιτιού.",
   "The backup server now runs for apps on this computer only. It restarts with phone access and keeps your backups.": "Προς το παρόν, ο διακομιστής αντιγράφων ασφαλείας είναι διαθέσιμος μόνο σε εφαρμογές αυτού του υπολογιστή. Θα επανεκκινηθεί με ενεργοποιημένη την πρόσβαση από το τηλέφωνο και θα διατηρήσει τα αντίγραφα ασφαλείας σου.",

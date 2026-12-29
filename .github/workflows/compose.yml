@@ -143,6 +143,7 @@ jobs:
               printf '%s\n' 'smoke-file-token-1234567890' > "$secret_dir/whistle-token"
               chmod 444 "$secret_dir/whistle-token"
               cid_file=$(docker run -d --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+                -e WHISTLE_TOKEN= \
                 -e WHISTLE_TOKEN_FILE=/run/secrets/whistle-token \
                 -v "$secret_dir/whistle-token:/run/secrets/whistle-token:ro" \
                 "$IMAGE")
@@ -190,12 +191,17 @@ jobs:
               printf '%s\n' 'smoke-file-token-1234567890' > "$secret_dir/barkup-token"
               chmod 444 "$secret_dir/barkup-token"
               cid_file=$(docker run -d --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+                -p 127.0.0.1::8082 \
+                -e BARKUP_TOKEN= \
                 -e BARKUP_TOKEN_FILE=/run/secrets/barkup-token \
                 -v "$secret_dir/barkup-token:/run/secrets/barkup-token:ro" \
                 "$IMAGE")
+              barkup_port=$(docker port "$cid_file" 8082/tcp | head -n 1 | awk -F: '{print $NF}')
+              test -n "$barkup_port"
               for _ in $(seq 1 15); do
                 if docker exec "$cid_file" /collie-barkup healthcheck; then
-                  docker exec "$cid_file" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null
+                  hdrs=$(curl --max-time 5 -fsS -D - -o /dev/null -H 'X-Barkup-Check-Token-File: 1' "http://127.0.0.1:$barkup_port/health")
+                  printf '%s\n' "$hdrs" | tr -d '\r' | grep -Eiq '^x-barkup-token-file-current:[[:space:]]*1$'
                   exit 0
                 fi
                 sleep 1
@@ -276,7 +282,7 @@ jobs:
           token=$(openssl rand -hex 32)
           printf '%s\n' "$token" > "$tmp/whistle-token"
           chmod 444 "$tmp/whistle-token"
-          printf 'IMAGE_REGISTRY=localhost\nIMAGE_PULL_POLICY=never\nPUSH_HOSTNAME=http://push.example.test\nHTTP_PORT=18080\nHTTPS_PORT=18443\nWHISTLE_TOKEN=\nWHISTLE_TOKEN_PATH=%s\n' "$tmp/whistle-token" > "$tmp/smoke.env"
+          printf 'IMAGE_REGISTRY=localhost\nIMAGE_PULL_POLICY=never\nPUSH_HOSTNAME=http://push.example.test\nHTTP_PORT=18080\nHTTPS_PORT=18443\nWHISTLE_TOKEN=stale-inline-token-must-be-cleared\nWHISTLE_TOKEN_PATH=%s\n' "$tmp/whistle-token" > "$tmp/smoke.env"
           compose_cmd up -d --no-build whistle caddy
           for _ in $(seq 1 15); do
             if compose_cmd exec -T whistle /collie-whistle health --url http://127.0.0.1:8080/v1/health; then
@@ -284,12 +290,14 @@ jobs:
             fi
             sleep 1
           done
-          compose_cmd exec -T whistle /collie-whistle health --url http://127.0.0.1:8080/v1/health || { compose_cmd logs >&2 || true; exit 1; }
+          compose_cmd exec -T whistle /collie-whistle health --url http://127.0.0.1:8080/v1/health || { compose_cmd logs whistle >&2 || true; exit 1; }
+          caddy_cid=$(compose_cmd ps -q caddy)
+          test -n "$caddy_cid"
           CADDY_URL=http://127.0.0.1:18080 \
           PUSH_HOSTNAME=push.example.test \
           WHISTLE_TOKEN="$token" \
-          CADDY_CONTAINER="$(compose_cmd ps -q caddy)" \
-            sh compose/verify-caddy-whistle-sse.sh || { compose_cmd logs >&2 || true; exit 1; }
+          CADDY_CONTAINER="$caddy_cid" \
+            sh compose/verify-caddy-whistle-sse.sh || { compose_cmd logs whistle >&2 || true; echo "caddy logs suppressed on smoke failure" >&2; exit 1; }
 
   isolated-registry-pull-smoke:
     if: github.event_name == 'pull_request'

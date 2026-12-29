@@ -6,13 +6,13 @@
 #   CADDY_URL       Base URL to reach Caddy (e.g. http://127.0.0.1:18080)
 #   PUSH_HOSTNAME   Host header matching Caddy's site block (e.g. push.example.test)
 #   WHISTLE_TOKEN   Subscriber bearer token configured on Whistle
-# Optional env:
 #   CADDY_CONTAINER Docker container ID or name to inspect for leaked secrets/topics
 set -eu
 
 : "${CADDY_URL:?CADDY_URL is required}"
 : "${PUSH_HOSTNAME:?PUSH_HOSTNAME is required}"
 : "${WHISTLE_TOKEN:?WHISTLE_TOKEN is required}"
+: "${CADDY_CONTAINER:?CADDY_CONTAINER is required}"
 
 CADDY_URL=${CADDY_URL%/}
 TMP_DIR=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/collie-pack-sse-smoke.XXXXXX")
@@ -154,15 +154,16 @@ kill "$SSE_PID" 2>/dev/null || true
 wait "$SSE_PID" 2>/dev/null || true
 SSE_PID=""
 
-# 5. If a Caddy container name/ID was supplied, confirm logs leaked no token, topic, or payload.
-if [ -n "${CADDY_CONTAINER:-}" ]; then
-  caddy_logs=$(docker logs "$CADDY_CONTAINER" 2>&1 || true)
-  for secret in "$WHISTLE_TOKEN" "$TOPIC" "$PAYLOAD"; do
-    if printf '%s\n' "$caddy_logs" | grep -Fq "$secret"; then
-      echo "Caddy container logs unexpectedly contained sensitive smoke value" >&2
-      exit 1
-    fi
-  done
+# 5. Confirm Caddy container logs can be retrieved and leaked no token, topic, or payload.
+if ! caddy_logs=$(docker logs "$CADDY_CONTAINER" 2>&1); then
+  echo "failed to read Caddy container logs for $CADDY_CONTAINER" >&2
+  exit 1
 fi
+for secret in "$WHISTLE_TOKEN" "$TOPIC" "$PAYLOAD"; do
+  if printf '%s\n' "$caddy_logs" | grep -Fq "$secret"; then
+    echo "Caddy container logs unexpectedly contained sensitive smoke value" >&2
+    exit 1
+  fi
+done
 
 echo "Verified caddy -> whistle health, discovery, SSE auth (403/401/200), live SSE delivery, and log suppression."

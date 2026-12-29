@@ -53,7 +53,7 @@ podman unshare chown 65532:65532 secrets/whistle-token secrets/barkup-token
 podman compose -f compose.yml -f compose.token-files.yml --env-file .env --profile provider up -d
 ```
 
-`compose.token-files.yml` strips `WHISTLE_TOKEN` and `BARKUP_TOKEN` from the container environment, sets `WHISTLE_TOKEN_FILE=/run/secrets/whistle-token` and `BARKUP_TOKEN_FILE=/run/secrets/barkup-token`, and mounts `${WHISTLE_TOKEN_PATH:-./secrets/whistle-token}` and `${BARKUP_TOKEN_PATH:-./secrets/barkup-token}` read-only with `:Z`. When combining it with `compose.barkup-phone.yml`, place `-f compose.token-files.yml` before `-f compose.barkup-phone.yml`. Whistle rejects having both `WHISTLE_TOKEN` (even empty) and `WHISTLE_TOKEN_FILE` set, so if you pass `WHISTLE_TOKEN_FILE` via `.env` without `compose.token-files.yml`, remove or comment out `WHISTLE_TOKEN=` in `.env`.
+`compose.token-files.yml` clears `WHISTLE_TOKEN` and `BARKUP_TOKEN` to empty values, sets `WHISTLE_TOKEN_FILE=/run/secrets/whistle-token` and `BARKUP_TOKEN_FILE=/run/secrets/barkup-token`, and mounts `${WHISTLE_TOKEN_PATH:-./secrets/whistle-token}` and `${BARKUP_TOKEN_PATH:-./secrets/barkup-token}` read-only with `:Z`. Whistle's entrypoint guard unsets the empty inline `WHISTLE_TOKEN` before `exec` so `collie-whistle` sees only `WHISTLE_TOKEN_FILE`, while still rejecting two non-empty token sources. `compose.token-files.yml` can be combined with `compose.barkup-phone.yml` in either order.
 
 ## Headless supervisor
 

@@ -46,9 +46,8 @@ services:
         WHISTLE_COMMIT: 50367c56edce8bdc9ccc9adad46c2ce4fb4cee43
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
-      - WHISTLE_LISTEN=0.0.0.0:8080
-      - WHISTLE_TOKEN
-      - WHISTLE_TOKEN_FILE
+      WHISTLE_LISTEN: 0.0.0.0:8080
+      WHISTLE_TOKEN: ${WHISTLE_TOKEN:-}
     expose: ["8080"]
     read_only: true
     cap_drop:
@@ -71,8 +70,7 @@ services:
         BARKUP_COMMIT: 5a8fc53fa070a2c5046580bc539961fb6c8af461
     restart: ${RESTART_POLICY:-unless-stopped}
     environment:
-      - BARKUP_TOKEN
-      - BARKUP_TOKEN_FILE
+      BARKUP_TOKEN: ${BARKUP_TOKEN:-}
     ports:
       - "${BARKUP_BIND_HOST:-127.0.0.1}:${BARKUP_PORT:-18082}:8082"
     volumes:

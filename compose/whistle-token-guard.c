@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -16,9 +17,15 @@ int main(void) {
         fputs("collie-pack: WHISTLE_TOKEN is required (set WHISTLE_TOKEN or WHISTLE_TOKEN_FILE)\n", stderr);
         return 2;
     }
-    if (token != NULL && token_file != NULL) {
+    if (has_token && token_file != NULL) {
         fputs("collie-pack: cannot set both WHISTLE_TOKEN and WHISTLE_TOKEN_FILE\n", stderr);
         return 2;
+    }
+    if (has_token_file && !has_token && token != NULL) {
+        if (unsetenv("WHISTLE_TOKEN") != 0) {
+            perror("collie-pack: cannot clear empty WHISTLE_TOKEN");
+            return 127;
+        }
     }
     execl(WHISTLE_BIN, "collie-whistle", (char *)NULL);
     perror("collie-pack: cannot start collie-whistle");

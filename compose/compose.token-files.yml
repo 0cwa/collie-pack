@@ -1,16 +1,17 @@
 # Opt-in override: read Whistle and Barkup tokens from mounted secret files
-# instead of environment variables. Put this file before compose.barkup-phone.yml
-# if combining both overrides. Without this file nothing changes. See README.md.
+# instead of environment variables. Works alongside compose.barkup-phone.yml in
+# either order. Without this file nothing changes. See README.md.
 services:
   whistle:
-    environment: !override
-      WHISTLE_LISTEN: 0.0.0.0:8080
+    environment:
+      WHISTLE_TOKEN: ""
       WHISTLE_TOKEN_FILE: /run/secrets/whistle-token
     volumes:
       - "${WHISTLE_TOKEN_PATH:-./secrets/whistle-token}:/run/secrets/whistle-token:ro,Z"
 
   barkup:
-    environment: !override
+    environment:
+      BARKUP_TOKEN: ""
       BARKUP_TOKEN_FILE: /run/secrets/barkup-token
     volumes:
       - "${BARKUP_TOKEN_PATH:-./secrets/barkup-token}:/run/secrets/barkup-token:ro,Z"

@@ -4,18 +4,14 @@
 Usage: python3 compose/test-config.py [docker compose | podman compose]
 """
 
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
 from pathlib import Path
-import queue
 import shutil
 import subprocess
 import sys
 import tempfile
-import threading
-import urllib.parse
 
 sys.dont_write_bytecode = True
 
@@ -399,35 +395,33 @@ def check_sync_tunnel_versions():
 def check_token_file_support():
     directory = Path(__file__).resolve().parent
 
-    # 1. Backward-compatible WHISTLE_TOKEN / BARKUP_TOKEN env vars leave *_TOKEN_FILE unset (None).
+    # 1. Backward-compatible WHISTLE_TOKEN / BARKUP_TOKEN env vars from --env-file leave *_TOKEN_FILE absent.
     with tempfile.NamedTemporaryFile("w", dir=directory, suffix=".env", delete=True) as tmp:
         tmp.write("PUSH_ORIGIN=https://push.example.org\nWHISTLE_TOKEN=env-whistle\nBARKUP_TOKEN=env-barkup\n")
         tmp.flush()
         model = config("--profile", "provider", "--profile", "barkup", env_file=Path(tmp.name).name)
     assert model["services"]["whistle"]["environment"]["WHISTLE_TOKEN"] == "env-whistle"
-    assert model["services"]["whistle"]["environment"].get("WHISTLE_TOKEN_FILE") is None
+    assert "WHISTLE_TOKEN_FILE" not in model["services"]["whistle"]["environment"]
     assert model["services"]["barkup"]["environment"]["BARKUP_TOKEN"] == "env-barkup"
-    assert model["services"]["barkup"]["environment"].get("BARKUP_TOKEN_FILE") is None
+    assert "BARKUP_TOKEN_FILE" not in model["services"]["barkup"]["environment"]
 
-    # 2. Setting only *_TOKEN_FILE in .env leaves *_TOKEN unset (None) so collie-whistle does not see a conflict.
+    # 2. Opt-in compose.token-files.yml uses ordinary environment mappings to clear inline tokens
+    #    (even when .env still sets them), sets *_TOKEN_FILE, and mounts read-only :Z secret files.
     with tempfile.NamedTemporaryFile("w", dir=directory, suffix=".env", delete=True) as tmp:
         tmp.write(
             "PUSH_ORIGIN=https://push.example.org\n"
-            "WHISTLE_TOKEN_FILE=/run/secrets/whistle-token\n"
-            "BARKUP_TOKEN_FILE=/run/secrets/barkup-token\n"
+            "WHISTLE_TOKEN=stale-inline-whistle\n"
+            "BARKUP_TOKEN=stale-inline-barkup\n"
         )
         tmp.flush()
-        model = config("--profile", "provider", "--profile", "barkup", env_file=Path(tmp.name).name)
-    assert model["services"]["whistle"]["environment"].get("WHISTLE_TOKEN") is None
-    assert model["services"]["whistle"]["environment"]["WHISTLE_TOKEN_FILE"] == "/run/secrets/whistle-token"
-    assert model["services"]["barkup"]["environment"].get("BARKUP_TOKEN") is None
-    assert model["services"]["barkup"]["environment"]["BARKUP_TOKEN_FILE"] == "/run/secrets/barkup-token"
-
-    # 3. Opt-in compose.token-files.yml strips empty WHISTLE_TOKEN / BARKUP_TOKEN from .env.example
-    #    and mounts read-only :Z secret files.
-    model = config("-f", "compose.token-files.yml", "--profile", "provider", "--profile", "barkup")
+        model = config(
+            "-f", "compose.token-files.yml",
+            "--profile", "provider",
+            "--profile", "barkup",
+            env_file=Path(tmp.name).name,
+        )
     whistle = model["services"]["whistle"]
-    assert "WHISTLE_TOKEN" not in whistle["environment"], whistle["environment"]
+    assert whistle["environment"]["WHISTLE_TOKEN"] == "", whistle["environment"]
     assert whistle["environment"]["WHISTLE_LISTEN"] == "0.0.0.0:8080"
     assert whistle["environment"]["WHISTLE_TOKEN_FILE"] == "/run/secrets/whistle-token"
     whistle_vol, = whistle["volumes"]
@@ -436,26 +430,26 @@ def check_token_file_support():
     assert whistle_vol.get("bind", {}).get("selinux") == "Z"
 
     barkup = model["services"]["barkup"]
-    assert "BARKUP_TOKEN" not in barkup["environment"], barkup["environment"]
+    assert barkup["environment"]["BARKUP_TOKEN"] == "", barkup["environment"]
     assert barkup["environment"]["BARKUP_TOKEN_FILE"] == "/run/secrets/barkup-token"
     barkup_targets = {v["target"]: v for v in barkup["volumes"]}
     assert "/data" in barkup_targets
     assert barkup_targets["/run/secrets/barkup-token"].get("read_only") is True
     assert barkup_targets["/run/secrets/barkup-token"].get("bind", {}).get("selinux") == "Z"
 
-    # 4. Combining compose.token-files.yml before compose.barkup-phone.yml preserves both overrides.
-    combined = config(
-        "-f", "compose.token-files.yml",
-        "-f", "compose.barkup-phone.yml",
-        "--profile", "barkup",
-    )["services"]["barkup"]
-    assert "BARKUP_TOKEN" not in combined["environment"], combined["environment"]
-    assert combined["environment"]["BARKUP_TOKEN_FILE"] == "/run/secrets/barkup-token"
-    assert combined["environment"]["BARKUP_BIND"] == "127.0.0.1:18082"
-    assert combined["environment"]["BARKUP_PHONE_PORT"] == "18083"
-    assert combined["network_mode"] == "host"
+    # 3. Combining compose.token-files.yml and compose.barkup-phone.yml works in either order.
+    for order in (
+        ("-f", "compose.token-files.yml", "-f", "compose.barkup-phone.yml"),
+        ("-f", "compose.barkup-phone.yml", "-f", "compose.token-files.yml"),
+    ):
+        combined = config(*order, "--profile", "barkup")["services"]["barkup"]
+        assert combined["environment"]["BARKUP_TOKEN"] == "", (order, combined["environment"])
+        assert combined["environment"]["BARKUP_TOKEN_FILE"] == "/run/secrets/barkup-token", order
+        assert combined["environment"]["BARKUP_BIND"] == "127.0.0.1:18082", order
+        assert combined["environment"]["BARKUP_PHONE_PORT"] == "18083", order
+        assert combined["network_mode"] == "host", order
 
-    # 5. Quadlet token-file drop-ins clear EnvironmentFile=, mount the Podman secret, and set *_TOKEN_FILE.
+    # 4. Quadlet token-file drop-ins clear EnvironmentFile=, mount the Podman secret, and set *_TOKEN_FILE.
     quadlet_dir = directory / "quadlet"
     for service, secret_name, env_var in (
         ("whistle", "whistle-token", "WHISTLE_TOKEN_FILE"),
@@ -534,7 +528,46 @@ def check_sync_sidecar_pins():
         mod.sync_all(check=False, root=tmp_root)
         mod.sync_all(check=True, root=tmp_root)
 
-        # 6. Manifest with mismatched tag vs commit[:12] must fail --check.
+        # 6. Suffix mutations (e.g. -debug on a Quadlet tag, -dirty on a full SHA, or suffix on smoke tag)
+        #    must fail --check instead of matching the SHA prefix.
+        whistle_quadlet = tmp_root / "compose/quadlet/collie-pack-whistle.container"
+        orig_quadlet = whistle_quadlet.read_text(encoding="utf-8")
+        whistle_quadlet.write_text(
+            orig_quadlet.replace(pins["whistle"]["tag"], f"{pins['whistle']['tag']}-debug", 1),
+            encoding="utf-8",
+        )
+        try:
+            mod.sync_all(check=True, root=tmp_root)
+            raise AssertionError("sync-sidecar-pins --check accepted a Quadlet tag with -debug suffix")
+        except SystemExit as exc:
+            assert "collie-pack-whistle.container" in str(exc)
+        whistle_quadlet.write_text(orig_quadlet, encoding="utf-8")
+
+        whistle_cf.write_text(
+            orig_cf.replace(pins["whistle"]["commit"], f"{pins['whistle']['commit']}-dirty", 1),
+            encoding="utf-8",
+        )
+        try:
+            mod.sync_all(check=True, root=tmp_root)
+            raise AssertionError("sync-sidecar-pins --check accepted a full SHA with -dirty suffix")
+        except SystemExit as exc:
+            assert "Containerfile.whistle" in str(exc)
+        whistle_cf.write_text(orig_cf, encoding="utf-8")
+
+        smoke_sh = tmp_root / "compose/isolated-registry-smoke.sh"
+        orig_smoke = smoke_sh.read_text(encoding="utf-8")
+        smoke_sh.write_text(
+            orig_smoke.replace(pins["whistle"]["tag"], f"{pins['whistle']['tag']}-debug", 1),
+            encoding="utf-8",
+        )
+        try:
+            mod.sync_all(check=True, root=tmp_root)
+            raise AssertionError("sync-sidecar-pins --check accepted a smoke image tag with -debug suffix")
+        except SystemExit as exc:
+            assert "isolated-registry-smoke.sh" in str(exc)
+        smoke_sh.write_text(orig_smoke, encoding="utf-8")
+
+        # 7. Manifest with mismatched tag vs commit[:12] must fail --check.
         manifest_path = tmp_root / "compose/sidecar-pins.json"
         bad_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         bad_manifest["whistle"]["tag"] = "0" * 12
@@ -559,8 +592,9 @@ def check_whistle_token_guard():
         stub = tmp_path / "collie-whistle-stub"
         stub.write_text(
             "#!/bin/sh\n"
-            "printf 'EXEC_OK has_token=%s has_file=%s\\n' "
-            "\"${WHISTLE_TOKEN:+1}\" \"${WHISTLE_TOKEN_FILE:+1}\"\n",
+            "printf 'EXEC_OK token_set=%s has_token=%s file_set=%s has_file=%s\\n' "
+            "\"${WHISTLE_TOKEN+1}\" \"${WHISTLE_TOKEN:+1}\" "
+            "\"${WHISTLE_TOKEN_FILE+1}\" \"${WHISTLE_TOKEN_FILE:+1}\"\n",
             encoding="utf-8",
         )
         stub.chmod(0o755)
@@ -590,11 +624,10 @@ def check_whistle_token_guard():
             assert res.returncode == 2, (case, res.returncode, res.stderr)
             assert "WHISTLE_TOKEN is required" in res.stderr, (case, res.stderr)
 
-        # Conflicting cases (both variables set, even if one is empty) must exit 2.
+        # Conflicting cases (non-empty WHISTLE_TOKEN with WHISTLE_TOKEN_FILE present) must exit 2.
         for case in (
             {"WHISTLE_TOKEN": secret, "WHISTLE_TOKEN_FILE": "/run/secrets/whistle-token"},
             {"WHISTLE_TOKEN": secret, "WHISTLE_TOKEN_FILE": ""},
-            {"WHISTLE_TOKEN": "", "WHISTLE_TOKEN_FILE": "/run/secrets/whistle-token"},
         ):
             res = run_guard(case)
             assert res.returncode == 2, (case, res.returncode, res.stderr)
@@ -603,126 +636,25 @@ def check_whistle_token_guard():
         # Single valid variable execs collie-whistle.
         res_tok = run_guard({"WHISTLE_TOKEN": secret})
         assert res_tok.returncode == 0, res_tok.stderr
-        assert res_tok.stdout.strip() == "EXEC_OK has_token=1 has_file="
+        assert res_tok.stdout.strip() == "EXEC_OK token_set=1 has_token=1 file_set= has_file="
 
         res_file = run_guard({"WHISTLE_TOKEN_FILE": "/run/secrets/whistle-token"})
         assert res_file.returncode == 0, res_file.stderr
-        assert res_file.stdout.strip() == "EXEC_OK has_token= has_file=1"
+        assert res_file.stdout.strip() == "EXEC_OK token_set= has_token= file_set=1 has_file=1"
+
+        # File mode with an empty inline WHISTLE_TOKEN (from compose.token-files.yml) must
+        # unset WHISTLE_TOKEN before exec so collie-whistle sees only WHISTLE_TOKEN_FILE.
+        res_file_cleared = run_guard({"WHISTLE_TOKEN": "", "WHISTLE_TOKEN_FILE": "/run/secrets/whistle-token"})
+        assert res_file_cleared.returncode == 0, res_file_cleared.stderr
+        assert res_file_cleared.stdout.strip() == "EXEC_OK token_set= has_token= file_set=1 has_file=1"
 
 
-def check_caddyfile_streaming():
+def check_caddyfile():
     caddyfile = (Path(__file__).resolve().parent / "Caddyfile").read_text(encoding="utf-8")
-    assert "flush_interval -1" in caddyfile
+    assert "flush_interval" not in caddyfile
+    assert "reverse_proxy whistle:8080" in caddyfile
     assert "exclude http.log.error http.log.access" in caddyfile
     assert "output discard" in caddyfile
-
-
-def check_caddy_whistle_sse_verifier():
-    directory = Path(__file__).resolve().parent
-    script = directory / "verify-caddy-whistle-sse.sh"
-    token = "unit-test-sse-token-987654321"
-    expected_host = "push.example.test"
-    subscribers = {}
-    lock = threading.Lock()
-
-    class MockCaddyWhistle(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
-
-        def log_message(self, format, *args):
-            pass
-
-        def _send_json(self, status, payload):
-            raw = json.dumps(payload).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(raw)))
-            self.end_headers()
-            self.wfile.write(raw)
-
-        def do_GET(self):
-            if self.headers.get("Host") != expected_host:
-                self._send_json(404, {"error": "wrong host"})
-                return
-            parsed = urllib.parse.urlsplit(self.path)
-            query = urllib.parse.parse_qs(parsed.query)
-            if parsed.path == "/v1/health":
-                self._send_json(200, {"healthy": True})
-                return
-            if parsed.path.endswith("/sse"):
-                auth = self.headers.get("Authorization")
-                if not auth:
-                    self._send_json(403, {"code": 40301, "http": 403, "error": "forbidden"})
-                    return
-                if auth != f"Bearer {token}":
-                    self._send_json(401, {"code": 40101, "http": 401, "error": "unauthorized"})
-                    return
-                topic = parsed.path.strip("/").removesuffix("/sse")
-                if query.get("poll") == ["1"]:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                    self.send_header("Content-Length", "0")
-                    self.end_headers()
-                    return
-                q = queue.Queue()
-                with lock:
-                    subscribers.setdefault(topic, []).append(q)
-                try:
-                    self.send_response(200)
-                    self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                    self.send_header("Cache-Control", "no-cache")
-                    self.send_header("Connection", "close")
-                    self.end_headers()
-                    open_evt = json.dumps({"id": "open1", "time": 1, "event": "open", "topic": topic})
-                    self.wfile.write(f"event: open\ndata: {open_evt}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                    msg = q.get(timeout=10)
-                    msg_evt = json.dumps(
-                        {"id": "msg1", "time": 2, "event": "message", "topic": topic, "message": msg},
-                        separators=(",", ":"),
-                    )
-                    self.wfile.write(f"data: {msg_evt}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, queue.Empty):
-                    pass
-                finally:
-                    with lock:
-                        if topic in subscribers and q in subscribers[topic]:
-                            subscribers[topic].remove(q)
-                return
-            if query.get("up") == ["1"]:
-                self._send_json(200, {"unifiedpush": {"version": 1}})
-                return
-            self._send_json(404, {"error": "not found"})
-
-        def do_POST(self):
-            if self.headers.get("Host") != expected_host:
-                self._send_json(404, {"error": "wrong host"})
-                return
-            parsed = urllib.parse.urlsplit(self.path)
-            topic = parsed.path.strip("/")
-            length = int(self.headers.get("Content-Length", "0"))
-            body = self.rfile.read(length).decode("utf-8")
-            with lock:
-                for q in list(subscribers.get(topic, [])):
-                    q.put(body)
-            self._send_json(200, {"id": "msg1", "event": "message", "topic": topic, "message": body})
-
-    server = ThreadingHTTPServer(("127.0.0.1", 0), MockCaddyWhistle)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        env = dict(
-            os.environ,
-            CADDY_URL=f"http://127.0.0.1:{port}",
-            PUSH_HOSTNAME=expected_host,
-            WHISTLE_TOKEN=token,
-        )
-        res = subprocess.run(["/bin/sh", str(script)], env=env, capture_output=True, text=True, timeout=20)
-        assert res.returncode == 0, f"verify-caddy-whistle-sse.sh failed: {res.stdout}\n{res.stderr}"
-    finally:
-        server.shutdown()
-        server.server_close()
 
 
 def main():
@@ -736,9 +668,8 @@ def main():
     check_sync_sidecar_pins()
     check_sync_tunnel_versions()
     check_whistle_token_guard()
-    check_caddyfile_streaming()
-    check_caddy_whistle_sse_verifier()
-    print("Validated all Compose service selections, token-file overrides, sidecar pin sync, whistle guard, SSE verifier, and modular Quadlet units.")
+    check_caddyfile()
+    print("Validated all Compose service selections, token-file overrides, sidecar pin sync, whistle guard, Caddyfile logging, and modular Quadlet units.")
 
 
 if __name__ == "__main__":

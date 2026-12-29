@@ -1932,7 +1932,8 @@ async function offerBackup() {
     $('backup-code').textContent = offer.confirmation_code;
     $('backup-code').setAttribute('aria-label', [...offer.confirmation_code].join(' '));
     $('backup-number').hidden = false;
-    requestAnimationFrame(() => { backupDialog.scrollTop = 0; }); // A short window may have scrolled down to the focused action.
+    // In a short window, focus the heading so the number is in view and Tab goes on to the actions.
+    if (backupDialog.scrollHeight > backupDialog.clientHeight) $('backup-title').focus();
     checkBackupServices();
     updateBackupClock();
   } catch (error) {

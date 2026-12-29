@@ -46,15 +46,23 @@ class PackHostServiceTest {
 
     private class FakeProcess(
         private val immediateExitCode: Int? = null,
+        private val exitOnStdinClose: Boolean = true,
+        private val exitOnDestroy: Boolean = true,
     ) : Process() {
         private val exitLatch = CountDownLatch(if (immediateExitCode != null) 0 else 1)
         private val alive = AtomicBoolean(immediateExitCode == null)
+        val stdinClosed = AtomicBoolean(false)
+        val destroyCalled = AtomicBoolean(false)
+        val destroyForciblyCalled = AtomicBoolean(false)
         @Volatile
         private var exitCode: Int = immediateExitCode ?: 0
         private val stdin = object : ByteArrayOutputStream() {
             override fun close() {
                 super.close()
-                terminate(0)
+                stdinClosed.set(true)
+                if (exitOnStdinClose) {
+                    terminate(0)
+                }
             }
         }
 
@@ -78,9 +86,13 @@ class PackHostServiceTest {
             return exitCode
         }
         override fun destroy() {
-            terminate(143)
+            destroyCalled.set(true)
+            if (exitOnDestroy) {
+                terminate(143)
+            }
         }
         override fun destroyForcibly(): Process {
+            destroyForciblyCalled.set(true)
             terminate(137)
             return this
         }
@@ -604,5 +616,183 @@ class PackHostServiceTest {
         assertEquals(1, caExportCalls.get())
         assertEquals(0, failStartupCalls.get())
         assertEquals(PackDaemonProcess.DaemonState.BACKOFF, state.snapshot().daemonState)
+    }
+
+    @Test
+    fun s6_stopTargetsOnlyCapturedChildAndNeverSignalsSharedSocket(): Unit = runBlocking {
+        val tempDir = Files.createTempDirectory("pack-daemon-s6-sock").toFile()
+        val runtimeDir = File(tempDir, "runtime").apply { mkdirs() }
+        val socketFile = File(runtimeDir, "supervisor.sock").apply { createNewFile() }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val paths = HostPaths(
+                dataDir = File(tempDir, "data"),
+                runtimeDir = runtimeDir,
+                socketFile = socketFile,
+                caBundleFile = File(runtimeDir, "cacerts.pem"),
+                prefsFile = File(tempDir, "host_prefs.json"),
+            )
+            val lifecycle = HostLifecycleState()
+            val spawned = Collections.synchronizedList(mutableListOf<FakeProcess>())
+            val gen1Running = CountDownLatch(1)
+            val gen2Running = CountDownLatch(1)
+            var gen2Number = -1L
+
+            val daemon = PackDaemonProcess(
+                nativeLibraryDir = tempDir.absolutePath,
+                paths = paths,
+                scope = scope,
+                shouldKeepRunning = { gen -> lifecycle.shouldKeepRunning(gen) },
+                onStateChanged = { gen, daemonState ->
+                    lifecycle.applyDaemonState(gen, daemonState)
+                    if (daemonState == PackDaemonProcess.DaemonState.RUNNING) {
+                        if (gen == 1L) gen1Running.countDown()
+                        else if (gen == gen2Number) gen2Running.countDown()
+                    }
+                },
+                initialBackoffMs = 5L,
+                processSpawner = {
+                    // Require SIGTERM (destroy) after stdin EOF so we verify both signals hit only the captured child.
+                    FakeProcess(exitOnStdinClose = false, exitOnDestroy = true).also { spawned.add(it) }
+                },
+            )
+
+            // Phase 1: Start gen 1 and stop gen 1 while the shared socket path exists.
+            val start1 = lifecycle.beginStart()
+            daemon.start(start1.generation)
+            assertTrue(gen1Running.await(5, TimeUnit.SECONDS))
+            val proc1 = spawned[0]
+            assertTrue(proc1.isAlive)
+            assertTrue(socketFile.exists())
+
+            val stop1 = lifecycle.beginStop(1)!!
+            daemon.stop(stop1)
+            assertTrue("Captured gen 1 stdin must be closed", proc1.stdinClosed.get())
+            assertTrue("Captured gen 1 must receive SIGTERM (destroy)", proc1.destroyCalled.get())
+            assertFalse("Gen 1 exited cleanly on SIGTERM; must not escalate", proc1.destroyForciblyCalled.get())
+            assertFalse(proc1.isAlive)
+
+            // Phase 2: Start gen 2, then send stale stop/shutdownNow for gen 1; gen 2 must stay untouched.
+            val start2 = lifecycle.beginStart()
+            gen2Number = start2.generation
+            daemon.start(start2.generation)
+            assertTrue(gen2Running.await(5, TimeUnit.SECONDS))
+            val proc2 = spawned[1]
+            assertTrue(proc2.isAlive)
+
+            daemon.stop(start1.generation)
+            daemon.shutdownNow(start1.generation)
+            assertTrue("Stale gen 1 stop must leave gen 2 alive", proc2.isAlive)
+            assertFalse("Stale gen 1 stop must not close gen 2 stdin", proc2.stdinClosed.get())
+            assertFalse("Stale gen 1 stop must not destroy gen 2", proc2.destroyCalled.get())
+            assertFalse("Stale gen 1 stop must not forcibly destroy gen 2", proc2.destroyForciblyCalled.get())
+
+            // Phase 3: Stopping gen 2 targets only gen 2's captured child.
+            val stop2 = lifecycle.beginStop(2)!!
+            daemon.stop(stop2)
+            assertTrue(proc2.stdinClosed.get())
+            assertTrue(proc2.destroyCalled.get())
+            assertFalse(proc2.destroyForciblyCalled.get())
+            assertFalse(proc2.isAlive)
+        } finally {
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun s15_duplicateStartDuringRetryableFailedPreservesRetryLoopAndSkipsCaExport() {
+        val state = HostLifecycleState()
+        val prefs = HostPrefs(hostingRequested = true, keepAwake = true, trustUserCAs = false)
+        val caExportCalls = AtomicInteger(0)
+        val failStartupCalls = AtomicInteger(0)
+        val daemonStarts = mutableListOf<Long>()
+        val stopSelfCalls = mutableListOf<Int>()
+
+        assertTrue(PackHostService.isActiveDaemonState(PackDaemonProcess.DaemonState.FAILED, startupFailed = false))
+        assertFalse(PackHostService.isActiveDaemonState(PackDaemonProcess.DaemonState.FAILED, startupFailed = true))
+
+        // Fresh Start runs CA export and starts generation 1.
+        val firstResult = PackHostService.executeStart(
+            lifecycle = state,
+            startId = 1,
+            prefs = prefs,
+            promoteForeground = { gen ->
+                state.promoteForeground(gen, PackHostService::notificationContent) { _, _ -> true }
+            },
+            syncWakeLock = {},
+            exportCaBundle = {
+                caExportCalls.incrementAndGet()
+                null
+            },
+            failStartup = { _, _ -> failStartupCalls.incrementAndGet() },
+            registerNetworkCallback = {},
+            startDaemon = { gen -> daemonStarts.add(gen) },
+            startStatusPolling = {},
+            stopSelfForId = { id -> stopSelfCalls.add(id) },
+        )
+        assertEquals(Service.START_STICKY, firstResult)
+        assertEquals(1, caExportCalls.get())
+        assertEquals(listOf(1L), daemonStarts)
+
+        // Simulate transient native spawn failure: daemonState=FAILED with startupFailed=false.
+        assertTrue(state.applyDaemonState(1L, PackDaemonProcess.DaemonState.FAILED))
+        assertFalse(state.snapshot().startupFailed)
+        assertTrue(state.shouldKeepRunning(1L))
+
+        // Duplicate Start during retry delay must preserve the active retry loop and skip CA export.
+        val dupResult = PackHostService.executeStart(
+            lifecycle = state,
+            startId = 2,
+            prefs = prefs,
+            promoteForeground = { gen ->
+                state.promoteForeground(gen, PackHostService::notificationContent) { _, _ -> true }
+            },
+            syncWakeLock = {},
+            exportCaBundle = {
+                caExportCalls.incrementAndGet()
+                "Simulated CA export failure"
+            },
+            failStartup = { _, _ -> failStartupCalls.incrementAndGet() },
+            registerNetworkCallback = {},
+            startDaemon = { gen -> daemonStarts.add(gen) },
+            startStatusPolling = {},
+            stopSelfForId = { id -> stopSelfCalls.add(id) },
+        )
+        assertEquals(Service.START_STICKY, dupResult)
+        assertEquals("Duplicate Start during retryable FAILED must not re-export CA bundle", 1, caExportCalls.get())
+        assertEquals(0, failStartupCalls.get())
+        assertTrue(stopSelfCalls.isEmpty())
+        assertEquals(listOf(1L, 1L), daemonStarts)
+        assertEquals(1L, state.currentGeneration())
+        assertEquals(PackDaemonProcess.DaemonState.FAILED, state.snapshot().daemonState)
+        assertFalse(state.snapshot().startupFailed)
+
+        // Terminal startup failure (startupFailed=true) MUST still allow a fresh Start and CA export.
+        val failure = state.beginFailStartup("CA bundle missing")
+        assertTrue(state.snapshot().startupFailed)
+        val recoveryResult = PackHostService.executeStart(
+            lifecycle = state,
+            startId = 3,
+            prefs = prefs,
+            promoteForeground = { gen ->
+                state.promoteForeground(gen, PackHostService::notificationContent) { _, _ -> true }
+            },
+            syncWakeLock = {},
+            exportCaBundle = {
+                caExportCalls.incrementAndGet()
+                null
+            },
+            failStartup = { _, _ -> failStartupCalls.incrementAndGet() },
+            registerNetworkCallback = {},
+            startDaemon = { gen -> daemonStarts.add(gen) },
+            startStatusPolling = {},
+            stopSelfForId = { id -> stopSelfCalls.add(id) },
+        )
+        assertEquals(Service.START_STICKY, recoveryResult)
+        assertEquals("Fresh Start after terminal startupFailed must re-export CA bundle", 2, caExportCalls.get())
+        assertEquals(failure.generation + 1L, state.currentGeneration())
+        assertEquals(PackDaemonProcess.DaemonState.STARTING, state.snapshot().daemonState)
+        assertFalse(state.snapshot().startupFailed)
     }
 }

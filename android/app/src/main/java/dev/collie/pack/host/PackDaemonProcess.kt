@@ -1,8 +1,6 @@
 package dev.collie.pack.host
 
 import android.util.Log
-import dev.collie.pack.proto.LocalSocketSupervisorClient
-import dev.collie.pack.proto.PackRequest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -177,7 +175,6 @@ class PackDaemonProcess internal constructor(
         val proc: Process?
         val stdin: OutputStream?
         val stoppedGeneration: Long
-        val shouldSignalSocket: Boolean
         synchronized(lock) {
             if (stopGeneration > stoppedThroughGeneration) {
                 stoppedThroughGeneration = stopGeneration
@@ -196,30 +193,22 @@ class PackDaemonProcess internal constructor(
                 stdin = null
                 stoppedGeneration = jobGen.takeIf { it > 0L && it <= stopGeneration } ?: 0L
             }
-            shouldSignalSocket = activeGeneration <= stopGeneration && (proc != null || stoppedGeneration > 0L)
         }
 
-        if (proc != null || stdin != null || shouldSignalSocket) {
+        if (proc != null || stdin != null) {
             withContext(Dispatchers.IO) {
-                // 1. Ask supervisor to shut down sidecars cleanly over the Unix control socket.
-                if (shouldSignalSocket && paths.socketFile.exists()) {
-                    try {
-                        LocalSocketSupervisorClient(paths.socketFile.absolutePath)
-                            .sendBlocking(PackRequest.Stop, timeoutMs = 2_000)
-                    } catch (_: Throwable) {
-                        // Best-effort; EOF on stdin below also triggers graceful shutdown.
-                    }
-                }
-
-                // 2. Close stdin so --exit-on-stdin-eof triggers shutdown even if the socket is wedged.
+                // 1. Close stdin so --exit-on-stdin-eof triggers graceful shutdown on this child only.
                 try {
                     stdin?.close()
                 } catch (_: Throwable) {
                 }
 
-                // 3. Wait up to 5 seconds before forcibly terminating.
+                // 2. Signal this exact captured child with SIGTERM and wait boundedly before destroying forcibly.
                 if (proc != null) {
                     try {
+                        if (proc.isAlive) {
+                            proc.destroy()
+                        }
                         val exited = proc.waitFor(GRACEFUL_STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                         if (!exited) {
                             Log.w(TAG, "pack-headless did not exit within ${GRACEFUL_STOP_TIMEOUT_SECONDS}s; destroying forcibly")

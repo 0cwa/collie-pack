@@ -512,10 +512,14 @@ class PackHostService : Service() {
             return START_STICKY
         }
 
-        internal fun isActiveDaemonState(state: PackDaemonProcess.DaemonState): Boolean =
+        internal fun isActiveDaemonState(
+            state: PackDaemonProcess.DaemonState,
+            startupFailed: Boolean,
+        ): Boolean =
             state == PackDaemonProcess.DaemonState.STARTING ||
                 state == PackDaemonProcess.DaemonState.RUNNING ||
-                state == PackDaemonProcess.DaemonState.BACKOFF
+                state == PackDaemonProcess.DaemonState.BACKOFF ||
+                (state == PackDaemonProcess.DaemonState.FAILED && !startupFailed)
 
         internal fun shouldApplyDaemonState(
             expectedGeneration: Long,
@@ -596,7 +600,7 @@ internal class HostLifecycleState {
 
     fun beginStart(): StartOutcome = synchronized(lock) {
         val alreadyActive = !stopping && !stopRequested && !startupFailed &&
-            PackHostService.isActiveDaemonState(daemonState)
+            PackHostService.isActiveDaemonState(daemonState, startupFailed)
         if (alreadyActive) {
             return StartOutcome(generation = generation, freshStart = false)
         }

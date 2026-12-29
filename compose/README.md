@@ -291,7 +291,7 @@ podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/2f5a4afec798b16b54e083796aa8d5128ebfd896/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. This Compose flow uses its CollieSocket container directly.
 

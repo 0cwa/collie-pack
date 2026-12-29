@@ -27,7 +27,7 @@ if not __debug__:
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-PIN = 'e6cff72673f59a8a279c4b88eb1a96827cd18265'
+PIN = '2f5a4afec798b16b54e083796aa8d5128ebfd896'
 HERE = Path(__file__).resolve().parent
 SCRATCH = Path(os.environ['PACK_TEST_SCRATCH'])
 SENDER = os.environ['PACK_SOCKET']

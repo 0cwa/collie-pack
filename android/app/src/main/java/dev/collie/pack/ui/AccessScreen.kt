@@ -130,7 +130,8 @@ private fun CurrentAccess(remote: RemoteStatus, state: PackUiState, actions: Acc
                 Fact(PackText.Access.username, credentials.user, mono = true) { actions.copy(tr("Username"), credentials.user, false) }
                 RowDivider()
                 Fact(PackText.Access.password, credentials.password, mono = true) { actions.copy(tr("Password"), credentials.password, true) }
-                Note(PackText.Access.credentialsNote, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
+                Note(PackText.Access.credentialsNote, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp))
+                Note(PackText.Access.credentialsNoteFetch, Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp))
             }
             RowDivider()
             Fact(PackText.Access.httpsEnds, remote.tlsEnds)

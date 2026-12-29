@@ -915,5 +915,6 @@
   "Pack is restarting…": "Tá Pack ag atosú…",
   "Pack could not start": "Níorbh fhéidir Pack a thosú",
   "Open Pack to see its logs.": "Oscail Pack chun a logchomhaid a fheiceáil.",
-  "Pack stopped unexpectedly and will try again.": "Stop Pack gan choinne agus triailfidh sé arís."
+  "Pack stopped unexpectedly and will try again.": "Stop Pack gan choinne agus triailfidh sé arís.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Má tá Collie Fetch agat cheana, cuir an URL freastalaí céanna isteach ina réimse Server URL agus pasfhocal seo an tsíntiúsóra ina réimse Subscriber token. Níl ainm úsáideora ag teastáil."
 }

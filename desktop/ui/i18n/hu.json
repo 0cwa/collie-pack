@@ -915,5 +915,6 @@
   "Pack is restarting…": "A Pack újraindul…",
   "Pack could not start": "A Pack nem tudott elindulni",
   "Open Pack to see its logs.": "Nyisd meg a Packet a naplói megtekintéséhez.",
-  "Pack stopped unexpectedly and will try again.": "A Pack váratlanul leállt, és újra megpróbálja."
+  "Pack stopped unexpectedly and will try again.": "A Pack váratlanul leállt, és újra megpróbálja.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Ha már megvan a Collie Fetch, ugyanazt a kiszolgáló URL-t a Server URL mezőbe, ezt az előfizetői jelszót pedig a Subscriber token mezőbe írd be. Felhasználónév nem szükséges."
 }

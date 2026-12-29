@@ -915,5 +915,6 @@
   "Pack is restarting…": "„Pack“ paleidžiama iš naujo…",
   "Pack could not start": "„Pack“ nepavyko paleisti",
   "Open Pack to see its logs.": "Atverkite „Pack“, kad matytumėte jos žurnalus.",
-  "Pack stopped unexpectedly and will try again.": "„Pack“ netikėtai sustojo ir bandys dar kartą."
+  "Pack stopped unexpectedly and will try again.": "„Pack“ netikėtai sustojo ir bandys dar kartą.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Jei jau turite „Collie Fetch“, į jos lauką Server URL įveskite tą patį serverio URL, o į lauką Subscriber token – šį prenumeratoriaus slaptažodį. Naudotojo vardo nereikia."
 }

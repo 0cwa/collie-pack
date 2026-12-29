@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack 正在重启…",
   "Pack could not start": "Pack 无法启动",
   "Open Pack to see its logs.": "打开 Pack 查看其日志。",
-  "Pack stopped unexpectedly and will try again.": "Pack 意外停止，将重试启动。"
+  "Pack stopped unexpectedly and will try again.": "Pack 意外停止，将重试启动。",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "如果你已经安装了 Collie Fetch，请在其 Server URL 字段中填写同一个服务器 URL，在 Subscriber token 字段中填写此订阅者密码。无需用户名。"
 }

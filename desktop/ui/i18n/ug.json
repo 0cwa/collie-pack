@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack قايتا قوزغىلىۋاتىدۇ…",
   "Pack could not start": "Pack باشلىيالمىدى",
   "Open Pack to see its logs.": "خاتىرىلىرىنى كۆرۈش ئۈچۈن Pack نى ئېچىڭ.",
-  "Pack stopped unexpectedly and will try again.": "Pack كۈتۈلمىگەن ھالدا توختىدى، قايتا سىنايدۇ."
+  "Pack stopped unexpectedly and will try again.": "Pack كۈتۈلمىگەن ھالدا توختىدى، قايتا سىنايدۇ.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "ئەگەر سىزدە Collie Fetch بولسا، ئوخشاش مۇلازىمېتىر URL نى ئۇنىڭ Server URL رامكىسىغا، بۇ مۇشتەرى پارولىنى Subscriber token رامكىسىغا كىرگۈزۈڭ. ئىشلەتكۈچى ئىسمى لازىم ئەمەس."
 }

@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack மறுதொடக்கம் செய்கிறது…",
   "Pack could not start": "Pack தொடங்க முடியவில்லை",
   "Open Pack to see its logs.": "பதிவுகளைக் காண Pack-ஐத் திறக்கவும்.",
-  "Pack stopped unexpectedly and will try again.": "Pack எதிர்பாராமல் நின்றது; மீண்டும் முயலும்."
+  "Pack stopped unexpectedly and will try again.": "Pack எதிர்பாராமல் நின்றது; மீண்டும் முயலும்.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "உங்களிடம் ஏற்கெனவே Collie Fetch இருந்தால், அதே சேவையக URL-ஐ அதன் Server URL புலத்திலும், இந்தச் சந்தாதாரர் கடவுச்சொல்லை அதன் Subscriber token புலத்திலும் உள்ளிடவும். பயனர்பெயர் தேவையில்லை."
 }

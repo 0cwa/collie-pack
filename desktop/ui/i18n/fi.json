@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack käynnistyy uudelleen…",
   "Pack could not start": "Pack ei voinut käynnistyä",
   "Open Pack to see its logs.": "Avaa Pack nähdäksesi sen lokit.",
-  "Pack stopped unexpectedly and will try again.": "Pack pysähtyi odottamatta ja yrittää uudelleen."
+  "Pack stopped unexpectedly and will try again.": "Pack pysähtyi odottamatta ja yrittää uudelleen.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Jos sinulla on jo Collie Fetch, kirjoita sama palvelimen URL-osoite sen Server URL -kenttään ja tämä tilaajan salasana sen Subscriber token -kenttään. Käyttäjätunnusta ei tarvita."
 }

@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack מופעל מחדש…",
   "Pack could not start": "לא ניתן היה להפעיל את Pack",
   "Open Pack to see its logs.": "יש לפתוח את Pack כדי לראות את היומנים שלו.",
-  "Pack stopped unexpectedly and will try again.": "Pack נעצר באופן בלתי צפוי וינסה שוב."
+  "Pack stopped unexpectedly and will try again.": "Pack נעצר באופן בלתי צפוי וינסה שוב.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "אם כבר יש לך Collie Fetch, יש להזין בו את אותה כתובת שרת בשדה Server URL ואת סיסמת המנוי הזאת בשדה Subscriber token. אין צורך בשם משתמש."
 }

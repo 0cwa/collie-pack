@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack restartējas…",
   "Pack could not start": "Pack neizdevās startēt",
   "Open Pack to see its logs.": "Atveriet Pack, lai redzētu tā žurnālus.",
-  "Pack stopped unexpectedly and will try again.": "Pack negaidīti apstājās un mēģinās vēlreiz."
+  "Pack stopped unexpectedly and will try again.": "Pack negaidīti apstājās un mēģinās vēlreiz.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "Ja jums jau ir Collie Fetch, tās laukā Server URL ievadiet to pašu servera URL un laukā Subscriber token šo abonenta paroli. Lietotājvārds nav vajadzīgs."
 }

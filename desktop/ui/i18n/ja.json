@@ -915,5 +915,6 @@
   "Pack is restarting…": "Packを再起動中…",
   "Pack could not start": "Packを起動できませんでした",
   "Open Pack to see its logs.": "ログを確認するにはPackを開いてください。",
-  "Pack stopped unexpectedly and will try again.": "Packが予期せず停止しました。再試行します。"
+  "Pack stopped unexpectedly and will try again.": "Packが予期せず停止しました。再試行します。",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "すでにCollie Fetchをお持ちの場合は、同じサーバーURLを「Server URL」欄に、この購読者パスワードを「Subscriber token」欄に入力してください。ユーザー名は不要です。"
 }

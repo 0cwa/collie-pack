@@ -915,5 +915,6 @@
   "Pack is restarting…": "Pack 다시 시작 중…",
   "Pack could not start": "Pack을 시작하지 못했습니다",
   "Open Pack to see its logs.": "로그를 보려면 Pack을 여세요.",
-  "Pack stopped unexpectedly and will try again.": "Pack이 예기치 않게 중지되었으며 다시 시도합니다."
+  "Pack stopped unexpectedly and will try again.": "Pack이 예기치 않게 중지되었으며 다시 시도합니다.",
+  "If you already have Collie Fetch, enter the same server URL in its Server URL field and this Subscriber password in its Subscriber token field. No username is needed.": "이미 Collie Fetch가 있다면 같은 서버 URL을 Server URL 칸에 입력하고, 이 구독자 비밀번호를 Subscriber token 칸에 입력하세요. 사용자 이름은 필요하지 않습니다."
 }

@@ -64,6 +64,49 @@ def check_unit_path(path=HOME):
         raise ValueError('Home directory contains characters unsupported by these unit files')
 
 
+PRIVATE_USER_SYSCTLS = (
+    Path('/proc/sys/user/max_user_namespaces'),
+    Path('/proc/sys/kernel/unprivileged_userns_clone'),
+)
+
+
+def supports_private_users(sysctls=None):
+    """Return True only when sysctls and the user systemd manager allow PrivateUsers=true."""
+    for sysctl in (PRIVATE_USER_SYSCTLS if sysctls is None else sysctls):
+        with suppress(OSError):
+            if Path(sysctl).read_text().strip() == '0':
+                return False
+    systemd_run = shutil.which('systemd-run')
+    if not systemd_run:
+        return False
+    try:
+        result = subprocess.run(
+            [systemd_run, '--user', '--wait', '--quiet', '--collect', '-p', 'PrivateUsers=true', '/bin/true'],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def service_hardening():
+    # On systemd 252 and 255, user services need PrivateUsers=true for mount-namespace
+    # directives such as ProtectSystem=strict and ProtectHome=read-only to take effect.
+    lines = [
+        'NoNewPrivileges=yes',
+        'PrivateTmp=yes',
+        'ProtectSystem=strict',
+        'ProtectHome=read-only',
+        'CapabilityBoundingSet=',
+    ]
+    if supports_private_users():
+        lines.insert(2, 'PrivateUsers=true')
+    return '\n'.join(lines) + '\n'
+
+
 def install(args):
     url = origin(args.origin)
     check_unit_path()
@@ -95,9 +138,12 @@ def install(args):
     result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'migrate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
-    common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+    common = (
+        '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+        + service_hardening()
+    )
     write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\n' + auth + 'ExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
-    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + f'ReadWritePaths={DATA / "state"}\n' + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 
 
@@ -137,6 +183,8 @@ def barkup_install(args):
     unit = (
         '[Unit]\nDescription=Collie Pack encrypted backup service\n'
         '\n[Service]\nType=exec\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+        + service_hardening()
+        + f'ReadWritePaths={service_root / "data"} {service_root / "state"}\n'
         f'Environment=BARKUP_BIND={BARKUP_BIND}\n'
         f'Environment=BARKUP_DATA={service_root / "data"}\n'
         f'Environment=BARKUP_STATE_DIR={service_root / "state"}\n'

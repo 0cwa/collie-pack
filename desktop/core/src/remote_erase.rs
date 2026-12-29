@@ -21,7 +21,7 @@ const MAX_OFFER_BYTES: usize = 3072;
 
 fn socket(dirs: &Dirs, bins: &Bins, args: &[&str], input: Option<&[u8]>) -> Result<Value, String> {
     let (status, out, err) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(dirs.colliesocket_config())
             .arg("remote")

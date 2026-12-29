@@ -145,6 +145,9 @@ fn spawn(spec: &Spec) -> std::io::Result<Child> {
     let mut cmd = crate::process::command(&spec.program);
     if spec.clear_env {
         crate::process::clear_environment(&mut cmd);
+    } else {
+        // Never let ambient COLLIESOCKET_* or stray MOLLY_* env vars override Pack's sidecar policy.
+        crate::process::strip_colliesocket_env(&mut cmd);
     }
     cmd.args(&spec.args)
         // A provider gets a subscriber token only from its explicit sidecar configuration.

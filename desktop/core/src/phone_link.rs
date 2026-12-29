@@ -120,7 +120,7 @@ fn configured_public_key(
     config: &Path,
     timeout: Duration,
 ) -> Result<String, String> {
-    let mut child = crate::process::command(colliesocket)
+    let mut child = crate::process::colliesocket_command(colliesocket)
         .arg("-c")
         .arg(config)
         .args(["vapid", "test", "https://phone-link.invalid"])

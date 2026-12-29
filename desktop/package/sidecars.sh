@@ -52,6 +52,8 @@ for entry in 'collie-whistle WHISTLE collie-whistle' 'colliesocket COLLIESOCKET 
   fi
   install -m755 "$CARGO_TARGET_DIR/release/$binary$suffix" "$out/$repo$suffix"
 done
+cargo build --manifest-path "$desktop/Cargo.toml" --locked --release -p pack-tunnel --bin pack-tunnel
+install -m755 "$CARGO_TARGET_DIR/release/pack-tunnel$suffix" "$out/pack-tunnel$suffix"
 url=$(sed -n 's/^ *url: //p' "$desktop/flatpak/im.collie.Pack.yml")
 fetch curl --fail --location "${url%/*}/$asset" --output "$sources/$asset"
 (

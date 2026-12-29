@@ -10,6 +10,11 @@ Pull=never
 PublishPort=127.0.0.1:18082:8082
 EnvironmentFile=%h/.config/collie-pack/barkup.env
 Volume=%h/.local/share/collie-pack/barkup:/data:Z
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+PodmanArgs=--memory=512m
+PidsLimit=128
 HealthCmd=["/collie-barkup", "healthcheck"]
 HealthInterval=30s
 HealthTimeout=3s

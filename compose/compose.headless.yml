@@ -10,5 +10,21 @@ services:
     restart: ${RESTART_POLICY:-unless-stopped}
     volumes:
       - collie-pack-headless-data:/var/lib/collie-pack
+    read_only: true
+    tmpfs:
+      - /run/collie-pack:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "collie-pack-headless", "healthcheck"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 15s
 volumes:
   collie-pack-headless-data:

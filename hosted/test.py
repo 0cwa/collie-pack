@@ -121,6 +121,102 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     token_file = data / 'provider.env'
     assert f'EnvironmentFile={token_file}' in provider_unit.splitlines()
     assert 'ExecStartPre=/bin/sh -ec' in provider_unit and 'test -n "$${WHISTLE_TOKEN}"' in provider_unit
+    expected_hardening = (
+        'NoNewPrivileges=yes',
+        'PrivateTmp=yes',
+        *(['PrivateUsers=true'] if module.supports_private_users() else []),
+        'ProtectSystem=strict',
+        'ProtectHome=read-only',
+        'CapabilityBoundingSet=',
+    )
+    for directive in expected_hardening:
+        assert directive in provider_unit.splitlines(), directive
+    # Verify graceful fallback when unprivileged user namespaces are unavailable.
+    with patch.object(module, 'supports_private_users', return_value=False):
+        fallback = module.service_hardening().splitlines()
+        assert 'PrivateUsers=true' not in fallback
+        assert 'ProtectSystem=strict' in fallback and 'ProtectHome=read-only' in fallback
+    with patch.object(module, 'supports_private_users', return_value=True):
+        enabled = module.service_hardening().splitlines()
+        assert 'PrivateUsers=true' in enabled and 'ProtectSystem=strict' in enabled
+    # Verify supports_private_users probes systemd-run --user with controlled sysctls
+    # (enabled sysctls + allow/deny/missing/timeout, and disabled sysctls skipping systemd-run).
+    probe_bin = root / 'probe-bin'
+    probe_bin.mkdir()
+    probe_log = root / 'probe.args'
+    fake_systemd_run = probe_bin / 'systemd-run'
+    fake_systemd_run.write_text(
+        '#!/bin/sh\n'
+        f'printf "%s\\n" "$*" > "{probe_log}"\n'
+        'exit "${FAKE_SYSTEMD_RUN_EXIT:-0}"\n'
+    )
+    fake_systemd_run.chmod(0o700)
+    sysctl_dir = root / 'sysctls'
+    sysctl_dir.mkdir()
+    sysctl_max_on = sysctl_dir / 'max_user_namespaces_on'
+    sysctl_max_on.write_text('15000\n')
+    sysctl_clone_on = sysctl_dir / 'unprivileged_userns_clone_on'
+    sysctl_clone_on.write_text('1\n')
+    sysctl_max_off = sysctl_dir / 'max_user_namespaces_off'
+    sysctl_max_off.write_text('0\n')
+    sysctl_clone_off = sysctl_dir / 'unprivileged_userns_clone_off'
+    sysctl_clone_off.write_text('0\n')
+    enabled_sysctls = (sysctl_max_on, sysctl_clone_on)
+    disabled_max_sysctls = (sysctl_max_off, sysctl_clone_on)
+    disabled_clone_sysctls = (sysctl_max_on, sysctl_clone_off)
+
+    def run_install_with_probe(target_home, sysctls, exit_code):
+        target_home.mkdir()
+        target_data = target_home / '.local/share/collie-pack-host'
+        target_units = target_home / '.config/systemd/user'
+        args = SimpleNamespace(
+            origin='https://push.example.org',
+            provider=str(fake),
+            socket=str(fake),
+            insecure_loopback_only=False,
+        )
+        with patch.object(module, 'HOME', target_home), \
+                patch.object(module, 'DATA', target_data), \
+                patch.object(module, 'UNITS', target_units), \
+                patch.object(module, 'PRIVATE_USER_SYSCTLS', sysctls), \
+                patch.dict(os.environ, {'PATH': f'{probe_bin}:{env["PATH"]}', 'FAKE_SYSTEMD_RUN_EXIT': exit_code}):
+            module.install(args)
+        return (target_units / 'collie-pack-provider.service').read_text().splitlines()
+
+    probe_log.unlink(missing_ok=True)
+    allow_unit = run_install_with_probe(root / 'probe-allow', enabled_sysctls, '0')
+    assert probe_log.read_text().strip() == '--user --wait --quiet --collect -p PrivateUsers=true /bin/true'
+    assert 'PrivateUsers=true' in allow_unit
+    assert 'ProtectSystem=strict' in allow_unit and 'ProtectHome=read-only' in allow_unit
+
+    probe_log.unlink(missing_ok=True)
+    deny_unit = run_install_with_probe(root / 'probe-deny', enabled_sysctls, '1')
+    assert probe_log.read_text().strip() == '--user --wait --quiet --collect -p PrivateUsers=true /bin/true'
+    assert 'PrivateUsers=true' not in deny_unit
+    assert 'ProtectSystem=strict' in deny_unit and 'ProtectHome=read-only' in deny_unit
+
+    # Disabled sysctl (0) must return False immediately without invoking systemd-run.
+    for label, disabled_sysctls in (('max', disabled_max_sysctls), ('clone', disabled_clone_sysctls)):
+        probe_log.unlink(missing_ok=True)
+        disabled_unit = run_install_with_probe(root / f'probe-disabled-{label}', disabled_sysctls, '0')
+        assert not probe_log.exists(), f'systemd-run should not be called when {label} sysctl is 0'
+        assert 'PrivateUsers=true' not in disabled_unit
+        assert 'ProtectSystem=strict' in disabled_unit and 'ProtectHome=read-only' in disabled_unit
+        with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+                patch.object(module.subprocess, 'run', side_effect=AssertionError('systemd-run called despite disabled sysctl')):
+            assert module.supports_private_users(sysctls=disabled_sysctls) is False
+
+    with patch.object(module.shutil, 'which', return_value=None):
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', side_effect=subprocess.TimeoutExpired('systemd-run', 5)):
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=0)):
+        assert module.supports_private_users(sysctls=enabled_sysctls) is True
+    with patch.object(module.shutil, 'which', return_value=str(fake_systemd_run)), \
+            patch.object(module.subprocess, 'run', return_value=SimpleNamespace(returncode=1)):
+        assert module.supports_private_users(sysctls=enabled_sysctls) is False
     assert token_file.stat().st_mode & 0o777 == 0o600
     assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
     local_home = root / 'local'
@@ -135,6 +231,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
+    for directive in (*expected_hardening, f'ReadWritePaths={data / "state"}'):
+        assert directive in unit.splitlines(), directive
     barkup_install = ('barkup', 'install', '--binary', str(fake))
     barkup_unit = units / 'collie-pack-barkup.service'
     # A failure publishing the unit must leave the archive and auth state
@@ -149,6 +247,9 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert (backup / 'data/archive').read_bytes() == b'synthetic archive'
     assert (backup / 'state/device-hashes').read_bytes() == b'synthetic device state'
     original_unit = barkup_unit.read_text()
+    for directive in (*expected_hardening,
+                      f'ReadWritePaths={backup.resolve() / "data"} {backup.resolve() / "state"}'):
+        assert directive in original_unit.splitlines(), directive
     command = next(line.removeprefix('ExecStart=') for line in original_unit.splitlines()
                    if line.startswith('ExecStart='))
     original_binary = Path(shlex.split(command)[0])

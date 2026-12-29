@@ -17,6 +17,15 @@ services:
       MOLLY_WEBSERVER: "false"
     volumes:
       - colliesocket-data:/var/lib/collie-pack
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     healthcheck:
       test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:18021/readyz"]
       interval: 30s
@@ -40,6 +49,13 @@ services:
       WHISTLE_LISTEN: 0.0.0.0:8080
       WHISTLE_TOKEN: ${WHISTLE_TOKEN:-}
     expose: ["8080"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     networks: [pack]
 
   barkup:
@@ -59,6 +75,13 @@ services:
       - "${BARKUP_BIND_HOST:-127.0.0.1}:${BARKUP_PORT:-18082}:8082"
     volumes:
       - barkup-data:/data
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 128
     healthcheck:
       test: ["CMD", "/collie-barkup", "healthcheck"]
       interval: 30s
@@ -67,7 +90,7 @@ services:
       start_period: 5s
 
   cloudflare:
-    image: cloudflare/cloudflared:2026.12.2
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
     profiles: [cloudflare]
     container_name: collie-pack-exposure
     restart: ${RESTART_POLICY:-unless-stopped}
@@ -77,6 +100,15 @@ services:
     environment:
       TUNNEL_TOKEN: ${TUNNEL_TOKEN:-}
     command: ["tunnel", "--no-autoupdate", "run"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     networks: [pack]
 
   caddy:
@@ -98,6 +130,15 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro,Z
       - caddy-data:/var/lib/caddy
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     networks: [pack]
     user: "10001:10001"
 
@@ -136,6 +177,21 @@ services:
     volumes:
       - ${TUNS_PRIVATE_KEY_FILE:-./secrets/tuns_ed25519}:/run/secrets/tuns_ed25519:ro,Z
       - ./tuns_known_hosts:/run/tuns/known_hosts:ro,Z
+    read_only: true
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 128m
+    pids_limit: 64
     networks: [pack]
 
   tailscale:
@@ -154,6 +210,16 @@ services:
     volumes:
       - tailscale-data:/var/lib/tailscale
       - ./tailscale:/config:ro,Z
+    read_only: true
+    tmpfs:
+      - /run:rw,noexec,nosuid,nodev
+      - /tmp:rw,noexec,nosuid,nodev
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    pids_limit: 128
     networks: [pack]
 
 volumes:

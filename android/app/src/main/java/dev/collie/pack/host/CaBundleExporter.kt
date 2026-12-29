@@ -1,6 +1,8 @@
 package dev.collie.pack.host
 
 import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
 import java.security.cert.X509Certificate
@@ -59,15 +61,29 @@ object CaBundleExporter {
     fun writePemBundle(encodedCertificates: List<ByteArray>, targetFile: File): Int {
         val nonEmpty = encodedCertificates.filter { it.isNotEmpty() }
         val pem = formatCertificatesToPem(nonEmpty)
-        targetFile.parentFile?.let { HostPaths.ensurePrivateDir(it) }
-        val tmp = File(targetFile.parentFile, "${targetFile.name}.tmp")
-        tmp.writeText(pem, StandardCharsets.UTF_8)
-        HostPaths.chmodBestEffort(tmp, 0b110_000_000) // 0600
-        if (!tmp.renameTo(targetFile)) {
-            targetFile.writeText(pem, StandardCharsets.UTF_8)
-            tmp.delete()
+        val parent = targetFile.parentFile
+        if (parent != null) {
+            HostPaths.ensurePrivateDir(parent)
         }
-        HostPaths.chmodBestEffort(targetFile, 0b110_000_000) // 0600
-        return nonEmpty.size
+        val tmp = File.createTempFile("${targetFile.name}.", ".tmp", parent)
+        var moved = false
+        try {
+            FileOutputStream(tmp).use { fos ->
+                fos.write(pem.toByteArray(StandardCharsets.UTF_8))
+                fos.flush()
+                fos.fd.sync()
+            }
+            HostPaths.chmodBestEffort(tmp, 0b110_000_000) // 0600
+            if (!tmp.renameTo(targetFile)) {
+                throw IOException("Failed to rename ${tmp.name} to ${targetFile.name}")
+            }
+            moved = true
+            HostPaths.chmodBestEffort(targetFile, 0b110_000_000) // 0600
+            return nonEmpty.size
+        } finally {
+            if (!moved) {
+                tmp.delete()
+            }
+        }
     }
 }

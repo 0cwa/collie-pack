@@ -12,6 +12,8 @@ pub enum PairingIntent {
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
+    /// Lightweight liveness probe: returns `ok: true` with no status, account, or enrollment data.
+    Ping,
     Status,
     /// Read the phone link in the server's own working directory and environment.
     PhoneLink,

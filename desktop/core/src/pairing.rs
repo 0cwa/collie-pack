@@ -116,7 +116,7 @@ fn command(
     if input.is_some_and(|input| input.len() > MAX_REQUEST_BYTES) {
         return Err("sealed pairing request exceeds 11264 bytes".into());
     }
-    let mut child = crate::process::command(colliesocket)
+    let mut child = crate::process::colliesocket_command(colliesocket)
         .arg("-c")
         .arg(config)
         .args(args)
@@ -358,7 +358,7 @@ pub fn listen_signal(
     }
     // Unlike `pairing create`, this process also submits the request, so it keeps the
     // service's endpoint policy: never widen MOLLY_ALLOWED_ENDPOINTS here.
-    crate::process::command(colliesocket)
+    crate::process::colliesocket_command(colliesocket)
         .arg("-c")
         .arg(dirs.colliesocket_config())
         .args(args)

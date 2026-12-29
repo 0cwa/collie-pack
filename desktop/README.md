@@ -226,9 +226,9 @@ Logs are in `.../collie-pack/logs/`.
 ### Base and packaging
 
 - App ID `im.collie.Pack` (replaces `dev.collie.Pack`), built on the `org.gnome.Platform` GNOME 51 runtime for WebKitGTK (see [Build and test](#build-and-test)).
-- Installs `/app/bin/collie-pack` (Tauri window and `daemon` supervisor), prebuilt pinned `collie-whistle`, `colliesocket`, and `collie-barkup` sidecars, and `cloudflared` 2026.12.2 (`x86_64`, pinned by SHA-256).
+- Installs `/app/bin/collie-pack` (Tauri window and `daemon` supervisor), `/app/bin/pack-tunnel`, prebuilt pinned `collie-whistle`, `colliesocket`, and `collie-barkup` sidecars, and `cloudflared` 2026.12.2 (`x86_64`, pinned by SHA-256).
 - The `collie-pack` module uses build-time `--share=network` to download Rust crates (Flathub would require vendored sources). The desktop icon is installed from `ui/assets/collie-icon.png`.
-- Does not bundle `pack-tunnel` (SSH routes use the runtime's `ssh`) or `collie-pack-headless` (see [Headless CLI and web UI](#headless-cli-and-web-ui)).
+- Does not bundle `collie-pack-headless` (see [Headless CLI and web UI](#headless-cli-and-web-ui)).
 
 ### Default permissions
 
@@ -366,8 +366,8 @@ separate release steps.
 | Windows x86-64 | NSIS installer | `%LOCALAPPDATA%\im.collie.Pack` |
 
 For a local build, install the Tauri 2 CLI and native build prerequisites.
-Run the command below from `desktop/` with the four native executables
-`colliesocket`, `collie-whistle`, `collie-barkup` and `cloudflared` in one
+Run the command below from `desktop/` with the five native executables
+`colliesocket`, `collie-whistle`, `collie-barkup`, `pack-tunnel` and `cloudflared` in one
 directory. On Windows they have the `.exe` extension. The workflow records
 the target architecture. The sidecar builder uses pinned source revisions and
 checks the Cloudflare release digest. Run it with Bash (Git Bash on Windows). The Windows build uses Strawberry Perl for

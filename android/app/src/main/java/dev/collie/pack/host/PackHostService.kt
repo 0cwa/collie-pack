@@ -13,7 +13,9 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -33,6 +35,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -43,6 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 class PackHostService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     private lateinit var paths: HostPaths
     private lateinit var prefsStore: HostPrefsStore
@@ -53,17 +57,7 @@ class PackHostService : Service() {
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var statusLoopJob: Job? = null
 
-    @Volatile
-    private var daemonState: PackDaemonProcess.DaemonState = PackDaemonProcess.DaemonState.STOPPED
-
-    @Volatile
-    private var lastStatus: PackStatus? = null
-
-    @Volatile
-    private var stopping = false
-
-    @Volatile
-    private var lastNotificationContent: Pair<String, String>? = null
+    private val lifecycle = HostLifecycleState()
 
     private val statusRefreshInFlight = AtomicBoolean(false)
 
@@ -77,10 +71,13 @@ class PackHostService : Service() {
             nativeLibraryDir = applicationInfo.nativeLibraryDir,
             paths = paths,
             scope = serviceScope,
-            shouldKeepRunning = { !stopping && prefsStore.load().hostingRequested },
-            onStateChanged = { state ->
-                daemonState = state
-                updateNotificationSafe()
+            shouldKeepRunning = { generation ->
+                lifecycle.shouldKeepRunning(generation) && prefsStore.load().hostingRequested
+            },
+            onStateChanged = { generation, state ->
+                if (lifecycle.applyDaemonState(generation, state)) {
+                    updateNotificationSafe(generation)
+                }
             },
         )
         ensureNotificationChannel()
@@ -94,15 +91,20 @@ class PackHostService : Service() {
             }
             ACTION_REFRESH_PREFS -> {
                 val prefs = prefsStore.load()
-                if (prefs.hostingRequested && !stopping) {
-                    if (!promoteForegroundSafe()) {
-                        stopSelf(startId)
+                val generation = lifecycle.currentGeneration()
+                if (prefs.hostingRequested && lifecycle.shouldKeepRunning(generation)) {
+                    if (!promoteForegroundSafe(generation)) {
+                        stopSelfResult(startId)
                         return START_NOT_STICKY
                     }
                     syncWakeLock(prefs.keepAwake)
-                    exportCaBundleSafe(prefs.trustUserCAs)
-                    updateNotificationSafe()
-                } else {
+                    val caError = exportCaBundleOrNull(prefs.trustUserCAs)
+                    if (caError != null) {
+                        failStartup(startId, caError)
+                        return START_NOT_STICKY
+                    }
+                    updateNotificationSafe(generation)
+                } else if (!prefs.hostingRequested) {
                     handleStopHosting(startId)
                 }
                 return START_STICKY
@@ -114,23 +116,19 @@ class PackHostService : Service() {
                     // System START_STICKY restart with null intent: honor persisted intent.
                     prefsStore.load()
                 }
-                if (!prefs.hostingRequested) {
-                    stopSelf(startId)
-                    return START_NOT_STICKY
-                }
-                stopping = false
-                if (!promoteForegroundSafe()) {
-                    // Do not run the daemon in an unpromoted background service; keep
-                    // hostingRequested=true so BootReceiver or next app launch can resume.
-                    stopSelf(startId)
-                    return START_NOT_STICKY
-                }
-                syncWakeLock(prefs.keepAwake)
-                exportCaBundleSafe(prefs.trustUserCAs)
-                registerNetworkCallbackIfNeeded()
-                daemon.start()
-                startStatusPollingIfNeeded()
-                return START_STICKY
+                return executeStart(
+                    lifecycle = lifecycle,
+                    startId = startId,
+                    prefs = prefs,
+                    promoteForeground = ::promoteForegroundSafe,
+                    syncWakeLock = ::syncWakeLock,
+                    exportCaBundle = ::exportCaBundleOrNull,
+                    failStartup = ::failStartup,
+                    registerNetworkCallback = ::registerNetworkCallbackIfNeeded,
+                    startDaemon = daemon::start,
+                    startStatusPolling = ::startStatusPollingIfNeeded,
+                    stopSelfForId = { id -> stopSelfResult(id) },
+                )
             }
         }
     }
@@ -149,10 +147,11 @@ class PackHostService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        val destroyGeneration = lifecycle.beginDestroy()
         unregisterNetworkCallback()
         statusLoopJob?.cancel()
         if (::daemon.isInitialized) {
-            daemon.shutdownNow()
+            daemon.shutdownNow(destroyGeneration)
         }
         releaseWakeLock()
         serviceScope.cancel()
@@ -160,40 +159,70 @@ class PackHostService : Service() {
     }
 
     private fun handleStopHosting(stopStartId: Int) {
-        if (stopping) return
-        stopping = true
-        prefsStore.update { it.copy(hostingRequested = false) }
+        val stopGeneration = lifecycle.beginStop(stopStartId) ?: return
+        runCatching {
+            prefsStore.update { it.copy(hostingRequested = false) }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to persist hostingRequested=false while stopping: ${e.javaClass.simpleName}")
+        }
         statusLoopJob?.cancel()
         unregisterNetworkCallback()
         serviceScope.launch {
-            daemon.stop()
-            // Re-check after stop completes: if the user tapped Start again while stopping,
-            // resume cleanly instead of calling stopSelf() on top of the new session.
-            if (!stopping || prefsStore.load().hostingRequested) {
-                daemon.start()
-                startStatusPollingIfNeeded()
-                return@launch
+            daemon.stop(stopGeneration)
+            // Re-check in-memory lifecycle state after stop completes: only a newer Start intent
+            // supersedes this Stop. A failed preference write must never trigger a restart.
+            when (val completion = lifecycle.completeStop(stopGeneration)) {
+                is HostLifecycleState.StopCompletion.SupersededByStart -> {
+                    mainHandler.post {
+                        if (lifecycle.shouldKeepRunning(completion.activeGeneration)) {
+                            daemon.start(completion.activeGeneration)
+                            startStatusPollingIfNeeded()
+                        }
+                    }
+                }
+                HostLifecycleState.StopCompletion.FinishTeardown -> {
+                    mainHandler.post {
+                        finishStopTeardownOnMainThread(stopGeneration)
+                    }
+                }
+                HostLifecycleState.StopCompletion.AbortNoRestart -> {
+                    // Superseded by a newer stop, failure, or destroy.
+                }
             }
+        }
+    }
+
+    private fun finishStopTeardownOnMainThread(stopGeneration: Long) {
+        lifecycle.executeStopTeardown(stopGeneration) { latestStopStartId ->
             releaseWakeLock()
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } catch (_: Throwable) {
             }
-            stopSelf(stopStartId)
+            stopSelfResult(latestStopStartId)
         }
     }
 
-    private fun exportCaBundleSafe(includeUserCAs: Boolean) {
-        try {
-            paths.ensurePrivateDirs()
-            val count = CaBundleExporter.exportAndroidCaBundle(
-                targetFile = paths.caBundleFile,
-                includeUserCAs = includeUserCAs,
-            )
-            Log.i(TAG, "Exported $count CA certificates (includeUserCAs=$includeUserCAs)")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to export Android CA bundle: ${e.javaClass.simpleName}")
+    private fun exportCaBundleOrNull(includeUserCAs: Boolean): String? =
+        prepareCaBundle(paths, includeUserCAs)
+
+    private fun failStartup(startId: Int, error: String) {
+        val failureSnapshot = lifecycle.beginFailStartup(error)
+        statusLoopJob?.cancel()
+        runCatching {
+            prefsStore.update { it.copy(hostingRequested = false) }
+        }.onFailure { e ->
+            Log.w(TAG, "Failed to persist hostingRequested=false after startup failure: ${e.javaClass.simpleName}")
         }
+        releaseWakeLock()
+        unregisterNetworkCallback()
+        postFailureNotification(failureSnapshot)
+        if (::daemon.isInitialized) {
+            serviceScope.launch {
+                daemon.stop(failureSnapshot.generation)
+            }
+        }
+        stopSelfResult(startId)
     }
 
     private fun syncWakeLock(keepAwake: Boolean) {
@@ -263,7 +292,7 @@ class PackHostService : Service() {
     private fun startStatusPollingIfNeeded() {
         if (statusLoopJob?.isActive == true) return
         statusLoopJob = serviceScope.launch {
-            while (isActive && !stopping) {
+            while (isActive && lifecycle.shouldKeepRunning()) {
                 refreshStatusOnce()
                 delay(NOTIFICATION_POLL_INTERVAL_MS)
             }
@@ -271,7 +300,7 @@ class PackHostService : Service() {
     }
 
     private fun triggerImmediateStatusRefresh() {
-        if (stopping) return
+        if (!lifecycle.shouldKeepRunning()) return
         if (!statusRefreshInFlight.compareAndSet(false, true)) return
         serviceScope.launch {
             try {
@@ -283,11 +312,12 @@ class PackHostService : Service() {
     }
 
     private suspend fun refreshStatusOnce() {
+        val generation = lifecycle.currentGeneration()
         val reply = supervisorClient.send(PackRequest.Status, timeoutMs = 2_500).getOrNull()
-        if (reply != null && reply.ok && reply.status != null) {
-            lastStatus = reply.status
+        val status = reply?.takeIf { it.ok }?.status ?: return
+        if (lifecycle.applyStatus(generation, status)) {
+            updateNotificationSafe(generation)
         }
-        updateNotificationSafe()
     }
 
     private fun ensureNotificationChannel() {
@@ -303,62 +333,69 @@ class PackHostService : Service() {
         nm.createNotificationChannel(channel)
     }
 
-    private fun promoteForegroundSafe(): Boolean {
-        val notification = buildNotification()
-        return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-                )
-            } else {
-                startForeground(NOTIFICATION_ID, notification)
+    private fun promoteForegroundSafe(expectedGeneration: Long): Boolean =
+        lifecycle.promoteForeground(
+            expectedGeneration = expectedGeneration,
+            render = ::notificationContent,
+        ) { snapshot, content ->
+            val notification = buildNotification(content, snapshot)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
+                true
+            } catch (e: Exception) {
+                Log.e(TAG, "startForeground failed: ${e.javaClass.simpleName}")
+                false
             }
-            true
-        } catch (e: Exception) {
-            Log.e(TAG, "startForeground failed: ${e.javaClass.simpleName}")
-            false
+        }
+
+    private fun updateNotificationSafe(expectedGeneration: Long? = null) {
+        lifecycle.publishActiveNotification(
+            expectedGeneration = expectedGeneration,
+            render = ::notificationContent,
+        ) { snapshot, content ->
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return@publishActiveNotification
+            try {
+                nm.notify(NOTIFICATION_ID, buildNotification(content, snapshot))
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS denied; hosting still continues safely.
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    private fun updateNotificationSafe() {
-        if (stopping) return
-        val content = notificationContent()
-        if (lastNotificationContent == content) return
-        lastNotificationContent = content
-        val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        try {
-            nm.notify(NOTIFICATION_ID, buildNotification(content))
-        } catch (_: SecurityException) {
-            // POST_NOTIFICATIONS denied; hosting still continues safely.
-        } catch (_: Throwable) {
+    private fun postFailureNotification(snapshot: HostLifecycleState.Snapshot) {
+        lifecycle.publishFailureNotification(
+            expectedGeneration = snapshot.generation,
+            render = ::notificationContent,
+        ) { current, content ->
+            try {
+                stopForeground(STOP_FOREGROUND_DETACH)
+            } catch (_: Throwable) {
+            }
+            val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
+                ?: return@publishFailureNotification
+            try {
+                nm.notify(NOTIFICATION_ID, buildNotification(content, current))
+            } catch (_: SecurityException) {
+                // POST_NOTIFICATIONS denied; hosting still continues safely.
+            } catch (_: Throwable) {
+            }
         }
     }
 
-    private fun notificationContent(): Pair<String, String> {
-        val status = lastStatus
-        val title = when (daemonState) {
-            PackDaemonProcess.DaemonState.RUNNING -> tr("Pack is running")
-            PackDaemonProcess.DaemonState.STARTING -> tr("Pack is starting…")
-            PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack is restarting…")
-            PackDaemonProcess.DaemonState.FAILED -> tr("Pack could not start")
-            PackDaemonProcess.DaemonState.STOPPED -> tr("Pack is off")
-        }
-        val text = when {
-            daemonState == PackDaemonProcess.DaemonState.FAILED -> tr("Open Pack to see its logs.")
-            daemonState == PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack stopped unexpectedly and will try again.")
-            daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null -> tr("This can take a few seconds.")
-            else -> listOfNotNull(
-                "CollieSocket: ${sidecarText(status.colliesocket)}",
-                status.remote?.let { "Collie Whistle: ${sidecarText(it.provider)}" },
-            ).joinToString("\n")
-        }
-        return title to text
-    }
-
-    private fun buildNotification(content: Pair<String, String> = notificationContent()): Notification {
-        lastNotificationContent = content
+    private fun buildNotification(
+        content: Pair<String, String>,
+        snapshot: HostLifecycleState.Snapshot,
+    ): Notification {
         val (title, text) = content
         val openIntent = PendingIntent.getActivity(
             this,
@@ -380,7 +417,7 @@ class PackHostService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setOngoing(true)
+            .setOngoing(!snapshot.startupFailed)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openIntent)
@@ -408,5 +445,328 @@ class PackHostService : Service() {
 
         fun refreshPrefsIntent(context: Context): Intent =
             Intent(context, PackHostService::class.java).setAction(ACTION_REFRESH_PREFS)
+
+        internal fun notificationContent(snapshot: HostLifecycleState.Snapshot): Pair<String, String> {
+            val status = snapshot.lastStatus
+            val title = when (snapshot.daemonState) {
+                PackDaemonProcess.DaemonState.RUNNING -> tr("Pack is running")
+                PackDaemonProcess.DaemonState.STARTING -> tr("Pack is starting…")
+                PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack is restarting…")
+                PackDaemonProcess.DaemonState.FAILED -> tr("Pack could not start")
+                PackDaemonProcess.DaemonState.STOPPED -> tr("Pack is off")
+            }
+            val text = when {
+                snapshot.daemonState == PackDaemonProcess.DaemonState.FAILED ->
+                    snapshot.startupError ?: tr("Open Pack to see its logs.")
+                snapshot.daemonState == PackDaemonProcess.DaemonState.BACKOFF ->
+                    tr("Pack stopped unexpectedly and will try again.")
+                snapshot.daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null ->
+                    tr("This can take a few seconds.")
+                else -> listOfNotNull(
+                    "CollieSocket: ${sidecarText(status.colliesocket)}",
+                    status.remote?.let { "Collie Whistle: ${sidecarText(it.provider)}" },
+                ).joinToString("\n")
+            }
+            return title to text
+        }
+
+        internal fun executeStart(
+            lifecycle: HostLifecycleState,
+            startId: Int,
+            prefs: HostPrefs,
+            promoteForeground: (Long) -> Boolean,
+            syncWakeLock: (Boolean) -> Unit,
+            exportCaBundle: (Boolean) -> String?,
+            failStartup: (Int, String) -> Unit,
+            registerNetworkCallback: () -> Unit,
+            startDaemon: (Long) -> Unit,
+            startStatusPolling: () -> Unit,
+            stopSelfForId: (Int) -> Unit,
+        ): Int {
+            if (!prefs.hostingRequested) {
+                stopSelfForId(startId)
+                return START_NOT_STICKY
+            }
+            val startOutcome = lifecycle.beginStart()
+            if (!promoteForeground(startOutcome.generation)) {
+                // Do not run the daemon in an unpromoted background service; keep
+                // hostingRequested=true so BootReceiver or next app launch can resume.
+                if (startOutcome.freshStart) {
+                    lifecycle.beginDestroy()
+                    stopSelfForId(startId)
+                    return START_NOT_STICKY
+                }
+                return START_STICKY
+            }
+            syncWakeLock(prefs.keepAwake)
+            if (startOutcome.freshStart) {
+                val caError = exportCaBundle(prefs.trustUserCAs)
+                if (caError != null) {
+                    failStartup(startId, caError)
+                    return START_NOT_STICKY
+                }
+            }
+            registerNetworkCallback()
+            startDaemon(startOutcome.generation)
+            startStatusPolling()
+            return START_STICKY
+        }
+
+        internal fun isActiveDaemonState(
+            state: PackDaemonProcess.DaemonState,
+            startupFailed: Boolean,
+        ): Boolean =
+            state == PackDaemonProcess.DaemonState.STARTING ||
+                state == PackDaemonProcess.DaemonState.RUNNING ||
+                state == PackDaemonProcess.DaemonState.BACKOFF ||
+                (state == PackDaemonProcess.DaemonState.FAILED && !startupFailed)
+
+        internal fun shouldApplyDaemonState(
+            expectedGeneration: Long,
+            currentGeneration: Long,
+            stopping: Boolean,
+            startupFailed: Boolean,
+        ): Boolean {
+            if (expectedGeneration != currentGeneration || stopping || startupFailed) {
+                return false
+            }
+            return true
+        }
+
+        internal fun prepareCaBundle(
+            paths: HostPaths,
+            includeUserCAs: Boolean,
+            exporter: (File, Boolean) -> Int = CaBundleExporter::exportAndroidCaBundle,
+        ): String? {
+            return try {
+                paths.ensurePrivateDirs()
+                val count = exporter(paths.caBundleFile, includeUserCAs)
+                if (count <= 0 || !paths.caBundleFile.isFile || paths.caBundleFile.length() <= 0L) {
+                    "Trusted CA bundle is missing or empty after export."
+                } else {
+                    Log.i(TAG, "Exported $count CA certificates (includeUserCAs=$includeUserCAs)")
+                    null
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to export Android CA bundle: ${e.javaClass.simpleName}")
+                "Failed to export trusted CA certificates (${e.javaClass.simpleName})."
+            }
+        }
+    }
+}
+
+/**
+ * Thread-safe lifecycle coordinator for [PackHostService]. Tracks a monotonic generation so
+ * stale daemon callbacks, in-flight status polls, and failed preference writes during Stop
+ * cannot overwrite a failure notification, trigger an unintended restart, or reset an active
+ * `RUNNING` notification back to `STARTING` on a duplicate Start intent.
+ *
+ * Notification posting (`startForeground` / `notify` / detached failure) is serialized under
+ * the lifecycle lock together with the generation and terminal-state checks, so a racing
+ * active update can never overwrite `failStartup()`'s detached notification.
+ */
+internal class HostLifecycleState {
+
+    sealed class StopCompletion {
+        data object FinishTeardown : StopCompletion()
+        data class SupersededByStart(val activeGeneration: Long) : StopCompletion()
+        data object AbortNoRestart : StopCompletion()
+    }
+
+    data class StartOutcome(
+        val generation: Long,
+        val freshStart: Boolean,
+    )
+
+    data class Snapshot(
+        val generation: Long,
+        val daemonState: PackDaemonProcess.DaemonState,
+        val startupFailed: Boolean,
+        val startupError: String?,
+        val lastStatus: PackStatus?,
+    )
+
+    private val lock = Any()
+    private var daemonState: PackDaemonProcess.DaemonState = PackDaemonProcess.DaemonState.STOPPED
+    private var stopping: Boolean = false
+    private var stopRequested: Boolean = false
+    private var stopInFlight: Boolean = false
+    private var startupFailed: Boolean = false
+    private var pendingStopStartId: Int? = null
+    private var generation: Long = 0L
+    private var startupError: String? = null
+    private var lastStatus: PackStatus? = null
+    private var lastNotificationContent: Pair<String, String>? = null
+
+    fun beginStart(): StartOutcome = synchronized(lock) {
+        val alreadyActive = !stopping && !stopRequested && !startupFailed &&
+            PackHostService.isActiveDaemonState(daemonState, startupFailed)
+        if (alreadyActive) {
+            return StartOutcome(generation = generation, freshStart = false)
+        }
+        generation += 1
+        stopping = false
+        stopRequested = false
+        stopInFlight = false
+        startupFailed = false
+        pendingStopStartId = null
+        startupError = null
+        lastStatus = null
+        lastNotificationContent = null
+        daemonState = PackDaemonProcess.DaemonState.STARTING
+        StartOutcome(generation = generation, freshStart = true)
+    }
+
+    fun beginStop(stopStartId: Int): Long? = synchronized(lock) {
+        if (stopping && stopRequested && stopInFlight) {
+            pendingStopStartId = stopStartId
+            return null
+        }
+        generation += 1
+        stopping = true
+        stopRequested = true
+        stopInFlight = true
+        pendingStopStartId = stopStartId
+        generation
+    }
+
+    fun completeStop(stopGeneration: Long): StopCompletion = synchronized(lock) {
+        when {
+            generation == stopGeneration && stopRequested -> StopCompletion.FinishTeardown
+            generation != stopGeneration && !stopping && !stopRequested && !startupFailed ->
+                StopCompletion.SupersededByStart(generation)
+            else -> StopCompletion.AbortNoRestart
+        }
+    }
+
+    fun executeStopTeardown(
+        stopGeneration: Long,
+        teardown: (latestStopStartId: Int) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (generation != stopGeneration || !stopRequested || !stopping) {
+            return false
+        }
+        val latestStopStartId = pendingStopStartId ?: return false
+        stopInFlight = false
+        pendingStopStartId = null
+        teardown(latestStopStartId)
+        true
+    }
+
+    fun beginFailStartup(error: String): Snapshot = synchronized(lock) {
+        generation += 1
+        stopping = true
+        stopRequested = true
+        stopInFlight = false
+        startupFailed = true
+        pendingStopStartId = null
+        startupError = error
+        daemonState = PackDaemonProcess.DaemonState.FAILED
+        lastNotificationContent = null
+        Snapshot(generation, daemonState, startupFailed, startupError, lastStatus)
+    }
+
+    fun beginDestroy(): Long = synchronized(lock) {
+        generation += 1
+        stopping = true
+        stopRequested = true
+        stopInFlight = false
+        pendingStopStartId = null
+        generation
+    }
+
+    fun applyDaemonState(
+        expectedGeneration: Long,
+        nextState: PackDaemonProcess.DaemonState,
+    ): Boolean = synchronized(lock) {
+        if (!PackHostService.shouldApplyDaemonState(
+                expectedGeneration = expectedGeneration,
+                currentGeneration = generation,
+                stopping = stopping || stopRequested,
+                startupFailed = startupFailed,
+            )
+        ) {
+            return false
+        }
+        daemonState = nextState
+        true
+    }
+
+    fun applyStatus(expectedGeneration: Long, status: PackStatus): Boolean = synchronized(lock) {
+        if (generation != expectedGeneration || stopping || stopRequested || startupFailed) {
+            return false
+        }
+        lastStatus = status
+        true
+    }
+
+    fun shouldKeepRunning(): Boolean = synchronized(lock) {
+        !stopping && !stopRequested && !startupFailed
+    }
+
+    fun shouldKeepRunning(expectedGeneration: Long): Boolean = synchronized(lock) {
+        generation == expectedGeneration && !stopping && !stopRequested && !startupFailed
+    }
+
+    fun currentGeneration(): Long = synchronized(lock) { generation }
+
+    fun snapshot(): Snapshot = synchronized(lock) {
+        Snapshot(generation, daemonState, startupFailed, startupError, lastStatus)
+    }
+
+    fun promoteForeground(
+        expectedGeneration: Long,
+        render: (Snapshot) -> Pair<String, String>,
+        promote: (Snapshot, Pair<String, String>) -> Boolean,
+    ): Boolean = synchronized(lock) {
+        if (generation != expectedGeneration || stopping || stopRequested || startupFailed) {
+            return false
+        }
+        val snap = Snapshot(generation, daemonState, startupFailed, startupError, lastStatus)
+        val content = render(snap)
+        val promoted = promote(snap, content)
+        if (promoted) {
+            lastNotificationContent = content
+        }
+        promoted
+    }
+
+    fun publishActiveNotification(
+        expectedGeneration: Long? = null,
+        render: (Snapshot) -> Pair<String, String>,
+        post: (Snapshot, Pair<String, String>) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (stopping || stopRequested || startupFailed) {
+            return false
+        }
+        if (expectedGeneration != null && generation != expectedGeneration) {
+            return false
+        }
+        val snap = Snapshot(generation, daemonState, startupFailed, startupError, lastStatus)
+        val content = render(snap)
+        if (lastNotificationContent == content) {
+            return false
+        }
+        lastNotificationContent = content
+        post(snap, content)
+        true
+    }
+
+    fun publishFailureNotification(
+        expectedGeneration: Long,
+        render: (Snapshot) -> Pair<String, String>,
+        post: (Snapshot, Pair<String, String>) -> Unit,
+    ): Boolean = synchronized(lock) {
+        if (generation != expectedGeneration || !startupFailed) {
+            return false
+        }
+        val snap = Snapshot(generation, daemonState, startupFailed, startupError, lastStatus)
+        val content = render(snap)
+        if (lastNotificationContent == content) {
+            return false
+        }
+        lastNotificationContent = content
+        post(snap, content)
+        true
     }
 }

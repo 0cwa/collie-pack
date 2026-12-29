@@ -17,6 +17,12 @@ PublishPort=443:8443
 PublishPort=443:8443/udp
 Volume=%h/.config/collie-pack/Caddyfile:/etc/caddy/Caddyfile:ro,Z
 Volume=%h/.local/share/collie-pack/caddy:/var/lib/caddy:Z
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+DropCapability=ALL
+NoNewPrivileges=true
+PodmanArgs=--memory=256m
+PidsLimit=128
 
 [Service]
 Restart=always

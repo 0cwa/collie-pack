@@ -1690,6 +1690,10 @@ impl Supervisor {
             } => self
                 .set_molly(origin, parameters, replace)
                 .unwrap_or_else(Reply::err),
+            Request::Ping => Reply {
+                ok: true,
+                ..Default::default()
+            },
             Request::Status => self.status_reply(),
             Request::LogsInfo => {
                 let runtime_kind = runtime_kind();
@@ -2369,6 +2373,10 @@ impl Supervisor {
         let n = BufReader::new(&conn).take(16 * 1024).read_line(&mut line);
         let reply = match n {
             Ok(n) if n > 0 => match serde_json::from_str::<Request>(line.trim()) {
+                Ok(Request::Ping) => Reply {
+                    ok: true,
+                    ..Default::default()
+                },
                 Ok(req @ Request::PairingCreate { .. }) => self.create_pairing_transport(req),
                 Ok(Request::PairingCancel { session_id }) => {
                     let _command = self.pairing_commands.lock().unwrap();
@@ -2943,6 +2951,211 @@ mod tests {
         assert_eq!(
             tail.lines,
             vec!["line-21", "line-22", "line-23", "line-24", "line-25"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_colliesocket_env_cannot_override_relay_policy() {
+        use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Command};
+
+        const CHILD_MARKER: &str = "COLLIE_TEST_RELAY_ENV_CHILD";
+        const CHILD_DONE_MARKER: &str = "COLLIE_TEST_RELAY_ENV_CHILD_OK";
+        if std::env::var_os(CHILD_MARKER).is_none() {
+            let exe = std::env::current_exe().unwrap();
+            let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+            let test_name = if module.is_empty() {
+                "inherited_colliesocket_env_cannot_override_relay_policy".to_owned()
+            } else {
+                format!("{module}::inherited_colliesocket_env_cannot_override_relay_policy")
+            };
+            let output = Command::new(exe)
+                .args(["--exact", &test_name, "--test-threads=1", "--nocapture"])
+                .env(CHILD_MARKER, "1")
+                .env("COLLIESOCKET_WEBSERVER", "true")
+                .env(
+                    "COLLIESOCKET_ALLOWED_ENDPOINTS",
+                    "[\"https://evil.example\"]",
+                )
+                .env("collieSocket_Foo", "evil")
+                .env("MOLLY_WEBSERVER", "true")
+                .env("MOLLY_ALLOWED_ENDPOINTS", "[\"https://evil.example\"]")
+                .env("Molly_Port", "9999")
+                .env("molly_allowed_endpoints", "[\"https://evil.example\"]")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "isolated relay env child test failed with status {}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+                output.status
+            );
+            assert!(
+                stdout.contains(CHILD_DONE_MARKER),
+                "isolated relay env child test did not emit completion marker\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            assert!(
+                stdout.contains("test result: ok. 1 passed;"),
+                "isolated relay env child test did not run 1 test\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            );
+            return;
+        }
+
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("run"));
+        fs::create_dir_all(dirs.logs()).unwrap();
+        let out_env = d.path().join("child.env");
+        let fake = d.path().join("colliesocket");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nenv | awk -F= '{{ k=toupper($1); if (k ~ /^(COLLIESOCKET|MOLLY)_/) print $0 }}' > \"{}\"\nexec sleep 30\n",
+                out_env.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bins = Bins {
+            colliesocket: fake,
+            ..Bins::runtime_tools()
+        };
+        let public = PublicConfig {
+            route: crate::remote::Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+        };
+        let managed = relay_env(Some(&public), None);
+        let sidecar = relay(&dirs, &bins, &managed, None, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !out_env.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        sidecar.stop();
+
+        let captured = fs::read_to_string(&out_env).unwrap();
+        let seen: HashMap<&str, &str> = captured
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .collect();
+        for forbidden in [
+            "COLLIESOCKET_WEBSERVER",
+            "COLLIESOCKET_ALLOWED_ENDPOINTS",
+            "collieSocket_Foo",
+            "Molly_Port",
+            "molly_allowed_endpoints",
+        ] {
+            assert!(
+                !seen.contains_key(forbidden),
+                "expected {forbidden} to be stripped from relay child env"
+            );
+        }
+        assert_eq!(
+            seen.get("MOLLY_WEBSERVER").copied(),
+            Some("false"),
+            "expected MOLLY_WEBSERVER=false"
+        );
+        assert_eq!(
+            seen.get("MOLLY_ALLOWED_ENDPOINTS").copied(),
+            Some("[\"https://push.example.org\"]"),
+            "expected MOLLY_ALLOWED_ENDPOINTS to match Pack policy"
+        );
+        println!("{CHILD_DONE_MARKER}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ping_reply_is_minimal_and_never_invokes_colliesocket() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("run"));
+        fs::create_dir_all(dirs.logs()).unwrap();
+        let marker = d.path().join("colliesocket-was-called");
+        let fake = d.path().join("colliesocket");
+        fs::write(
+            &fake,
+            format!("#!/bin/sh\ntouch \"{}\"\nexit 1\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bins = Bins {
+            colliesocket: fake,
+            ..Bins::runtime_tools()
+        };
+        let settings = Settings::default();
+        let make_idle = |program: std::path::PathBuf, log_name: &str| {
+            Sidecar::new(
+                crate::sidecar::Spec {
+                    program,
+                    args: vec![],
+                    envs: vec![],
+                    clear_env: true,
+                    inherited_fds: vec![],
+                    log: dirs.logs().join(log_name),
+                    backoff: Duration::from_secs(1),
+                    max_backoff: Duration::from_secs(1),
+                },
+                false,
+            )
+        };
+        let whistle = make_idle(bins.whistle.clone(), "whistle.log");
+        let colliesocket = make_idle(bins.colliesocket.clone(), "colliesocket.log");
+        let sup = Arc::new(Supervisor {
+            dirs: dirs.clone(),
+            bins,
+            settings,
+            whistle,
+            barkup: None,
+            services: Mutex::new(Services {
+                colliesocket,
+                ready_listener: None,
+                relay_env: vec![],
+                molly: None,
+                remote: None,
+                saved_route: None,
+                route_revision: 0,
+                route_error: None,
+                supervisor_instance: "test".into(),
+            }),
+            changes: Mutex::new(()),
+            // No cached device snapshot: Status would invoke colliesocket to refresh it.
+            devices: Mutex::new(None),
+            stop: AtomicBool::new(false),
+            pairing_commands: Mutex::new(()),
+            pairing_run: Mutex::new(None),
+            abandoned_creates: Mutex::new(Default::default()),
+            signal_runs: AtomicU64::new(0),
+        });
+
+        let (mut client_end, server_end) = UnixStream::pair().unwrap();
+        let s = sup.clone();
+        let handle = thread::spawn(move || s.serve(server_end));
+        writeln!(
+            client_end,
+            "{}",
+            serde_json::to_string(&Request::Ping).unwrap()
+        )
+        .unwrap();
+        let mut line = String::new();
+        BufReader::new(client_end).read_line(&mut line).unwrap();
+        handle.join().unwrap();
+
+        sup.whistle.stop();
+        sup.services.lock().unwrap().colliesocket.stop();
+
+        let reply: Reply = serde_json::from_str(line.trim()).unwrap();
+        assert!(reply.ok);
+        assert!(reply.status.is_none());
+        assert!(reply.detail.is_none());
+        assert!(reply.error.is_none());
+        assert!(reply.cleanup_warning.is_none());
+        assert!(
+            !marker.exists(),
+            "Request::Ping must never invoke colliesocket"
         );
     }
 }

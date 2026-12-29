@@ -19,11 +19,11 @@ jobs:
       contents: read
       pages: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/configure-pages@v6
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6
         id: pages
       - name: Install Flatpak and GnuPG
         run: |
@@ -52,7 +52,7 @@ jobs:
           python3 desktop/publish/pages.py "$RUNNER_TEMP/release" "$RUNNER_TEMP/site" \
             --tag "$PACK_RELEASE_TAG" --source-commit "$PACK_SOURCE_COMMIT" \
             --pages-url "$PAGES_URL" --signing-fingerprint "$PACK_SIGNING_FINGERPRINT"
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:
           path: ${{ runner.temp }}/site
 
@@ -66,5 +66,5 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/deploy-pages@v5
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5
         id: deployment

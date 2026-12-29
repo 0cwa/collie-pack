@@ -11,6 +11,11 @@ Network=collie-pack.network
 NetworkAlias=whistle
 Environment=WHISTLE_LISTEN=0.0.0.0:8080
 EnvironmentFile=%h/.config/collie-pack/whistle.env
+ReadOnly=true
+DropCapability=ALL
+NoNewPrivileges=true
+PodmanArgs=--memory=256m
+PidsLimit=128
 
 [Service]
 Restart=always

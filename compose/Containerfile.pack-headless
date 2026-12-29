@@ -1,7 +1,7 @@
 FROM docker.io/library/rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS sidecars
 RUN apk add --no-cache build-base git openssl-dev openssl-libs-static sqlite-dev sqlite-static
 WORKDIR /src
-RUN set -eu; for spec in 'colliesocket dc29be4ee6e872a8863a518b0b69e66231ab2c1b mollysocket colliesocket' 'collie-whistle aa672a84b0d104db7cbd209be8cac0ab3f8978bc collie-whistle collie-whistle'; do \
+RUN set -eu; for spec in 'colliesocket 2f5a4afec798b16b54e083796aa8d5128ebfd896 mollysocket colliesocket' 'collie-whistle 50367c56edce8bdc9ccc9adad46c2ce4fb4cee43 collie-whistle collie-whistle'; do \
       set -- $spec; git init "$1"; git -C "$1" remote add origin "https://github.com/0cwa/$1.git"; \
       git -C "$1" fetch --depth=1 origin "$2"; git -C "$1" checkout --detach FETCH_HEAD; \
       test "$(git -C "$1" rev-parse HEAD)" = "$2"; \

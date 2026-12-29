@@ -21,8 +21,8 @@ registry_started=0
 stack_started=0
 headless_started=0
 tags_owned=0
-images='colliesocket:dc29be4ee6e8 whistle:aa672a84b0d1 barkup:16fa38d0379c caddy:2.10 tuns:1 headless:0.6.0'
-base() { docker compose -p "$COMPOSE_PROJECT_STACK" -f compose/compose.yml --env-file "$TMP_ENV" --profile provider --profile barkup "$@"; }
+images='colliesocket:2f5a4afec798 whistle:50367c56edce barkup:44b53f13f3a8 caddy:2.10 tuns:1 headless:0.6.0'
+base() { docker compose -p "$COMPOSE_PROJECT_STACK" -f compose/compose.yml --env-file "$TMP_ENV" --profile caddy --profile barkup "$@"; }
 headless() { docker compose -p "$COMPOSE_PROJECT_HEADLESS" -f compose/compose.headless.yml --env-file "$TMP_ENV" "$@"; }
 run_podman() {
   if [ "${GITHUB_ACTIONS:-}" = true ]; then
@@ -66,7 +66,7 @@ TMP_ENV="$TMP_DIR/env"
 WHISTLE_TOKEN=$(openssl rand -hex 32)
 BARKUP_TOKEN=$(openssl rand -hex 32)
 umask 077
-printf 'IMAGE_REGISTRY=%s\nIMAGE_PULL_POLICY=always\nWHISTLE_TOKEN=%s\nBARKUP_TOKEN=%s\n' "$IMAGE_REGISTRY" "$WHISTLE_TOKEN" "$BARKUP_TOKEN" > "$TMP_ENV"
+printf 'IMAGE_REGISTRY=%s\nIMAGE_PULL_POLICY=always\nWHISTLE_TOKEN=%s\nBARKUP_TOKEN=%s\nPUSH_HOSTNAME=http://push.example.test\nHTTP_PORT=18080\nHTTPS_PORT=18443\n' "$IMAGE_REGISTRY" "$WHISTLE_TOKEN" "$BARKUP_TOKEN" > "$TMP_ENV"
 test ! -e "$EMPTY_ROOT"
 test ! -e "$PODMAN_RUNROOT"
 existing_images=$(run_podman --root "$EMPTY_ROOT" --runroot "$PODMAN_RUNROOT" images -q)
@@ -99,15 +99,15 @@ for n in $(seq 1 60); do
   if base exec -T colliesocket curl --max-time 5 -fsS http://127.0.0.1:18021/readyz >/dev/null && base exec -T barkup /collie-barkup healthcheck; then break; fi
   sleep 1
 done
-base exec -T colliesocket curl --max-time 5 -fsS http://127.0.0.1:18021/readyz >/dev/null || { base logs >&2 || true; exit 1; }
-base exec -T barkup /collie-barkup healthcheck || { base logs >&2 || true; exit 1; }
+base exec -T colliesocket curl --max-time 5 -fsS http://127.0.0.1:18021/readyz >/dev/null || { base logs colliesocket >&2 || true; exit 1; }
+base exec -T barkup /collie-barkup healthcheck || { base logs barkup >&2 || true; exit 1; }
 test "$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18082/health)" = 200
-for service in colliesocket whistle barkup; do test "$(docker inspect -f '{{.State.Running}}' "$(base ps -q "$service")")" = true; done
+for service in colliesocket whistle caddy barkup; do test "$(docker inspect -f '{{.State.Running}}' "$(base ps -q "$service")")" = true; done
 for n in $(seq 1 30); do
   if base exec -T colliesocket curl --max-time 5 -fsS http://whistle:8080/v1/health >/dev/null; then break; fi
   sleep 1
 done
-base exec -T colliesocket curl --max-time 5 -fsS http://whistle:8080/v1/health >/dev/null || { base logs >&2 || true; exit 1; }
+base exec -T colliesocket curl --max-time 5 -fsS http://whistle:8080/v1/health >/dev/null || { base logs whistle >&2 || true; exit 1; }
 for expected in '403:' '401:wrong' '200:correct'; do
   code=${expected%%:*}; mode=${expected#*:}; token=''
   case "$mode" in wrong) token=wrong;; correct) token=$WHISTLE_TOKEN;; esac
@@ -115,6 +115,13 @@ for expected in '403:' '401:wrong' '200:correct'; do
   else actual=$(base exec -T colliesocket curl --max-time 5 -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $token" 'http://whistle:8080/smoke/json?poll=1'); fi
   test "$actual" = "$code"
 done
+caddy_cid=$(base ps -q caddy)
+test -n "$caddy_cid"
+CADDY_URL=http://127.0.0.1:18080 \
+PUSH_HOSTNAME=push.example.test \
+WHISTLE_TOKEN="$WHISTLE_TOKEN" \
+CADDY_CONTAINER="$caddy_cid" \
+  sh compose/verify-caddy-whistle-sse.sh || { base logs colliesocket whistle >&2 || true; echo "caddy logs suppressed on smoke failure" >&2; exit 1; }
 docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev --cap-drop=ALL --security-opt=no-new-privileges:true "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy version
 docker run --rm --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev --cap-drop=ALL --security-opt=no-new-privileges:true -e PUSH_HOSTNAME=push.example.test -v "$PWD/compose/Caddyfile:/etc/caddy/Caddyfile:ro" "$IMAGE_REGISTRY/collie-pack-caddy:2.10" caddy validate --config /etc/caddy/Caddyfile
 docker run --rm --entrypoint ssh "$IMAGE_REGISTRY/collie-pack-tuns:1" -V

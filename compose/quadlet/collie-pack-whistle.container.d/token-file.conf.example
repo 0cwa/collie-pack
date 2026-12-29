@@ -1,0 +1,11 @@
+# Opt-in drop-in: read WHISTLE_TOKEN_FILE from a Podman secret instead of
+# WHISTLE_TOKEN in whistle.env (Podman 5 or newer).
+# Create the secret first:
+#   printf '%s\n' "$WHISTLE_TOKEN" | podman secret create whistle-token -
+# Copy this file to:
+#   ~/.config/containers/systemd/collie-pack-whistle.container.d/token-file.conf
+# Remove that copy to switch back to whistle.env.
+[Container]
+EnvironmentFile=
+Secret=whistle-token,type=mount,uid=65532,gid=65532,mode=0400
+Environment=WHISTLE_TOKEN_FILE=/run/secrets/whistle-token

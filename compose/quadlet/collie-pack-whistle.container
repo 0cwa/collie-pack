@@ -5,12 +5,14 @@ After=network-online.target
 
 [Container]
 ContainerName=collie-pack-whistle
-Image=localhost/collie-pack-whistle:aa672a84b0d1
+Image=localhost/collie-pack-whistle:50367c56edce
 Pull=never
 Network=collie-pack.network
 NetworkAlias=whistle
 Environment=WHISTLE_LISTEN=0.0.0.0:8080
 EnvironmentFile=%h/.config/collie-pack/whistle.env
+# To read WHISTLE_TOKEN_FILE from a Podman secret instead, copy
+# collie-pack-whistle.container.d/token-file.conf.example into ~/.config/containers/systemd/.
 ReadOnly=true
 DropCapability=ALL
 NoNewPrivileges=true

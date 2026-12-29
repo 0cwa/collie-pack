@@ -134,7 +134,7 @@ fi
 # Confirm the published message arrives live over the still-open SSE stream.
 delivered=0
 for _ in $(seq 1 50); do
-  if grep -Fq "$PAYLOAD" "$sse_out" && grep -Fq '"event":"message"' "$sse_out"; then
+  if grep -Fq -e "$PAYLOAD" -- "$sse_out" && grep -Fq '"event":"message"' "$sse_out"; then
     delivered=1
     break
   fi
@@ -155,15 +155,26 @@ wait "$SSE_PID" 2>/dev/null || true
 SSE_PID=""
 
 # 5. Confirm Caddy container logs can be retrieved and leaked no token, topic, or payload.
-if ! caddy_logs=$(docker logs "$CADDY_CONTAINER" 2>&1); then
+caddy_logs="$TMP_DIR/caddy.logs"
+if ! docker logs "$CADDY_CONTAINER" > "$caddy_logs" 2>&1; then
   echo "failed to read Caddy container logs for $CADDY_CONTAINER" >&2
   exit 1
 fi
 for secret in "$WHISTLE_TOKEN" "$TOPIC" "$PAYLOAD"; do
-  if printf '%s\n' "$caddy_logs" | grep -Fq "$secret"; then
-    echo "Caddy container logs unexpectedly contained sensitive smoke value" >&2
-    exit 1
-  fi
+  rc=0
+  grep -Fq -e "$secret" -- "$caddy_logs" 2>/dev/null || rc=$?
+  case "$rc" in
+    0)
+      echo "Caddy container logs unexpectedly contained sensitive smoke value" >&2
+      exit 1
+      ;;
+    1)
+      ;;
+    *)
+      echo "failed to scan Caddy container logs (grep exit $rc)" >&2
+      exit 1
+      ;;
+  esac
 done
 
 echo "Verified caddy -> whistle health, discovery, SSE auth (403/401/200), live SSE delivery, and log suppression."

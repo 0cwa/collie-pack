@@ -1586,11 +1586,29 @@ try {
   assert.equal(codes.length, 14);
   for (const code of [...codes, 'no_answer', 'number_mismatch']) {
     await evaluate(`window.backup.error = '${code}'`);
-    if (await evaluate("$('backup-dialog').open")) await click('#backup-retry'); else await click('.device-backup');
+    // Clicks here do not move focus, so put it where a keyboard user's would be.
+    if (await evaluate("$('backup-dialog').open")) { await evaluate("$('backup-retry').focus()"); await click('#backup-retry'); } else await click('.device-backup');
     await waitFor(() => evaluate("$('backup-status').className.includes('bad')"), `no error for ${code}`);
     const text = await evaluate("$('backup-status').textContent");
     assert.ok(text.length > 30 && !text.includes('_'), `no words for ${code}: ${text}`);
     assert.equal(await evaluate("$('backup-number').hidden && !$('backup-qr').hidden"), true);
+    assert.equal(await evaluate("$('backup-retry').classList.contains('secondary')"), code === 'number_mismatch', `wrong emphasis on Try again for ${code}`);
+    if (code === 'number_mismatch') {
+      assert.equal(await evaluate('document.activeElement.id'), 'backup-close', 'a mismatch left focus off the safe action');
+      // Narrow windows stack the actions at one width, in the order Tab reaches them.
+      for (const width of [320, 1120]) {
+        await cdp('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false });
+        const boxes = await evaluate("[...document.querySelectorAll('#backup-dialog .confirm-actions button')].map(button => { const box = button.getBoundingClientRect(); return [Math.round(box.width), Math.round(box.top), Math.round(box.left)]; })");
+        if (width === 320) assert.ok(boxes.every((box, i) => box[0] === boxes[0][0] && box[2] === boxes[0][2] && (!i || box[1] > boxes[i - 1][1])), `uneven stacked actions: ${boxes}`);
+        else assert.ok(boxes.every((box, i) => box[1] === boxes[0][1] && (!i || box[2] > boxes[i - 1][2])), `actions left their row: ${boxes}`);
+        await backupShot(`backup-mismatch-${width}`);
+        await evaluate("$('backup-close').focus()");
+        for (const id of ['backup-qr', 'backup-retry']) {
+          for (const type of ['rawKeyDown', 'keyUp']) await cdp('Input.dispatchKeyEvent', { type, key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 });
+          assert.equal(await evaluate('document.activeElement.id'), id, 'Tab left the order of the actions');
+        }
+      }
+    }
     if (code === 'provider_unreachable') await backupShot('backup-error');
   }
   await click('#backup-qr');

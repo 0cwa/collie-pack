@@ -1850,6 +1850,8 @@ function forgetBackupNumber() {
 function showBackup(text, cls = '', retry = false) {
   forgetBackupNumber();
   feedback('backup-status', text, cls);
+  // Hiding the focused action would leave keyboard focus nowhere.
+  if (!retry && [$('backup-retry'), $('backup-qr')].includes(document.activeElement)) $('backup-close').focus();
   $('backup-retry').hidden = $('backup-qr').hidden = !retry;
   $('backup-retry').classList.remove('secondary');
 }
@@ -1930,6 +1932,8 @@ async function offerBackup() {
     $('backup-code').textContent = offer.confirmation_code;
     $('backup-code').setAttribute('aria-label', [...offer.confirmation_code].join(' '));
     $('backup-number').hidden = false;
+    // In a short window, focus the heading so the number is in view and Tab goes on to the actions.
+    if (backupDialog.scrollHeight > backupDialog.clientHeight) $('backup-title').focus();
     checkBackupServices();
     updateBackupClock();
   } catch (error) {
@@ -1938,6 +1942,11 @@ async function offerBackup() {
     // After any other error, the phone cannot have the request.
     target.sent = ['no_answer', 'number_mismatch', 'provider_unreachable'].includes(detail);
     showBackup(backupErrors[detail] || detail || backupErrors.no_answer, 'bad', true);
+    // After a number mismatch the request must be declined, so trying again gets no highlight or focus.
+    if (detail === 'number_mismatch') {
+      $('backup-retry').classList.add('secondary');
+      $('backup-close').focus();
+    }
   }
 }
 

@@ -12,6 +12,8 @@
     log {
         output discard
     }
-    # Caddy forwards WebSocket upgrades automatically.
-    reverse_proxy whistle:8080
+    # Caddy forwards WebSocket upgrades automatically; disable buffering for SSE and NDJSON streams.
+    reverse_proxy whistle:8080 {
+        flush_interval -1
+    }
 }

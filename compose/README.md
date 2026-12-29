@@ -2,7 +2,7 @@
 
 This Compose route runs CollieSocket on AMD64 or ARM64 Linux, including Raspberry Pi OS, Debian and Fedora IoT. It needs Podman with a Compose provider (or Docker Compose), or Podman Quadlet for native systemd units. The relay connects outbound to Signal; it publishes no host ports. Its SQLite database and VAPID key live together in the Compose-managed `colliesocket-data` volume.
 
-The optional Collie Whistle image is built as a `scratch` image from the pinned public `collie-whistle` commit. It binds only to the Compose network as `whistle:8080`; a tiny static entrypoint exits before Whistle starts if `WHISTLE_TOKEN` is empty. It is started only with a provider or exposure profile. Set `PUSH_ORIGIN` to the phone's public HTTPS origin; the default relay policy permits only that origin and requires `up=1`, matching the desktop and hosted routes. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only when you intentionally want CollieSocket to use other provider origins.
+The optional Collie Whistle image is built as a `scratch` image from the pinned public `collie-whistle` commit. It binds only to the Compose network as `whistle:8080`; a tiny static entrypoint exits before Whistle starts unless exactly one of `WHISTLE_TOKEN` or `WHISTLE_TOKEN_FILE` is set and non-empty. It is started only with a provider or exposure profile. Set `PUSH_ORIGIN` to the phone's public HTTPS origin; the default relay policy permits only that origin and requires `up=1`, matching the desktop and hosted routes. Set `ALLOW_EXTERNAL_ENDPOINTS=true` only when you intentionally want CollieSocket to use other provider origins.
 
 ## Prepare the environment and images
 
@@ -15,7 +15,7 @@ install -m 600 .env.example .env
 
 Replace `podman compose` with `docker compose` for rootless Docker. The images initialize service-owned directories in named volumes on first use.
 
-The three Rust sidecar Containerfiles (`Containerfile.colliesocket`, `Containerfile.whistle`, and `Containerfile.barkup`) fetch their pinned public source commits directly—no manual local repository archive is required.
+The three Rust sidecar Containerfiles (`Containerfile.colliesocket`, `Containerfile.whistle`, and `Containerfile.barkup`) fetch their pinned public source commits directly—no manual local repository archive is required. All pinned commits and short image tags are tracked in `sidecar-pins.json` and checked by `python3 compose/sync-sidecar-pins.py --check`.
 
 Build the base relay locally with:
 
@@ -23,7 +23,7 @@ Build the base relay locally with:
 podman compose --env-file .env build colliesocket
 ```
 
-To include Whistle, set a long random `WHISTLE_TOKEN` in `.env` (keep `.env` mode 0600, and do not put the token in a URL or enrollment) and build it with:
+To include Whistle, set a long random `WHISTLE_TOKEN` in `.env` (keep `.env` mode 0600, and do not put the token in a URL or enrollment)—or mount a secret file via `compose.token-files.yml` as described below—and build it with:
 
 ```sh
 podman compose --env-file .env --profile provider build whistle
@@ -38,6 +38,22 @@ Maintainers publish images separately from app releases. Run the `compose` workf
 Prebuilt multi-arch (`amd64`/`arm64`) images under `ghcr.io/0cwa/collie-pack-*` are **not published yet**. Until GHCR publishing runs, build the images locally as shown above rather than setting `IMAGE_REGISTRY=ghcr.io/0cwa`.
 
 All ports, bind addresses, restart policies, image registries, and upstream Git URLs can be customized in `.env` (see `.env.example`). For structural service changes, add a gitignored `compose.override.yml` file in `compose/` rather than editing `compose.yml`; omitting `-f` loads both files automatically (or pass `-f compose.yml -f compose.override.yml` explicitly).
+
+### Secret files (`WHISTLE_TOKEN_FILE` and `BARKUP_TOKEN_FILE`)
+
+To keep tokens out of `.env` and container environment variables, store each token in a dedicated single-line file (no extra whitespace; readable by UID 65532 inside the container) and layer `compose.token-files.yml`:
+
+```sh
+mkdir -p secrets
+chmod 700 secrets
+openssl rand -hex 32 > secrets/whistle-token
+openssl rand -hex 32 > secrets/barkup-token
+chmod 400 secrets/whistle-token secrets/barkup-token
+podman unshare chown 65532:65532 secrets/whistle-token secrets/barkup-token
+podman compose -f compose.yml -f compose.token-files.yml --env-file .env --profile provider up -d
+```
+
+`compose.token-files.yml` strips `WHISTLE_TOKEN` and `BARKUP_TOKEN` from the container environment, sets `WHISTLE_TOKEN_FILE=/run/secrets/whistle-token` and `BARKUP_TOKEN_FILE=/run/secrets/barkup-token`, and mounts `${WHISTLE_TOKEN_PATH:-./secrets/whistle-token}` and `${BARKUP_TOKEN_PATH:-./secrets/barkup-token}` read-only with `:Z`. When combining it with `compose.barkup-phone.yml`, place `-f compose.token-files.yml` before `-f compose.barkup-phone.yml`. Whistle rejects having both `WHISTLE_TOKEN` (even empty) and `WHISTLE_TOKEN_FILE` set, so if you pass `WHISTLE_TOKEN_FILE` via `.env` without `compose.token-files.yml`, remove or comment out `WHISTLE_TOKEN=` in `.env`.
 
 ## Headless supervisor
 
@@ -275,7 +291,7 @@ podman compose --env-file .env exec -T colliesocket \
   /usr/local/bin/colliesocket-entrypoint pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. This Compose flow uses its CollieSocket container directly.
 
@@ -411,8 +427,8 @@ systemctl --user start collie-pack.service
 
 When enabling optional units, create their mode-0600 env file and state directory before starting:
 
-- **Barkup:** `~/.config/collie-pack/barkup.env` (`BARKUP_TOKEN=...`) and `~/.local/share/collie-pack/barkup` (mode 0700, `podman unshare chown 65532:65532`).
-- **Whistle:** `~/.config/collie-pack/whistle.env` (`WHISTLE_TOKEN=...`).
+- **Barkup:** `~/.config/collie-pack/barkup.env` (`BARKUP_TOKEN=...`) and `~/.local/share/collie-pack/barkup` (mode 0700, `podman unshare chown 65532:65532`). To use `BARKUP_TOKEN_FILE` with a Podman secret instead of `barkup.env`, create `barkup-token` via `podman secret create` and copy `compose/quadlet/collie-pack-barkup.container.d/token-file.conf.example` to `~/.config/containers/systemd/collie-pack-barkup.container.d/token-file.conf`.
+- **Whistle:** `~/.config/collie-pack/whistle.env` (`WHISTLE_TOKEN=...`). To use `WHISTLE_TOKEN_FILE` with a Podman secret instead of `whistle.env`, create `whistle-token` via `podman secret create` and copy `compose/quadlet/collie-pack-whistle.container.d/token-file.conf.example` to `~/.config/containers/systemd/collie-pack-whistle.container.d/token-file.conf`.
 - **Caddy:** `~/.config/collie-pack/caddy.env` (`PUSH_HOSTNAME=...`), `~/.config/collie-pack/Caddyfile`, and `~/.local/share/collie-pack/caddy` (mode 0700, `podman unshare chown 10001:10001`).
 - **tuns.sh:** `~/.config/collie-pack/tuns.env` (`TUNS_NAME=...`), `~/.config/collie-pack/tuns_known_hosts`, and `~/.config/collie-pack/secrets/tuns_ed25519` (mode 0600).
 - **Tailscale:** `~/.config/collie-pack/tailscale.env` (`TS_AUTHKEY=...`, `TS_HOSTNAME=...`), `~/.config/collie-pack/tailscale/serve.json`, and `~/.local/share/collie-pack/tailscale` (mode 0700).

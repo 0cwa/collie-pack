@@ -7,9 +7,9 @@ if [ "$#" -ne 4 ]; then
     exit 2
 fi
 provider=$1 socket=$2 build=$3 out=$4
-provider_pin=aa672a84b0d104db7cbd209be8cac0ab3f8978bc
-socket_pin=dc29be4ee6e872a8863a518b0b69e66231ab2c1b
-barkup_pin=16fa38d0379c7af1ffbf7131003b2a5c75a4867e
+provider_pin=50367c56edce8bdc9ccc9adad46c2ce4fb4cee43
+socket_pin=e6cff72673f59a8a279c4b88eb1a96827cd18265
+barkup_pin=5a8fc53fa070a2c5046580bc539961fb6c8af461
 
 check_output() {
     name=$1

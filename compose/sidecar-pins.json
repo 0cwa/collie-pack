@@ -1,0 +1,17 @@
+{
+  "colliesocket": {
+    "repo": "https://github.com/0cwa/colliesocket.git",
+    "commit": "e6cff72673f59a8a279c4b88eb1a96827cd18265",
+    "tag": "e6cff72673f5"
+  },
+  "whistle": {
+    "repo": "https://github.com/0cwa/collie-whistle.git",
+    "commit": "50367c56edce8bdc9ccc9adad46c2ce4fb4cee43",
+    "tag": "50367c56edce"
+  },
+  "barkup": {
+    "repo": "https://github.com/0cwa/collie-barkup.git",
+    "commit": "5a8fc53fa070a2c5046580bc539961fb6c8af461",
+    "tag": "5a8fc53fa070"
+  }
+}

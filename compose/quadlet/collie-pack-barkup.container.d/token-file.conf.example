@@ -1,0 +1,11 @@
+# Opt-in drop-in: read BARKUP_TOKEN_FILE from a Podman secret instead of
+# BARKUP_TOKEN in barkup.env (Podman 5 or newer).
+# Create the secret first:
+#   printf '%s\n' "$BARKUP_TOKEN" | podman secret create barkup-token -
+# Copy this file to:
+#   ~/.config/containers/systemd/collie-pack-barkup.container.d/token-file.conf
+# Remove that copy to switch back to barkup.env.
+[Container]
+EnvironmentFile=
+Secret=barkup-token,type=mount,uid=65532,gid=65532,mode=0400
+Environment=BARKUP_TOKEN_FILE=/run/secrets/barkup-token

@@ -30,8 +30,8 @@ can also be abused or exhausted; use proxy per-client rate limits and monitor it
 
 Build the sidecars on the server or a compatible Linux build machine from the
 exact Pack pins, using the source repositories and Rust/OpenSSL prerequisites.
-The current hosted pins are CollieSocket `dc29be4ee6e872a8863a518b0b69e66231ab2c1b`
-and the provider `aa672a84b0d104db7cbd209be8cac0ab3f8978bc`. With both source
+The current hosted pins are CollieSocket `e6cff72673f59a8a279c4b88eb1a96827cd18265`
+and the provider `50367c56edce8bdc9ccc9adad46c2ce4fb4cee43`. With both source
 repositories available locally, a Rust toolchain compatible with their pinned
 sources, Git, a C compiler, OpenSSL development files and
 `pkg-config`, build with:
@@ -160,7 +160,7 @@ authenticated receipt; the command does not expose a public pairing route.
 "$data/bin/colliesocket" -c "$data/config.toml" pairing status SESSION_ID
 ```
 
-The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/pairing/v1/README.md)
+The [pairing v1 contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/pairing/v1/README.md)
 defines offer trust, receipt verification, expiry, cancellation and input
 bounds. The Collie Pack desktop UI is not part of this hosted flow.
 
@@ -227,10 +227,10 @@ a provider 2xx is not phone delivery.
 ## Phone and sender protocol reference
 
 The authoritative wire formats for the hosted sender pin
-`dc29be4ee6e872a8863a518b0b69e66231ab2c1b` are the pinned
-[pairing v1 contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/pairing/v1/README.md),
-[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/encrypted-push/v2/README.md)
-and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/dc29be4ee6e872a8863a518b0b69e66231ab2c1b/contracts/encrypted-push/v3/README.md),
+`e6cff72673f59a8a279c4b88eb1a96827cd18265` are the pinned
+[pairing v1 contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/pairing/v1/README.md),
+[v2 enrollment and control contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/encrypted-push/v2/README.md)
+and [v3 ordered enrollment contract](https://github.com/0cwa/colliesocket/blob/e6cff72673f59a8a279c4b88eb1a96827cd18265/contracts/encrypted-push/v3/README.md),
 including their linked schemas, fixtures, status codes, fixed errors and replay
 rules. The v3 introduction is stale: the hosted pin implements and advertises
 v3; the contract text alone does not prove a particular deployment or phone.
@@ -277,7 +277,7 @@ systemctl --user enable --now collie-pack-barkup.service
 ```
 
 The installer expects the executable built from
-[`16fa38d0379c7af1ffbf7131003b2a5c75a4867e`](https://github.com/0cwa/collie-barkup/tree/16fa38d0379c7af1ffbf7131003b2a5c75a4867e).
+[`5a8fc53fa070a2c5046580bc539961fb6c8af461`](https://github.com/0cwa/collie-barkup/tree/5a8fc53fa070a2c5046580bc539961fb6c8af461).
 Keep TCP port `18082` free on IPv4 loopback before starting. Barkup listens at
 `http://127.0.0.1:18082`. The Whistle proxy and tunnel should continue to target
 the push provider only. Remote backup access requires a separate, deliberately
@@ -289,7 +289,7 @@ single-use token valid for ten minutes. Keep the offer private and give it
 only to a client on this server for redemption. The client receives its own
 bearer credential after redemption. Barkup requires a paired device for
 backup and restore. It uses the hashed credentials in its own state directory.
-See the [pinned backup/v1 contract](https://github.com/0cwa/collie-barkup/blob/16fa38d0379c7af1ffbf7131003b2a5c75a4867e/docs/SPEC.md)
+See the [pinned backup/v1 contract](https://github.com/0cwa/collie-barkup/blob/5a8fc53fa070a2c5046580bc539961fb6c8af461/docs/SPEC.md)
 for the redemption exchange.
 
 Archives live under `~/.local/share/collie-pack-barkup/data` and pairing state
@@ -456,7 +456,7 @@ From a capped scratch filesystem, archive the pinned Socket revision and build
 the test binary (set paths for your local repositories and scratch directory):
 
 ```sh
-git -C /path/to/colliesocket archive dc29be4ee6e872a8863a518b0b69e66231ab2c1b \
+git -C /path/to/colliesocket archive e6cff72673f59a8a279c4b88eb1a96827cd18265 \
   -o /private/scratch/socket.tar
 mkdir /private/scratch/socket-source
 tar -xf /private/scratch/socket.tar -C /private/scratch/socket-source

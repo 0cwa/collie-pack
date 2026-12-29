@@ -3,9 +3,9 @@ name: compose
 on:
   push:
     branches: [main]
-    paths: ['compose/**', 'android/build-sidecars.sh', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
+    paths: ['compose/**', 'android/build-sidecars.sh', 'hosted/build-sidecars.sh', 'hosted/signal-control-proof.py', 'hosted/README.md', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', 'desktop/test/build-sidecars.sh', 'desktop/test/pairing-sidecar-proof.py', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   pull_request:
-    paths: ['compose/**', 'android/build-sidecars.sh', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
+    paths: ['compose/**', 'android/build-sidecars.sh', 'hosted/build-sidecars.sh', 'hosted/signal-control-proof.py', 'hosted/README.md', 'desktop/flatpak/im.collie.Pack.yml', 'desktop/package/sidecars.sh', 'desktop/test/build-sidecars.sh', 'desktop/test/pairing-sidecar-proof.py', '.github/workflows/compose.yml', 'desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/core/**', 'desktop/tunnel/**', 'desktop/ui/**', 'desktop/app/Cargo.toml', 'desktop/app/build.rs', 'desktop/app/src/main.rs']
   workflow_dispatch:
     inputs:
       push_images:
@@ -25,7 +25,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Check Compose shell entrypoints
-        run: for script in compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh compose/isolated-registry-smoke.sh hosted/build-sidecars.sh; do sh -n "$script"; done
+        run: for script in compose/colliesocket-entrypoint.sh compose/tuns-entrypoint.sh compose/isolated-registry-smoke.sh compose/verify-caddy-whistle-sse.sh hosted/build-sidecars.sh; do sh -n "$script"; done
+      - name: Check that every sidecar pin matches compose/sidecar-pins.json
+        run: python3 compose/sync-sidecar-pins.py --check
       - name: Check that every Cloudflare and Tailscale version matches compose.yml
         run: python3 compose/sync-tunnel-versions.py --check
       - name: Validate Compose profiles, overrides, and Quadlet units
@@ -43,13 +45,13 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: dc29be4ee6e8
+            tag: e6cff72673f5
           - name: whistle
             file: Containerfile.whistle
-            tag: aa672a84b0d1
+            tag: 50367c56edce
           - name: barkup
             file: Containerfile.barkup
-            tag: 16fa38d0379c
+            tag: 5a8fc53fa070
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"
@@ -97,7 +99,9 @@ jobs:
             whistle)
               neg="collie-pack-neg-$SERVICE-$$"
               cid=""
-              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              cid_file=""
+              secret_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/whistle-secret-XXXXXX")
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true; [ -z "$cid_file" ] || docker rm -f "$cid_file" >/dev/null 2>&1 || true; rm -rf "$secret_dir" || true' EXIT
               docker rm -f "$neg" >/dev/null 2>&1 || true
               set +e
               out=$(timeout 10 docker run --name "$neg" -e WHISTLE_TOKEN= "$IMAGE" 2>&1)
@@ -108,14 +112,55 @@ jobs:
                 printf 'whistle empty-token check failed (exit %s): %s\n' "$rc" "$out" >&2
                 exit 1
               fi
+              set +e
+              out=$(timeout 10 docker run --name "$neg" "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 2 ] || ! printf '%s\n' "$out" | grep -Fq "WHISTLE_TOKEN is required"; then
+                printf 'whistle missing-token check failed (exit %s): %s\n' "$rc" "$out" >&2
+                exit 1
+              fi
+              set +e
+              out=$(timeout 10 docker run --name "$neg" -e WHISTLE_TOKEN=smoke-test-token-1234567890 -e WHISTLE_TOKEN_FILE=/run/secrets/whistle-token "$IMAGE" 2>&1)
+              rc=$?
+              set -e
+              docker rm -f "$neg" >/dev/null 2>&1 || true
+              if [ "$rc" -ne 2 ] || ! printf '%s\n' "$out" | grep -Fq "cannot set both WHISTLE_TOKEN and WHISTLE_TOKEN_FILE"; then
+                printf 'whistle conflicting-token check failed (exit %s): %s\n' "$rc" "$out" >&2
+                exit 1
+              fi
               cid=$(docker run -d --rm -e WHISTLE_TOKEN=smoke-test-token-1234567890 "$IMAGE")
-              sleep 2
-              test "$(docker inspect -f '{{.State.Running}}' "$cid")" = "true"
+              for _ in $(seq 1 15); do
+                if docker exec "$cid" /collie-whistle health --url http://127.0.0.1:8080/v1/health; then
+                  break
+                fi
+                sleep 1
+              done
+              docker exec "$cid" /collie-whistle health --url http://127.0.0.1:8080/v1/health
+              docker rm -f "$cid" >/dev/null 2>&1 || true
+              cid=""
+              printf '%s\n' 'smoke-file-token-1234567890' > "$secret_dir/whistle-token"
+              chmod 444 "$secret_dir/whistle-token"
+              cid_file=$(docker run -d --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+                -e WHISTLE_TOKEN_FILE=/run/secrets/whistle-token \
+                -v "$secret_dir/whistle-token:/run/secrets/whistle-token:ro" \
+                "$IMAGE")
+              for _ in $(seq 1 15); do
+                if docker exec "$cid_file" /collie-whistle health --url http://127.0.0.1:8080/v1/health; then
+                  exit 0
+                fi
+                sleep 1
+              done
+              docker logs "$cid_file"
+              exit 1
               ;;
             barkup)
               neg="collie-pack-neg-$SERVICE-$$"
               cid=""
-              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+              cid_file=""
+              secret_dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/barkup-secret-XXXXXX")
+              trap 'docker rm -f "$neg" >/dev/null 2>&1 || true; [ -z "$cid" ] || docker rm -f "$cid" >/dev/null 2>&1 || true; [ -z "$cid_file" ] || docker rm -f "$cid_file" >/dev/null 2>&1 || true; rm -rf "$secret_dir" || true' EXIT
               docker rm -f "$neg" >/dev/null 2>&1 || true
               set +e
               out=$(timeout 10 docker run --name "$neg" -e BARKUP_TOKEN= "$IMAGE" 2>&1)
@@ -127,14 +172,35 @@ jobs:
                 exit 1
               fi
               cid=$(docker run -d --rm -e BARKUP_TOKEN=smoke-test-token-1234567890 "$IMAGE")
+              ready=0
               for _ in $(seq 1 15); do
                 if docker exec "$cid" /collie-barkup healthcheck; then
                   docker exec "$cid" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null
+                  ready=1
+                  break
+                fi
+                sleep 1
+              done
+              if [ "$ready" != 1 ]; then
+                docker logs "$cid"
+                exit 1
+              fi
+              docker rm -f "$cid" >/dev/null 2>&1 || true
+              cid=""
+              printf '%s\n' 'smoke-file-token-1234567890' > "$secret_dir/barkup-token"
+              chmod 444 "$secret_dir/barkup-token"
+              cid_file=$(docker run -d --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges:true \
+                -e BARKUP_TOKEN_FILE=/run/secrets/barkup-token \
+                -v "$secret_dir/barkup-token:/run/secrets/barkup-token:ro" \
+                "$IMAGE")
+              for _ in $(seq 1 15); do
+                if docker exec "$cid_file" /collie-barkup healthcheck; then
+                  docker exec "$cid_file" /collie-barkup pair create --url http://127.0.0.1:18082 >/dev/null
                   exit 0
                 fi
                 sleep 1
               done
-              docker logs "$cid"
+              docker logs "$cid_file"
               exit 1
               ;;
             caddy)
@@ -161,6 +227,69 @@ jobs:
               exit 1
               ;;
           esac
+
+  caddy-whistle-smoke:
+    needs: [validate, smoke-build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+      - name: Read Whistle image tag from manifest
+        id: pins
+        run: |
+          tag=$(python3 -c 'import json; print(json.load(open("compose/sidecar-pins.json"))["whistle"]["tag"])')
+          printf 'whistle_tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: compose
+          file: compose/Containerfile.whistle
+          load: true
+          push: false
+          tags: localhost/collie-pack-whistle:${{ steps.pins.outputs.whistle_tag }}
+          cache-from: type=gha,scope=compose-amd64-whistle
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: compose
+          file: compose/Containerfile.caddy
+          load: true
+          push: false
+          tags: localhost/collie-pack-caddy:2.10
+          cache-from: type=gha,scope=compose-amd64-caddy
+      - name: End-to-end caddy -> whistle SSE and WHISTLE_TOKEN_FILE smoke test
+        run: |
+          set -eu
+          tmp=$(mktemp -d "${RUNNER_TEMP:-/tmp}/caddy-whistle-smoke-XXXXXX")
+          project="collie-pack-sse-$$"
+          compose_cmd() {
+            docker compose -p "$project" -f compose/compose.yml -f compose/compose.token-files.yml --env-file "$tmp/smoke.env" --profile caddy "$@"
+          }
+          cleanup() {
+            compose_cmd down -v --remove-orphans >/dev/null 2>&1 || true
+            rm -rf "$tmp" || true
+          }
+          trap cleanup EXIT
+          token=$(openssl rand -hex 32)
+          printf '%s\n' "$token" > "$tmp/whistle-token"
+          chmod 444 "$tmp/whistle-token"
+          printf 'IMAGE_REGISTRY=localhost\nIMAGE_PULL_POLICY=never\nPUSH_HOSTNAME=http://push.example.test\nHTTP_PORT=18080\nHTTPS_PORT=18443\nWHISTLE_TOKEN=\nWHISTLE_TOKEN_PATH=%s\n' "$tmp/whistle-token" > "$tmp/smoke.env"
+          compose_cmd up -d --no-build whistle caddy
+          for _ in $(seq 1 15); do
+            if compose_cmd exec -T whistle /collie-whistle health --url http://127.0.0.1:8080/v1/health; then
+              break
+            fi
+            sleep 1
+          done
+          compose_cmd exec -T whistle /collie-whistle health --url http://127.0.0.1:8080/v1/health || { compose_cmd logs >&2 || true; exit 1; }
+          CADDY_URL=http://127.0.0.1:18080 \
+          PUSH_HOSTNAME=push.example.test \
+          WHISTLE_TOKEN="$token" \
+          CADDY_CONTAINER="$(compose_cmd ps -q caddy)" \
+            sh compose/verify-caddy-whistle-sse.sh || { compose_cmd logs >&2 || true; exit 1; }
 
   isolated-registry-pull-smoke:
     if: github.event_name == 'pull_request'
@@ -189,13 +318,13 @@ jobs:
         include:
           - name: colliesocket
             file: Containerfile.colliesocket
-            tag: dc29be4ee6e8
+            tag: e6cff72673f5
           - name: whistle
             file: Containerfile.whistle
-            tag: aa672a84b0d1
+            tag: 50367c56edce
           - name: barkup
             file: Containerfile.barkup
-            tag: 16fa38d0379c
+            tag: 5a8fc53fa070
           - name: caddy
             file: Containerfile.caddy
             tag: "2.10"

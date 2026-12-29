@@ -18,7 +18,7 @@ headless = []
 
 [dependencies]
 base64 = "0.23"
-colliesocket-recovery = { git = "https://github.com/0cwa/colliesocket", rev = "dc29be4ee6e872a8863a518b0b69e66231ab2c1b" }
+colliesocket-recovery = { git = "https://github.com/0cwa/colliesocket", rev = "e6cff72673f59a8a279c4b88eb1a96827cd18265" }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 libc = "0.2"
 p256 = { version = "0.14", default-features = false, features = ["arithmetic"] }

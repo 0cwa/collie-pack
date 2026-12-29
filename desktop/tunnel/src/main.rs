@@ -1,5 +1,33 @@
 use std::process::ExitCode;
-use tokio::signal::unix::{signal, SignalKind};
+
+#[cfg(unix)]
+async fn wait_for_shutdown() {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut sigterm = signal(SignalKind::terminate()).ok();
+    let mut sigint = signal(SignalKind::interrupt()).ok();
+    tokio::select! {
+        _ = async {
+            if let Some(s) = sigterm.as_mut() {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+        _ = async {
+            if let Some(s) = sigint.as_mut() {
+                s.recv().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        } => {}
+    }
+}
+
+#[cfg(not(unix))]
+async fn wait_for_shutdown() {
+    let _ = tokio::signal::ctrl_c().await;
+}
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
@@ -19,27 +47,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let shutdown = async {
-        let mut sigterm = signal(SignalKind::terminate()).ok();
-        let mut sigint = signal(SignalKind::interrupt()).ok();
-        tokio::select! {
-            _ = async {
-                if let Some(s) = sigterm.as_mut() {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
-            _ = async {
-                if let Some(s) = sigint.as_mut() {
-                    s.recv().await;
-                } else {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
-        }
-    };
-    match pack_tunnel::run_tunnel(config, shutdown).await {
+    match pack_tunnel::run_tunnel(config, wait_for_shutdown()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("pack-tunnel: {err}");

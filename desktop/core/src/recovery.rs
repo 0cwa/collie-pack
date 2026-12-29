@@ -973,7 +973,7 @@ pub fn enroll_recovery_receipt_with(
     let (relay_confirmed, grant_revision) = if dirs.colliesocket_config().is_file() {
         let relay_env = crate::supervisor::relay_env_for_dirs(dirs);
         let (status, out, err) = enrollment::run_with_input(
-            crate::process::command(&bins.colliesocket)
+            crate::process::colliesocket_command(&bins.colliesocket)
                 .arg("-c")
                 .arg(dirs.colliesocket_config())
                 .args(["recovery", "confirm-grant", "--stdin"])
@@ -1543,7 +1543,7 @@ pub fn sign_and_relay_with(
         .map_err(|e| format!("Cannot encode recovery envelope ({}).", e.code()))?;
 
     let (status, out, err) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(dirs.colliesocket_config())
             .args([
@@ -1649,7 +1649,7 @@ pub fn recovery_status_with(
         return Err("Command ID must be a valid lowercase UUIDv4.".into());
     }
     let (status, out, err) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(dirs.colliesocket_config())
             .args(["recovery", "status", "--command-id", command_id]),
@@ -1803,7 +1803,7 @@ fn target_status(
     let account_id = receipt.account_id.as_str();
     let receiver_id = receipt.receiver_id.as_str();
     let (status, out, _) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(config_path)
             .args([
@@ -1890,7 +1890,7 @@ pub fn recovery_cancel_with(
         return Err("Command ID must be a valid lowercase UUIDv4.".into());
     }
     let (status, out, err) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(dirs.colliesocket_config())
             .args(["recovery", "cancel", "--command-id", command_id]),

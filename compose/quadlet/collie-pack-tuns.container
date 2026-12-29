@@ -13,6 +13,14 @@ Network=collie-pack.network
 EnvironmentFile=%h/.config/collie-pack/tuns.env
 Volume=%h/.config/collie-pack/secrets/tuns_ed25519:/run/secrets/tuns_ed25519:ro,Z
 Volume=%h/.config/collie-pack/tuns_known_hosts:/run/tuns/known_hosts:ro,Z
+ReadOnly=true
+Tmpfs=/run:rw,noexec,nosuid,nodev
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+DropCapability=ALL
+AddCapability=CHOWN DAC_OVERRIDE SETUID SETGID
+NoNewPrivileges=true
+Memory=128M
+PidsLimit=64
 
 [Service]
 Restart=always

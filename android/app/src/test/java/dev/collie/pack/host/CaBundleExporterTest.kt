@@ -2,11 +2,15 @@ package dev.collie.pack.host
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 class CaBundleExporterTest {
 
@@ -58,10 +62,61 @@ class CaBundleExporterTest {
         assertFalse(initial.hostingRequested)
         assertTrue(initial.keepAwake)
 
-        store.save(HostPrefs(hostingRequested = true, keepAwake = false, trustUserCAs = true))
+        store.save(HostPrefs(hostingRequested = true, keepAwake = false, trustUserCAs = true, startupError = "ca error"))
         val reloaded = store.load()
         assertTrue(reloaded.hostingRequested)
         assertFalse(reloaded.keepAwake)
         assertTrue(reloaded.trustUserCAs)
+        assertEquals("ca error", reloaded.startupError)
+    }
+
+    @Test
+    fun writePemBundleFailsClosedAndCleansTempWhenRenameFails() {
+        val runDir = tempFolder.newFolder("run-rename-fail")
+        // A non-empty directory at targetFile causes File.renameTo to fail on POSIX/Windows.
+        val target = File(runDir, "cacerts.pem").apply { mkdirs() }
+        File(target, "blocker").writeText("keep")
+
+        try {
+            CaBundleExporter.writePemBundle(listOf(ByteArray(32) { 7 }), target)
+            fail("Expected IOException when atomic rename fails")
+        } catch (_: IOException) {
+            // Expected fail-closed behavior.
+        }
+
+        val leftovers = runDir.listFiles { _, name -> name.endsWith(".tmp") } ?: emptyArray()
+        assertTrue("Temporary CA bundle file was not cleaned up", leftovers.isEmpty())
+    }
+
+    @Test
+    fun prepareCaBundleRejectsMissingOrEmptyBundleAndAcceptsValidBundle() {
+        val base = tempFolder.newFolder("host-ca-check")
+        val paths = HostPaths(
+            dataDir = File(base, "pack"),
+            runtimeDir = File(base, "run"),
+            socketFile = File(base, "run/supervisor.sock"),
+            caBundleFile = File(base, "run/cacerts.pem"),
+            prefsFile = File(base, "host_prefs.json"),
+        )
+
+        val missingError = PackHostService.prepareCaBundle(paths, includeUserCAs = false) { _, _ -> 1 }
+        assertNotNull(missingError)
+
+        val emptyError = PackHostService.prepareCaBundle(paths, includeUserCAs = false) { file, _ ->
+            file.writeText("")
+            0
+        }
+        assertNotNull(emptyError)
+
+        val zeroBytesError = PackHostService.prepareCaBundle(paths, includeUserCAs = false) { file, _ ->
+            file.writeText("")
+            1
+        }
+        assertNotNull(zeroBytesError)
+
+        val okError = PackHostService.prepareCaBundle(paths, includeUserCAs = false) { file, _ ->
+            CaBundleExporter.writePemBundle(listOf(ByteArray(32) { 3 }), file)
+        }
+        assertNull(okError)
     }
 }

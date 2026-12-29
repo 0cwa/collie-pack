@@ -20,7 +20,7 @@ def main():
         parser.error("build on Linux, macOS or Windows")
     suffix = ".exe" if target == "nsis" else ""
     sources = []
-    for name in ("colliesocket", "collie-whistle", "collie-barkup", "cloudflared"):
+    for name in ("colliesocket", "collie-whistle", "collie-barkup", "pack-tunnel", "cloudflared"):
         source = (args.bin_dir / (name + suffix)).resolve()
         if not source.is_file() or not os.access(source, os.X_OK):
             parser.error(f"missing executable: {source}")

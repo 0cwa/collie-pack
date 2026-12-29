@@ -12,6 +12,12 @@ Image=docker.io/cloudflare/cloudflared:2026.12.2
 Network=collie-pack.network
 EnvironmentFile=%h/.config/collie-pack/cloudflare.env
 Exec=tunnel --no-autoupdate run
+ReadOnly=true
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+DropCapability=ALL
+NoNewPrivileges=true
+Memory=256M
+PidsLimit=128
 
 [Service]
 Restart=always

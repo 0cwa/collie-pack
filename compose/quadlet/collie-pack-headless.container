@@ -7,6 +7,18 @@ After=network-online.target
 Image=localhost/collie-pack-headless:0.6.0
 Pull=never
 Volume=collie-pack-headless-data:/var/lib/collie-pack
+ReadOnly=true
+Tmpfs=/run/collie-pack:rw,noexec,nosuid,nodev,uid=65532,gid=65532,mode=0700
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+DropCapability=ALL
+NoNewPrivileges=true
+Memory=512M
+PidsLimit=256
+HealthCmd=["collie-pack-headless", "status", "--json"]
+HealthInterval=30s
+HealthTimeout=3s
+HealthRetries=3
+HealthStartPeriod=15s
 
 [Service]
 Restart=always

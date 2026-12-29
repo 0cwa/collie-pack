@@ -6,7 +6,7 @@ $installer = Get-Item desktop/target/release/bundle/nsis/*.exe
 $setup = Start-Process $installer.FullName -ArgumentList "/S /D=$install" -PassThru -Wait
 if ($setup.ExitCode -ne 0) { throw "Installer exited with $($setup.ExitCode)" }
 $bin = Join-Path $install 'collie-pack.exe'
-foreach ($name in 'colliesocket', 'collie-whistle', 'collie-barkup', 'cloudflared') {
+foreach ($name in 'colliesocket', 'collie-whistle', 'collie-barkup', 'pack-tunnel', 'cloudflared') {
     if (!(Test-Path "$install/$name.exe")) { throw "Missing $name" }
 }
 $endpoint = [System.Net.Sockets.UnixDomainSocketEndPoint]::new("$env:LOCALAPPDATA\im.collie.Pack\supervisor.sock")

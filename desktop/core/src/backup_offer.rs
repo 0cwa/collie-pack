@@ -58,7 +58,7 @@ pub(crate) fn send(
     receiver: &str,
 ) -> Result<String, String> {
     let (status, out, err) = enrollment::run_with_input(
-        crate::process::command(&bins.colliesocket)
+        crate::process::colliesocket_command(&bins.colliesocket)
             .arg("-c")
             .arg(dirs.colliesocket_config())
             .args(["backup", "offer", "--account-id", account])

@@ -21,9 +21,10 @@ jobs:
       contents: write
       issues: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: main
+          persist-credentials: false
       - name: Install Flatpak
         run: |
           sudo apt-get update
@@ -179,6 +180,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          gh auth setup-git
 
           # Never overwrite a branch that a maintainer may already be reviewing.
           existing=$(git ls-remote --heads origin "refs/heads/$branch")

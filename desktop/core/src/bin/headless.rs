@@ -1745,12 +1745,32 @@ fn web_command(dirs: &Dirs, args: &[String]) -> Result<(), String> {
     for connection in listener.incoming() {
         match connection {
             Ok(stream) => {
-                let _ = pending.try_send((stream, Instant::now() + Duration::from_secs(10)));
+                enqueue_web_connection(&pending, stream, Instant::now() + Duration::from_secs(10));
             }
             Err(e) => eprintln!("web connection failed: {e}"),
         }
     }
     Ok(())
+}
+
+fn enqueue_web_connection(
+    pending: &mpsc::SyncSender<(TcpStream, Instant)>,
+    stream: TcpStream,
+    deadline: Instant,
+) {
+    if let Err(
+        mpsc::TrySendError::Full((mut stream, _))
+        | mpsc::TrySendError::Disconnected((mut stream, _)),
+    ) = pending.try_send((stream, deadline))
+    {
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+        let _ = respond(
+            &mut stream,
+            503,
+            "text/plain; charset=utf-8",
+            b"service unavailable",
+        );
+    }
 }
 
 fn make_token() -> Result<String, String> {
@@ -1817,7 +1837,15 @@ fn read_http(stream: &mut TcpStream, deadline: Instant) -> Result<HttpRequest, S
     let mut headers = HashMap::new();
     for line in lines.filter(|l| !l.is_empty()) {
         if let Some((key, value)) = line.split_once(':') {
-            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+            let name = key.trim().to_ascii_lowercase();
+            if matches!(
+                name.as_str(),
+                "content-length" | "transfer-encoding" | "authorization"
+            ) && headers.contains_key(&name)
+            {
+                return Err(format!("duplicate {name} header"));
+            }
+            headers.insert(name, value.trim().to_string());
         }
     }
     if headers.contains_key("transfer-encoding") {
@@ -2218,6 +2246,7 @@ fn respond(stream: &mut TcpStream, status: u16, mime: &str, body: &[u8]) -> Resu
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     write!(stream, "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n", body.len()).map_err(|e| e.to_string())?;
@@ -3696,5 +3725,61 @@ exit 1
             None,
         )
         .unwrap();
+    }
+
+    #[test]
+    fn http_rejects_duplicate_framing_and_authorization_headers_with_400() {
+        let d = tempfile::tempdir().unwrap();
+        let dirs = dirs_for_test(d.path());
+        for raw in [
+            "POST /api/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "POST /api/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: identity\r\n\r\n",
+            "GET /api/status HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer a\r\nAuthorization: Bearer b\r\n\r\n",
+        ] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            let addr = listener.local_addr().unwrap();
+            let mut client = TcpStream::connect(addr).unwrap();
+            let (mut server, _) = listener.accept().unwrap();
+            client.write_all(raw.as_bytes()).unwrap();
+            client.shutdown(std::net::Shutdown::Write).unwrap();
+            serve_http(
+                &mut server,
+                &dirs,
+                "secret",
+                Instant::now() + Duration::from_secs(2),
+            )
+            .unwrap();
+            drop(server);
+            let mut response = String::new();
+            client.read_to_string(&mut response).unwrap();
+            assert!(
+                response.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+                "expected 400 for duplicate header, got: {response}"
+            );
+            assert!(response.contains("Connection: close\r\n"));
+        }
+    }
+
+    #[test]
+    fn http_returns_503_when_worker_queue_is_saturated() {
+        let (pending, _rx) = mpsc::sync_channel::<(TcpStream, Instant)>(1);
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let _c1 = TcpStream::connect(addr).unwrap();
+        let (s1, _) = listener.accept().unwrap();
+        enqueue_web_connection(&pending, s1, Instant::now() + Duration::from_secs(10));
+
+        let mut c2 = TcpStream::connect(addr).unwrap();
+        let (s2, _) = listener.accept().unwrap();
+        enqueue_web_connection(&pending, s2, Instant::now() + Duration::from_secs(10));
+
+        let mut response = String::new();
+        c2.read_to_string(&mut response).unwrap();
+        assert!(
+            response.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+            "expected 503 when saturated, got: {response}"
+        );
+        assert!(response.contains("Connection: close\r\n"));
     }
 }

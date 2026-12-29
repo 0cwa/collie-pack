@@ -1,4 +1,4 @@
-FROM docker.io/library/rust:1.90-alpine AS sidecars
+FROM docker.io/library/rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS sidecars
 RUN apk add --no-cache build-base git openssl-dev openssl-libs-static sqlite-dev sqlite-static
 WORKDIR /src
 RUN set -eu; for spec in 'colliesocket dc29be4ee6e872a8863a518b0b69e66231ab2c1b mollysocket colliesocket' 'collie-whistle aa672a84b0d104db7cbd209be8cac0ab3f8978bc collie-whistle collie-whistle'; do \
@@ -8,7 +8,7 @@ RUN set -eu; for spec in 'colliesocket dc29be4ee6e872a8863a518b0b69e66231ab2c1b 
       (cd "$1"; cargo build --locked --release --bin "$3"); \
       mkdir -p /out; cp "$1/target/release/$3" "/out/$4"; done
 
-FROM docker.io/library/rust:1.90-alpine AS pack
+FROM docker.io/library/rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS pack
 RUN apk add --no-cache build-base git
 WORKDIR /src
 COPY desktop/Cargo.toml desktop/Cargo.lock desktop/
@@ -26,9 +26,9 @@ RUN test -x /src/desktop/target/release/collie-pack-headless && test -x /src/des
 COPY --from=sidecars /out/ /verified-sidecars/
 RUN test -x /verified-sidecars/colliesocket && test -x /verified-sidecars/collie-whistle
 
-FROM docker.io/cloudflare/cloudflared:2026.12.2 AS cloudflared
+FROM docker.io/cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4 AS cloudflared
 
-FROM docker.io/library/alpine:3.22
+FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates libgcc libstdc++ openssl sqlite-libs \
     && mkdir -p /usr/local/lib/collie-pack/bin /var/lib/collie-pack /run/collie-pack \
     && chown 65532:65532 /var/lib/collie-pack /run/collie-pack \
@@ -42,4 +42,5 @@ USER 65532:65532
 RUN set -eu; test -x /usr/local/bin/collie-pack-headless; \
     for bin in pack-tunnel colliesocket collie-whistle cloudflared; do test -x "/usr/local/lib/collie-pack/bin/$bin"; done; \
     /usr/local/lib/collie-pack/bin/cloudflared --version
+HEALTHCHECK --interval=30s --timeout=3s --start-period=15s --retries=3 CMD ["collie-pack-headless", "status", "--json"]
 CMD ["collie-pack-headless", "daemon"]

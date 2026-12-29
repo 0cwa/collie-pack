@@ -14,6 +14,24 @@ pub(crate) fn command(program: impl AsRef<OsStr>) -> Command {
     Command::new(program)
 }
 
+/// Strip inherited `COLLIESOCKET_*` and stray `MOLLY_*` overrides before applying Pack's managed env.
+pub(crate) fn strip_colliesocket_env(cmd: &mut Command) -> &mut Command {
+    for (key, _) in std::env::vars_os() {
+        if let Some(name) = key.to_str() {
+            if name.starts_with("COLLIESOCKET_") || name.starts_with("MOLLY_") {
+                cmd.env_remove(&key);
+            }
+        }
+    }
+    cmd
+}
+
+pub(crate) fn colliesocket_command(program: impl AsRef<OsStr>) -> Command {
+    let mut cmd = command(program);
+    strip_colliesocket_env(&mut cmd);
+    cmd
+}
+
 /// Backup processes get their explicit configuration and the Windows system directory.
 pub(crate) fn clear_environment(cmd: &mut Command) -> &mut Command {
     cmd.env_clear();

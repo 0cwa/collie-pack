@@ -33,6 +33,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -64,6 +65,9 @@ class PackHostService : Service() {
 
     @Volatile
     private var lastNotificationContent: Pair<String, String>? = null
+
+    @Volatile
+    private var startupError: String? = null
 
     private val statusRefreshInFlight = AtomicBoolean(false)
 
@@ -100,7 +104,11 @@ class PackHostService : Service() {
                         return START_NOT_STICKY
                     }
                     syncWakeLock(prefs.keepAwake)
-                    exportCaBundleSafe(prefs.trustUserCAs)
+                    val caError = exportCaBundleOrRecordError(prefs.trustUserCAs)
+                    if (caError != null) {
+                        failStartup(startId, caError)
+                        return START_NOT_STICKY
+                    }
                     updateNotificationSafe()
                 } else {
                     handleStopHosting(startId)
@@ -109,7 +117,7 @@ class PackHostService : Service() {
             }
             else -> {
                 val prefs = if (intent?.action == ACTION_START) {
-                    prefsStore.update { it.copy(hostingRequested = true) }
+                    prefsStore.update { it.copy(hostingRequested = true, startupError = null) }
                 } else {
                     // System START_STICKY restart with null intent: honor persisted intent.
                     prefsStore.load()
@@ -126,7 +134,11 @@ class PackHostService : Service() {
                     return START_NOT_STICKY
                 }
                 syncWakeLock(prefs.keepAwake)
-                exportCaBundleSafe(prefs.trustUserCAs)
+                val caError = exportCaBundleOrRecordError(prefs.trustUserCAs)
+                if (caError != null) {
+                    failStartup(startId, caError)
+                    return START_NOT_STICKY
+                }
                 registerNetworkCallbackIfNeeded()
                 daemon.start()
                 startStatusPollingIfNeeded()
@@ -183,17 +195,27 @@ class PackHostService : Service() {
         }
     }
 
-    private fun exportCaBundleSafe(includeUserCAs: Boolean) {
-        try {
-            paths.ensurePrivateDirs()
-            val count = CaBundleExporter.exportAndroidCaBundle(
-                targetFile = paths.caBundleFile,
-                includeUserCAs = includeUserCAs,
-            )
-            Log.i(TAG, "Exported $count CA certificates (includeUserCAs=$includeUserCAs)")
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to export Android CA bundle: ${e.javaClass.simpleName}")
+    private fun exportCaBundleOrRecordError(includeUserCAs: Boolean): String? {
+        val error = prepareCaBundle(paths, includeUserCAs)
+        startupError = error
+        if (error == null && prefsStore.load().startupError != null) {
+            prefsStore.update { it.copy(startupError = null) }
         }
+        return error
+    }
+
+    private fun failStartup(startId: Int, error: String) {
+        startupError = error
+        daemonState = PackDaemonProcess.DaemonState.FAILED
+        prefsStore.update { it.copy(hostingRequested = false, startupError = error) }
+        releaseWakeLock()
+        unregisterNetworkCallback()
+        try {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } catch (_: Throwable) {
+        }
+        updateNotificationSafe()
+        stopSelf(startId)
     }
 
     private fun syncWakeLock(keepAwake: Boolean) {
@@ -346,7 +368,7 @@ class PackHostService : Service() {
             PackDaemonProcess.DaemonState.STOPPED -> tr("Pack is off")
         }
         val text = when {
-            daemonState == PackDaemonProcess.DaemonState.FAILED -> tr("Open Pack to see its logs.")
+            daemonState == PackDaemonProcess.DaemonState.FAILED -> startupError ?: tr("Open Pack to see its logs.")
             daemonState == PackDaemonProcess.DaemonState.BACKOFF -> tr("Pack stopped unexpectedly and will try again.")
             daemonState != PackDaemonProcess.DaemonState.RUNNING || status == null -> tr("This can take a few seconds.")
             else -> listOfNotNull(
@@ -380,7 +402,7 @@ class PackHostService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setOngoing(true)
+            .setOngoing(daemonState != PackDaemonProcess.DaemonState.FAILED)
             .setOnlyAlertOnce(true)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openIntent)
@@ -408,5 +430,25 @@ class PackHostService : Service() {
 
         fun refreshPrefsIntent(context: Context): Intent =
             Intent(context, PackHostService::class.java).setAction(ACTION_REFRESH_PREFS)
+
+        internal fun prepareCaBundle(
+            paths: HostPaths,
+            includeUserCAs: Boolean,
+            exporter: (File, Boolean) -> Int = CaBundleExporter::exportAndroidCaBundle,
+        ): String? {
+            return try {
+                paths.ensurePrivateDirs()
+                val count = exporter(paths.caBundleFile, includeUserCAs)
+                if (count <= 0 || !paths.caBundleFile.isFile || paths.caBundleFile.length() <= 0L) {
+                    "Trusted CA bundle is missing or empty after export."
+                } else {
+                    Log.i(TAG, "Exported $count CA certificates (includeUserCAs=$includeUserCAs)")
+                    null
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to export Android CA bundle: ${e.javaClass.simpleName}")
+                "Failed to export trusted CA certificates (${e.javaClass.simpleName})."
+            }
+        }
     }
 }

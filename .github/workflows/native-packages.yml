@@ -26,7 +26,9 @@ jobs:
     permissions:
       contents: write # GitHub hides draft releases from read-only tokens
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - run: bash desktop/package/release.sh check "$RELEASE_TAG"
         env:
           GH_TOKEN: ${{ github.token }}
@@ -58,9 +60,13 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
       - name: Install Linux build dependencies
@@ -85,7 +91,7 @@ jobs:
           image=$(realpath desktop/target/release/bundle/appimage/*.AppImage)
           cd "$RUNNER_TEMP"
           "$image" --appimage-extract >/dev/null
-          for bin in collie-pack colliesocket collie-whistle collie-barkup cloudflared; do
+          for bin in collie-pack colliesocket collie-whistle collie-barkup pack-tunnel cloudflared; do
             test -x "squashfs-root/usr/bin/$bin"
           done
           xvfb-run -a dbus-run-session -- python3 "$GITHUB_WORKSPACE/desktop/package/smoke.py" "$image"
@@ -119,7 +125,7 @@ jobs:
           mkdir dist
           mv desktop/target/release/bundle/${{ matrix.bundle }}/*.${{ matrix.extension }} \
             "dist/Collie-Pack-$version-${{ matrix.artifact }}.${{ matrix.extension }}"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: Collie-Pack-${{ matrix.artifact }}
           path: dist/*
@@ -132,8 +138,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           path: dist
           merge-multiple: true

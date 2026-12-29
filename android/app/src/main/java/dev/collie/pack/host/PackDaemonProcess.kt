@@ -232,6 +232,9 @@ class PackDaemonProcess(
         if (!headlessBin.isFile) {
             throw IllegalStateException("Missing native sidecar executable: $BIN_HEADLESS")
         }
+        if (!paths.caBundleFile.isFile || paths.caBundleFile.length() <= 0L) {
+            throw IllegalStateException("Missing or empty CA bundle: ${paths.caBundleFile.absolutePath}")
+        }
         val builder = ProcessBuilder(
             headlessBin.absolutePath,
             "daemon",

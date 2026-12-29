@@ -61,6 +61,10 @@ def check_compose_profiles():
         assert set(model["services"]) == expected, (profile, model["services"].keys())
         for name, service in model["services"].items():
             assert not service.get("privileged"), name
+            assert service.get("read_only") is True, name
+            assert "ALL" in service.get("cap_drop", []), name
+            assert "no-new-privileges:true" in service.get("security_opt", []), name
+            assert service.get("mem_limit") and service.get("pids_limit"), name
             if name not in ("caddy", "barkup"):
                 assert not service.get("ports"), name
         relay_config = model["services"][relay]
@@ -159,6 +163,10 @@ def check_headless():
     assert Path(service["build"]["context"]).resolve() == Path(__file__).resolve().parent.parent
     assert service["build"]["dockerfile"] == "compose/Containerfile.pack-headless"
     assert service["user"] == "65532:65532"
+    assert service["read_only"] is True
+    assert "ALL" in service.get("cap_drop", [])
+    assert "no-new-privileges:true" in service.get("security_opt", [])
+    assert service["healthcheck"]["test"] == ["CMD", "collie-pack-headless", "status", "--json"]
     assert not service.get("ports")
     assert set(model["volumes"]).isdisjoint(config()["volumes"])
     directory = Path(__file__).resolve().parent
@@ -171,6 +179,10 @@ def check_headless():
     assert section_values(unit, "Container", "Image") == ["localhost/collie-pack-headless:0.6.0"]
     assert section_values(unit, "Container", "Pull") == ["never"]
     assert section_values(unit, "Container", "Volume") == ["collie-pack-headless-data:/var/lib/collie-pack"]
+    assert section_values(unit, "Container", "ReadOnly") == ["true"]
+    assert section_values(unit, "Container", "DropCapability") == ["ALL"]
+    assert section_values(unit, "Container", "NoNewPrivileges") == ["true"]
+    assert section_values(unit, "Container", "HealthCmd") == ['["collie-pack-headless", "status", "--json"]']
     assert not section_values(unit, "Container", "PublishPort")
 
 
@@ -188,6 +200,9 @@ def check_quadlet_units():
         env_files.add(expected_env_file)
         for vol in section_values(unit, "Container", "Volume"):
             assert vol.endswith(":Z") or ",Z" in vol.rsplit(":", 1)[-1], (name, vol)
+        assert section_values(unit, "Container", "ReadOnly") == ["true"], name
+        assert section_values(unit, "Container", "DropCapability") == ["ALL"], name
+        assert section_values(unit, "Container", "NoNewPrivileges") == ["true"], name
 
     relay = parse_quadlet(quadlet_dir / "collie-pack.container")
     check_common("relay", relay, "%h/.config/collie-pack/compose.env")

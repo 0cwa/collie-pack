@@ -95,9 +95,12 @@ def install(args):
     result = subprocess.run([str(DATA / 'bin/colliesocket'), '-c', str(DATA / 'config.toml'), 'migrate'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if result.returncode:
         raise ValueError('Database migration failed; installation is incomplete. See recovery instructions.')
-    common = '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+    common = (
+        '\n[Service]\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+        'NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nCapabilityBoundingSet=\n'
+    )
     write_new(UNITS / 'collie-pack-provider.service', '[Unit]\nDescription=Collie Pack push provider\n' + common + 'Environment=WHISTLE_LISTEN=127.0.0.1:18080\n' + auth + 'ExecStart=' + str(DATA / 'bin/provider') + '\n[Install]\nWantedBy=default.target\n', 0o600)
-    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
+    write_new(UNITS / 'collie-pack-socket.service', '[Unit]\nDescription=Collie Pack Signal sender\nAfter=collie-pack-provider.service\n' + common + f'ReadWritePaths={DATA / "state"}\n' + 'Environment=RUST_LOG=warn,mollysocket::server::connections=info\nExecStart=' + str(DATA / 'bin/colliesocket') + ' -c ' + str(DATA / 'config.toml') + ' server\n[Install]\nWantedBy=default.target\n', 0o600)
     print('Installed. Enable the user services as described in hosted/README.md.')
 
 
@@ -137,6 +140,8 @@ def barkup_install(args):
     unit = (
         '[Unit]\nDescription=Collie Pack encrypted backup service\n'
         '\n[Service]\nType=exec\nUMask=0077\nRestart=on-failure\nRestartSec=5\n'
+        'NoNewPrivileges=yes\nPrivateTmp=yes\nProtectSystem=strict\nCapabilityBoundingSet=\n'
+        f'ReadWritePaths={service_root / "data"} {service_root / "state"}\n'
         f'Environment=BARKUP_BIND={BARKUP_BIND}\n'
         f'Environment=BARKUP_DATA={service_root / "data"}\n'
         f'Environment=BARKUP_STATE_DIR={service_root / "state"}\n'

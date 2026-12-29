@@ -17,6 +17,13 @@ Environment=TS_SERVE_CONFIG=/config/serve.json
 EnvironmentFile=%h/.config/collie-pack/tailscale.env
 Volume=%h/.local/share/collie-pack/tailscale:/var/lib/tailscale:Z
 Volume=%h/.config/collie-pack/tailscale:/config:ro,Z
+ReadOnly=true
+Tmpfs=/run:rw,noexec,nosuid,nodev
+Tmpfs=/tmp:rw,noexec,nosuid,nodev
+DropCapability=ALL
+NoNewPrivileges=true
+Memory=256M
+PidsLimit=128
 
 [Service]
 Restart=always

@@ -2,6 +2,11 @@
 set -eu
 umask 077
 
+# Strip inherited COLLIESOCKET_* and stray MOLLY_* overrides before applying Pack's policy.
+for var in $(env | awk -F= '/^(COLLIESOCKET|MOLLY)_[A-Za-z0-9_]+=/ {print $1}'); do
+    unset "$var"
+done
+
 if [ "${ALLOW_EXTERNAL_ENDPOINTS:-false}" = "true" ]; then
     unset MOLLY_ALLOWED_ENDPOINTS MOLLY_REQUIRED_ENDPOINT_QUERIES
 else

@@ -148,7 +148,7 @@ pub(crate) fn import(
     line: &str,
     replace: bool,
 ) -> Result<bool, String> {
-    let mut command = crate::process::command(bin);
+    let mut command = crate::process::colliesocket_command(bin);
     command
         .arg("-c")
         .arg(dirs.colliesocket_config())

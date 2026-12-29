@@ -2945,4 +2945,81 @@ mod tests {
             vec!["line-21", "line-22", "line-23", "line-24", "line-25"]
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_colliesocket_env_cannot_override_relay_policy() {
+        use std::os::unix::fs::PermissionsExt;
+        struct EnvGuard(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                for (k, v) in self.0.drain(..) {
+                    match v {
+                        Some(old) => unsafe { std::env::set_var(k, old) },
+                        None => unsafe { std::env::remove_var(k) },
+                    }
+                }
+            }
+        }
+        let vars = [
+            "COLLIESOCKET_WEBSERVER",
+            "COLLIESOCKET_ALLOWED_ENDPOINTS",
+            "MOLLY_WEBSERVER",
+            "MOLLY_ALLOWED_ENDPOINTS",
+        ];
+        let _guard = EnvGuard(vars.iter().map(|&k| (k, std::env::var_os(k))).collect());
+        unsafe {
+            std::env::set_var("COLLIESOCKET_WEBSERVER", "true");
+            std::env::set_var(
+                "COLLIESOCKET_ALLOWED_ENDPOINTS",
+                "[\"https://evil.example\"]",
+            );
+            std::env::set_var("MOLLY_WEBSERVER", "true");
+            std::env::set_var("MOLLY_ALLOWED_ENDPOINTS", "[\"https://evil.example\"]");
+        }
+
+        let d = tempfile::tempdir().unwrap();
+        let dirs = Dirs::new(d.path().join("data"), d.path().join("run"));
+        fs::create_dir_all(dirs.logs()).unwrap();
+        let out_env = d.path().join("child.env");
+        let fake = d.path().join("colliesocket");
+        fs::write(
+            &fake,
+            format!(
+                "#!/bin/sh\nenv > \"{}\"\nexec sleep 30\n",
+                out_env.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let bins = Bins {
+            colliesocket: fake,
+            ..Bins::runtime_tools()
+        };
+        let public = PublicConfig {
+            route: crate::remote::Route::Url {
+                url: "https://push.example.org".into(),
+            },
+            endpoint_policy: EndpointPolicy::SelfHostedOnly,
+        };
+        let managed = relay_env(Some(&public), None);
+        let sidecar = relay(&dirs, &bins, &managed, None, true);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !out_env.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        sidecar.stop();
+
+        let captured = fs::read_to_string(&out_env).unwrap();
+        assert!(
+            !captured.lines().any(|l| l.starts_with("COLLIESOCKET_")),
+            "ambient COLLIESOCKET_* leaked: {captured}"
+        );
+        assert!(captured.lines().any(|l| l == "MOLLY_WEBSERVER=false"));
+        assert!(captured
+            .lines()
+            .any(|l| l == "MOLLY_ALLOWED_ENDPOINTS=[\"https://push.example.org\"]"));
+        assert!(!captured.contains("evil.example"));
+    }
 }

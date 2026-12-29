@@ -1,9 +1,19 @@
 {
     http_port 8080
     https_port 8443
+    # Keep log_credentials disabled and suppress HTTP error/access logging so
+    # topic names, ?auth= query tokens, or Authorization headers are not logged.
+    log {
+        exclude http.log.error http.log.access
+    }
 }
 
 {$PUSH_HOSTNAME} {
-    encode zstd gzip
-    reverse_proxy whistle:8080
+    log {
+        output discard
+    }
+    # Caddy forwards WebSocket upgrades automatically.
+    reverse_proxy whistle:8080 {
+        flush_interval -1
+    }
 }

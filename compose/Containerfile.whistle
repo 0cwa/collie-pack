@@ -1,4 +1,4 @@
-FROM docker.io/library/rust:1.90-alpine AS build
+FROM docker.io/library/rust:1.90-alpine@sha256:b4b54b176a74db7e5c68fdfe6029be39a02ccbcfe72b6e5a3e18e2c61b57ae26 AS build
 ARG WHISTLE_REPO=https://github.com/0cwa/collie-whistle.git
 ARG WHISTLE_COMMIT=aa672a84b0d104db7cbd209be8cac0ab3f8978bc
 RUN apk add --no-cache build-base git

@@ -56,8 +56,9 @@ modules:
       env:
         CARGO_HOME: /run/build/collie-pack/cargo
     build-commands:
-      - cargo build --release --locked -p collie-pack
+      - cargo build --release --locked -p collie-pack -p pack-tunnel
       - install -Dm755 target/release/collie-pack /app/bin/collie-pack
+      - install -Dm755 target/release/pack-tunnel /app/bin/pack-tunnel
       - install -Dm644 flatpak/im.collie.Pack.desktop /app/share/applications/im.collie.Pack.desktop
       - install -Dm644 flatpak/im.collie.Pack.metainfo.xml /app/share/metainfo/im.collie.Pack.metainfo.xml
       - install -Dm644 ui/assets/collie-icon.png /app/share/icons/hicolor/256x256/apps/im.collie.Pack.png

@@ -121,6 +121,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     token_file = data / 'provider.env'
     assert f'EnvironmentFile={token_file}' in provider_unit.splitlines()
     assert 'ExecStartPre=/bin/sh -ec' in provider_unit and 'test -n "$${WHISTLE_TOKEN}"' in provider_unit
+    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet='):
+        assert directive in provider_unit.splitlines(), directive
     assert token_file.stat().st_mode & 0o777 == 0o600
     assert re.fullmatch(r'WHISTLE_TOKEN=[a-f0-9]{64}\n', token_file.read_text())
     local_home = root / 'local'
@@ -135,6 +137,8 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     unit = (home / '.config/systemd/user/collie-pack-socket.service').read_text()
     assert 'provider.env' not in unit
     assert 'Environment=RUST_LOG=warn,mollysocket::server::connections=info' in unit
+    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=', f'ReadWritePaths={data / "state"}'):
+        assert directive in unit.splitlines(), directive
     barkup_install = ('barkup', 'install', '--binary', str(fake))
     barkup_unit = units / 'collie-pack-barkup.service'
     # A failure publishing the unit must leave the archive and auth state
@@ -149,6 +153,9 @@ with tempfile.TemporaryDirectory(dir=scratch) as tmp:
     assert (backup / 'data/archive').read_bytes() == b'synthetic archive'
     assert (backup / 'state/device-hashes').read_bytes() == b'synthetic device state'
     original_unit = barkup_unit.read_text()
+    for directive in ('NoNewPrivileges=yes', 'PrivateTmp=yes', 'ProtectSystem=strict', 'CapabilityBoundingSet=',
+                      f'ReadWritePaths={backup.resolve() / "data"} {backup.resolve() / "state"}'):
+        assert directive in original_unit.splitlines(), directive
     command = next(line.removeprefix('ExecStart=') for line in original_unit.splitlines()
                    if line.startswith('ExecStart='))
     original_binary = Path(shlex.split(command)[0])

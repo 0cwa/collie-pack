@@ -329,6 +329,10 @@ dialog.confirm-dialog::backdrop { background: rgb(0 0 0 / 55%); }
 .confirm-body p { margin: .5rem 0 0; color: var(--muted); }
 .confirm-body p:first-child { color: var(--ink); }
 .confirm-actions { justify-content: flex-end; margin-top: 1rem; }
+/* Three translated backup actions need more room than other dialogs to stay in one row. */
+#backup-dialog { width: min(36rem, calc(100vw - 2rem)); }
+/* Narrow windows stack every action at full width, in focus order, so none is left alone on a second row. */
+@media (max-width: 36rem) { .confirm-actions { flex-direction: column; flex-wrap: nowrap; align-items: stretch; } }
 button.danger { border-color: var(--bad); background: #891e07; color: #fff; }
 @media (prefers-color-scheme: dark) {
   button.danger { border-color: var(--bad); background: var(--bad); color: var(--bark); }

@@ -1938,6 +1938,11 @@ async function offerBackup() {
     // After any other error, the phone cannot have the request.
     target.sent = ['no_answer', 'number_mismatch', 'provider_unreachable'].includes(detail);
     showBackup(backupErrors[detail] || detail || backupErrors.no_answer, 'bad', true);
+    // After a number mismatch the request must be declined, so trying again gets no highlight or focus.
+    if (detail === 'number_mismatch') {
+      $('backup-retry').classList.add('secondary');
+      $('backup-close').focus();
+    }
   }
 }
 

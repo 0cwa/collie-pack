@@ -206,7 +206,9 @@ distributor. A contentless “new Signal activity” notice defaults to off.
 Overview offers Collie Barkup as a desktop sidecar, off by default. Local
 HTTP stays on `127.0.0.1:18082` in both modes. Pack shows the path to its private backup folder and keeps
 archive data and pairing state under separate directories in its own data
-area. Disabling the sidecar stops the listener and retains those files. The
+area. If those folders are missing or no longer private at startup or after a
+crash, Pack waits and retries without recreating them or changing access.
+Disabling the sidecar cancels retries, stops the listener and retains those files. The
 local code and phone QR are separate, single-use offers valid for ten minutes.
 **Also back up this phone** in Accounts & devices sends a phone offer to one
 active encrypted v4 phone through CollieSocket's `backup offer` command

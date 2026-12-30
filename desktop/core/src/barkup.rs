@@ -10,7 +10,7 @@ use std::{
     fs,
     io::{Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpStream},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::Mutex,
     thread,
@@ -123,10 +123,13 @@ impl Barkup {
         }
     }
 
-    fn environment(&self, phone: bool) -> Result<Vec<(String, String)>, String> {
+    fn environment(root: &Path, phone: bool) -> Result<Vec<(String, String)>, String> {
+        for dir in [root, &root.join("data"), &root.join("state")] {
+            verify_directory(dir)
+                .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
+        }
         let path = |name| {
-            self.root
-                .join(name)
+            root.join(name)
                 .canonicalize()
                 .map_err(|error| format!("Could not locate the backup folder: {error}"))?
                 .into_os_string()
@@ -144,6 +147,41 @@ impl Barkup {
         Ok(envs)
     }
 
+    fn provision_if_new(&self, provisioned: &Path) -> std::io::Result<()> {
+        // A stopped installation may predate the marker. Never fill gaps in
+        // an existing backup tree, even if only one of its folders is missing.
+        if provisioned.try_exists()? || self.root.try_exists()? {
+            return Ok(());
+        }
+        // Publish both empty folders together. A failed first setup can
+        // be retried without mistaking partial setup for existing backups.
+        let stage = tempfile::tempdir_in(self.root.parent().unwrap())?;
+        let root = stage.path().join("barkup");
+        crate::private::directory(&root)?;
+        crate::private::directory(&root.join("data"))?;
+        crate::private::directory(&root.join("state"))?;
+        fs::rename(root, &self.root)
+    }
+
+    fn disable(&self, provisioned: &Path) -> std::io::Result<()> {
+        match fs::symlink_metadata(&self.flag) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+            Ok(m) if !m.is_file() || provisioned.try_exists()? => {
+                return fs::remove_file(&self.flag)
+            }
+            Ok(_) => {}
+        }
+        // Keep evidence of prior setup outside the backup tree even when
+        // storage is offline. Renaming needs no new file on a full disk.
+        fs::rename(&self.flag, provisioned)?;
+        // Only the marker's presence matters. Discard any old route.
+        let _ = crate::private::file_options()
+            .truncate(true)
+            .open(provisioned);
+        Ok(())
+    }
+
     pub fn set_enabled(
         &self,
         enabled: bool,
@@ -151,12 +189,10 @@ impl Barkup {
         tunnel: Option<&str>,
     ) -> Result<(), String> {
         let mut service = self.service.lock().unwrap();
+        let provisioned = self.flag.with_file_name("barkup-provisioned");
         if !enabled {
-            match fs::remove_file(&self.flag) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(format!("Could not save the Barkup setting: {error}")),
-            }
+            self.disable(&provisioned)
+                .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
             *service = None;
             return Ok(());
         }
@@ -176,35 +212,47 @@ impl Barkup {
         if !self.binary.is_file() {
             return Err("The Collie Barkup executable is missing from this install.".into());
         }
-        for dir in [
-            &self.root,
-            &self.root.join("data"),
-            &self.root.join("state"),
-        ] {
-            private_directory(dir)
-                .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
-        }
-        let mut envs = self.environment(phone)?;
+        let key = tunnel
+            .map(|_| self.tunnel_key().map(str::to_owned))
+            .transpose()?;
         let mode = if let Some(origin) = tunnel {
-            envs.push(("BARKUP_TUNNEL_KEY".into(), self.tunnel_key()?.into()));
             format!("tunnel {origin}")
         } else if phone {
             "phone".into()
         } else {
             String::new()
         };
-        crate::private::file_options()
-            .create(true)
-            .truncate(true)
-            .open(&self.flag)
-            .and_then(|mut file| file.write_all(mode.as_bytes()))
-            .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
+        let saved = match fs::read(&self.flag) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(format!("Could not check the Barkup setting: {e}")),
+        };
+        if saved.is_none() {
+            self.provision_if_new(&provisioned)
+                .map_err(|error| format!("Could not prepare the private backup folder: {error}"))?;
+        }
+        if saved.as_deref() != Some(mode.as_bytes()) {
+            // Fail a new opt-in immediately, but never block revoking access on storage.
+            let reducing_access = tunnel.is_none()
+                && (self.tunnel_origin().is_some() || (!phone && self.phone_enabled()));
+            if !reducing_access {
+                Self::environment(&self.root, phone)?;
+            }
+            crate::private::file_options()
+                .create(true)
+                .truncate(true)
+                .open(&self.flag)
+                .and_then(|mut file| file.write_all(mode.as_bytes()))
+                .map_err(|error| format!("Could not save the Barkup setting: {error}"))?;
+        }
+        let root = self.root.clone();
+        let flag = self.flag.clone();
         *service = None; // Release the previous listeners before rebinding.
-        *service = Some(Sidecar::new(
+        *service = Some(Sidecar::with_prepare(
             Spec {
                 program: self.binary.clone(),
                 args: vec!["serve".into()],
-                envs,
+                envs: Vec::new(),
                 // Pack uses device credentials only. Ignore any static token or bind address
                 // belonging to a separately configured Barkup instance.
                 clear_env: true,
@@ -214,6 +262,16 @@ impl Barkup {
                 max_backoff: MAX_BACKOFF,
             },
             true,
+            move |spec| {
+                if !fs::read(&flag).is_ok_and(|bytes| bytes == mode.as_bytes()) {
+                    return Err("The Barkup setting changed.".into());
+                }
+                spec.envs = Self::environment(&root, phone)?;
+                if let Some(key) = &key {
+                    spec.envs.push(("BARKUP_TUNNEL_KEY".into(), key.clone()));
+                }
+                Ok(())
+            },
         ));
         Ok(())
     }
@@ -264,7 +322,7 @@ impl Barkup {
             command.args(["--url", &url]);
         }
         let mut child = crate::process::clear_environment(&mut command)
-            .envs(self.environment(phone)?)
+            .envs(Self::environment(&self.root, phone)?)
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .stdout(Stdio::piped())
@@ -333,26 +391,17 @@ fn exact_line(printed: &[u8], unchanged: bool, offer: &BarkupOffer) -> Option<Ze
 }
 
 #[cfg(unix)]
-fn private_directory(path: &std::path::Path) -> std::io::Result<()> {
-    use std::{
-        fs::DirBuilder,
-        os::unix::fs::{DirBuilderExt, PermissionsExt},
-    };
-    match DirBuilder::new().mode(0o700).create(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let metadata = fs::symlink_metadata(path)?;
-            if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
-                return Err(std::io::Error::other("expected a private directory"));
-            }
-            Ok(())
-        }
-        Err(error) => Err(error),
+fn verify_directory(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_dir() || metadata.permissions().mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("expected a private directory"));
     }
+    Ok(())
 }
 
 #[cfg(windows)]
-use crate::private::directory as private_directory;
+use collie_windows_private_files::verify_dir as verify_directory;
 
 fn http_ready() -> bool {
     let timeout = Duration::from_millis(350);

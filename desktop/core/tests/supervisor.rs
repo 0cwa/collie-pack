@@ -31,6 +31,108 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn enabled_backups_wait_for_private_storage_and_stop_cancels_the_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dirs = Dirs::new(tmp.path().join("data"), tmp.path().join("run"));
+    let root = dirs.data.join("barkup");
+    let data = root.join("data");
+    let state = root.join("state");
+    for dir in [&root, &data, &state] {
+        fs::create_dir_all(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    fs::write(dirs.local_provider_preference(), "off").unwrap();
+    let flag = dirs.data.join("barkup-enabled");
+    fs::write(&flag, "phone").unwrap();
+    fs::write(data.join("archive"), "retained").unwrap();
+    let bins = Bins {
+        colliesocket: tmp.path().join("colliesocket"),
+        barkup: tmp.path().join("collie-barkup"),
+        ..Bins::runtime_tools()
+    };
+    script(&bins.colliesocket, "echo '[]'");
+    script(
+        &bins.barkup,
+        r#"[ "$BARKUP_BIND" = 127.0.0.1:18082 ] && [ "$BARKUP_PHONE_PORT" = 18083 ] &&
+           [ -z "$BARKUP_TUNNEL_KEY" ] && [ -f "$BARKUP_DATA/archive" ] || exit 1
+           echo started >> "$BARKUP_STATE_DIR/starts"
+           exec sleep 60"#,
+    );
+    let status = || client::status(&dirs).unwrap().barkup.unwrap();
+    let waiting = || {
+        let service = status().service.unwrap();
+        service.pid.is_none()
+            && service
+                .last_exit
+                .is_some_and(|e| e.contains("backup folder"))
+    };
+    let start = || {
+        let d = dirs.clone();
+        let b = bins.clone();
+        let supervisor = thread::spawn(move || supervisor::run(d, b, Settings::default()));
+        wait_for("the socket", || client::status(&dirs).is_ok());
+        wait_for("the first storage check", waiting);
+        let b = status();
+        assert!(b.enabled && b.phone && !b.tunnel);
+        supervisor
+    };
+    let request = |req| {
+        let reply = client::request(&dirs, &req, Duration::from_secs(5)).unwrap();
+        assert!(reply.ok, "{:?}", reply.error);
+    };
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o755)).unwrap();
+    let sup = start();
+    fs::set_permissions(&data, fs::Permissions::from_mode(0o700)).unwrap();
+    let starts = state.join("starts");
+    wait_for("Barkup after storage returns", || starts.exists());
+    assert_eq!(fs::read_to_string(&flag).unwrap(), "phone");
+
+    // A crash must not start a fresh archive in place of temporarily missing storage.
+    let pid = status().service.unwrap().pid.unwrap();
+    let offline = tmp.path().join("offline");
+    fs::rename(&data, &offline).unwrap();
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    wait_for("the next storage check", waiting);
+    assert!(!data.exists());
+    fs::rename(&offline, &data).unwrap();
+    wait_for("Barkup after a crash", || {
+        fs::read_to_string(&starts).unwrap().lines().count() == 2
+    });
+    request(Request::Stop);
+    sup.join().unwrap().unwrap();
+
+    fs::rename(&data, &offline).unwrap();
+    let sup = start();
+    let set = |enabled| Request::SetBarkup {
+        enabled,
+        phone: false,
+        tunnel: false,
+        keep_tunnel: false,
+    };
+    request(set(false));
+    let retry = || client::request(&dirs, &set(true), Duration::from_secs(5)).unwrap();
+    assert!(!retry().ok);
+    assert!(!data.exists());
+    fs::rename(&offline, &data).unwrap();
+    fs::rename(&root, &offline).unwrap();
+    assert!(!retry().ok);
+    assert!(!root.exists());
+    fs::rename(&offline, &root).unwrap();
+    thread::sleep(Duration::from_millis(1500)); // Past the first retry.
+    let stopped = status();
+    assert!(!stopped.enabled && stopped.service.is_none());
+    assert!(!flag.exists());
+    assert_eq!(fs::read_to_string(&starts).unwrap(), "started\nstarted\n");
+    assert_eq!(
+        fs::read_to_string(data.join("archive")).unwrap(),
+        "retained"
+    );
+    request(Request::Stop);
+    sup.join().unwrap().unwrap();
+}
+
 #[test]
 fn supervises_restarts_imports_and_stops() {
     let tmp = tempfile::tempdir().unwrap();

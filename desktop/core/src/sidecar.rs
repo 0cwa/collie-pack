@@ -55,6 +55,16 @@ pub struct Sidecar {
 
 impl Sidecar {
     pub fn new(spec: Spec, wanted: bool) -> Self {
+        Self::with_prepare(spec, wanted, |_| Ok(()))
+    }
+
+    /// Run fallible preparation on the watcher thread before each launch, with the
+    /// same interruptible backoff as a failed spawn.
+    pub(crate) fn with_prepare(
+        spec: Spec,
+        wanted: bool,
+        prepare: impl Fn(&mut Spec) -> Result<(), String> + Send + 'static,
+    ) -> Self {
         let has_inherited_fd = !spec.inherited_fds.is_empty();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -66,7 +76,7 @@ impl Sidecar {
         let s = shared.clone();
         let handle = thread::Builder::new()
             .name("sidecar".into())
-            .spawn(move || run(s, spec))
+            .spawn(move || run(s, spec, prepare))
             .expect("thread");
         Sidecar {
             shared,
@@ -228,7 +238,7 @@ fn describe(status: std::process::ExitStatus) -> String {
     }
 }
 
-fn run(shared: Arc<Shared>, spec: Spec) {
+fn run(shared: Arc<Shared>, mut spec: Spec, prepare: impl Fn(&mut Spec) -> Result<(), String>) {
     let mut backoff = spec.backoff;
     loop {
         // Wait until we are wanted.
@@ -242,11 +252,17 @@ fn run(shared: Arc<Shared>, spec: Spec) {
             }
         }
         let started = Instant::now();
-        let mut child = match spawn(&spec) {
+        let prepared = prepare(&mut spec);
+        if shared.state.lock().unwrap().shutdown {
+            return;
+        }
+        let mut child = match prepared.and_then(|()| {
+            spawn(&spec).map_err(|e| format!("could not start {}: {e}", spec.program.display()))
+        }) {
             Ok(c) => c,
             Err(e) => {
                 let mut s = shared.state.lock().unwrap();
-                s.last_exit = Some(format!("could not start {}: {e}", spec.program.display()));
+                s.last_exit = Some(e);
                 drop(s);
                 if sleep_or_shutdown(&shared, backoff) {
                     return;

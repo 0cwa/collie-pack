@@ -2957,7 +2957,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn inherited_colliesocket_env_cannot_override_relay_policy() {
-        use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Command};
+        use std::{os::unix::fs::PermissionsExt, process::Command};
 
         const CHILD_MARKER: &str = "COLLIE_TEST_RELAY_ENV_CHILD";
         const CHILD_DONE_MARKER: &str = "COLLIE_TEST_RELAY_ENV_CHILD_OK";
@@ -3005,14 +3005,21 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let dirs = Dirs::new(d.path().join("data"), d.path().join("run"));
         fs::create_dir_all(dirs.logs()).unwrap();
-        let out_env = d.path().join("child.env");
         let fake = d.path().join("colliesocket");
+        let out_env = fake.with_extension("env");
+        // Coreutils 9.12 may shell-quote values in `env` output. Read the actual
+        // child environment and publish the capture only once it is complete.
         fs::write(
             &fake,
-            format!(
-                "#!/bin/sh\nenv | awk -F= '{{ k=toupper($1); if (k ~ /^(COLLIESOCKET|MOLLY)_/) print $0 }}' > \"{}\"\nexec sleep 30\n",
-                out_env.display()
-            ),
+            r#"#!/bin/sh
+set -e
+LC_ALL=C awk 'BEGIN {
+    for (key in ENVIRON)
+        if (toupper(key) ~ /^(COLLIESOCKET|MOLLY)_/) print key "=" ENVIRON[key]
+}' > "$0.tmp"
+mv "$0.tmp" "$0.env"
+exec sleep 30
+"#,
         )
         .unwrap();
         fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
@@ -3036,31 +3043,17 @@ mod tests {
         sidecar.stop();
 
         let captured = fs::read_to_string(&out_env).unwrap();
-        let seen: HashMap<&str, &str> = captured
-            .lines()
-            .filter_map(|line| line.split_once('='))
-            .collect();
-        for forbidden in [
-            "COLLIESOCKET_WEBSERVER",
-            "COLLIESOCKET_ALLOWED_ENDPOINTS",
-            "collieSocket_Foo",
-            "Molly_Port",
-            "molly_allowed_endpoints",
-        ] {
-            assert!(
-                !seen.contains_key(forbidden),
-                "expected {forbidden} to be stripped from relay child env"
-            );
-        }
+        let mut seen: Vec<_> = captured.split_terminator('\n').collect();
+        seen.sort_unstable();
         assert_eq!(
-            seen.get("MOLLY_WEBSERVER").copied(),
-            Some("false"),
-            "expected MOLLY_WEBSERVER=false"
-        );
-        assert_eq!(
-            seen.get("MOLLY_ALLOWED_ENDPOINTS").copied(),
-            Some("[\"https://push.example.org\"]"),
-            "expected MOLLY_ALLOWED_ENDPOINTS to match Pack policy"
+            seen,
+            [
+                r#"MOLLY_ALLOWED_ENDPOINTS=["https://push.example.org"]"#,
+                "MOLLY_MOLLY_PRIMARY=false",
+                r#"MOLLY_REQUIRED_ENDPOINT_QUERIES=["https://push.example.org/?up=1"]"#,
+                "MOLLY_WEBSERVER=false",
+            ],
+            "unexpected relay environment"
         );
         println!("{CHILD_DONE_MARKER}");
     }

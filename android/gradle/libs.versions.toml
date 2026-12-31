@@ -9,7 +9,7 @@ composeUi = "1.9.3"
 composeMaterial3 = "1.4.0"
 composeMaterialIcons = "1.7.8"
 coroutines = "1.11.0"
-zxingCore = "3.5.4"
+zxingCore = "3.6.0"
 junit = "4.13.2"
 orgJson = "20261213"
 
